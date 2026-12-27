@@ -93,6 +93,7 @@ fn wudu_649_manifest_maps_load() {
     ))
     .unwrap();
     let worlds = crate::world::load_worlds(&root);
+    let mut placed = Vec::new();
     for (id, folder) in manifest["maps"].as_object().unwrap() {
         let id: i32 = id.parse().unwrap();
         let slots: Vec<_> = worlds.iter().filter(|w| w.id == id).collect();
@@ -104,5 +105,17 @@ fn wudu_649_manifest_maps_load() {
         );
         let map = crate::region::load_map(&root, slots[0]).unwrap();
         assert!(!map.real_regions.is_empty(), "map {id}");
+        placed.extend(map.npcs.into_iter().map(|npc| npc.script));
+        placed.extend(map.objs.into_iter().map(|obj| obj.script));
+    }
+    for suffix in [
+        "战斗_wul60_雁荡派1代弟子.lua",
+        "战斗_wul60_雁荡派掌门.lua",
+        "路人_教主黑面郎君.lua",
+    ] {
+        assert!(
+            placed.iter().any(|script| script.ends_with(suffix)),
+            "thiếu NPC/quái {suffix}"
+        );
     }
 }
