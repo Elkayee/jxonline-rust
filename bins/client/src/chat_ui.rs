@@ -40,6 +40,30 @@ const LINES_MAX: usize = 120;
 const DRAFT_MAX: usize = 80;
 const MENU_ROW: Vec2 = Vec2::new(134.0, 22.0);
 const CHECK_BTN_SIZE: f32 = 16.0;
+const TAB_H: f32 = 14.0;
+/// Authentic SHXT 2006 `[ChatTab]` bar from `消息集合面板_左.ini`.
+const CHAT_TABS: [(&str, f32); 5] = [
+    ("Tất cả", 46.0),
+    ("Mật", 32.0),
+    ("Phòng tán gẫu", 88.0),
+    ("Bang phái", 64.0),
+    ("Khác", 38.0),
+];
+const TAB_COLOR_ACTIVE: Color = Color::srgb_u8(230, 220, 53);   // SpecialColor
+const TAB_COLOR_INACTIVE: Color = Color::srgb_u8(50, 220, 173); // Color
+const TAB_COLOR_OVER: Color = Color::srgb_u8(255, 255, 255);    // OverColor
+const TAB_BG: Color = Color::srgba(0.0, 0.0, 0.0, 0.45);
+
+fn tab_matches_channel(tab: usize, channel: usize) -> bool {
+    match tab {
+        0 => true,                               // Tất cả
+        1 => channel == 4,                       // Mật
+        2 => false,                              // Phòng tán gẫu
+        3 => channel == 5,                       // Bang phái
+        4 => matches!(channel, 0 | 1 | 2 | 3),   // Khác (Thế giới, Gần, Tổ đội, Phái)
+        _ => true,
+    }
+}
 const SHADE: Color = Color::srgba(0.0, 0.0, 0.0, 0.55);
 const DIM: Color = Color::srgb(0.5, 0.5, 0.5);
 
@@ -127,6 +151,26 @@ impl<T> Log<T> {
         let empty = rows.saturating_sub(self.lines.len());
         self.lines.get(self.top(rows) + row.checked_sub(empty)?)
     }
+
+    fn filtered_len(&self, pred: impl Fn(usize) -> bool) -> usize {
+        self.lines.iter().filter(|(ch, _)| pred(*ch)).count()
+    }
+
+    fn max_top_filtered(&self, rows: usize, pred: impl Fn(usize) -> bool) -> usize {
+        self.filtered_len(pred).saturating_sub(rows)
+    }
+
+    fn top_filtered(&self, rows: usize, pred: impl Fn(usize) -> bool) -> usize {
+        let max_t = self.max_top_filtered(rows, pred);
+        max_t.saturating_sub(self.back.min(max_t))
+    }
+
+    fn row_filtered(&self, row: usize, rows: usize, pred: impl Fn(usize) -> bool) -> Option<&(usize, T)> {
+        let total = self.filtered_len(&pred);
+        let empty = rows.saturating_sub(total);
+        let idx = self.top_filtered(rows, &pred) + row.checked_sub(empty)?;
+        self.lines.iter().filter(|(ch, _)| pred(*ch)).nth(idx)
+    }
 }
 
 impl Log<RichLine> {
@@ -151,6 +195,8 @@ pub struct ChatState {
     /// Last non-slash message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
     channel: usize,
+    /// Active `[ChatTab]` index (`0`=Tất cả, `1`=Mật, `2`=Phòng tán gẫu, `3`=Bang phái, `4`=Khác).
+    active_tab: usize,
     /// Whether each channel in `CHANNELS` is enabled for receiving (`CheckOnImage`/`CheckOffImage`).
     enabled_channels: [bool; CHANNELS.len()],
     menu: bool,
@@ -175,6 +221,7 @@ impl Default for ChatState {
             draft: String::new(),
             last_sent_draft: String::new(),
             channel: 0,
+            active_tab: 0,
             enabled_channels: [true; CHANNELS.len()],
             menu: false,
             face_picker: false,
@@ -343,8 +390,9 @@ impl ChatLayout {
         let mut system = pad.rect("SysRoom");
         let input = bar.rect("InputEdit");
         // The ini puts the system messages over the input row. Both lists go up to clear it.
+        // Lift the chat room an extra `TAB_H` to leave room for the `[ChatTab]` bar above `SysRoom`.
         let up = (system.y + system.h - (input.y - 3.0)).max(0.0);
-        main.y -= up;
+        main.y -= up + TAB_H;
         system.y -= up;
         let scroll = pad.rect("ChatRoom_Scroll");
         let room = pad.rect("ChatRoom");
@@ -442,6 +490,7 @@ impl ChatLayout {
 
         Parts {
             list: Rect4 { h: state.height, ..at(self.list, top) },
+            tab_bar: Rect4 { x: self.list.x + low.x, y: self.list.y + low.y + self.list.h, w: self.list.w, h: TAB_H },
             size_btn: at(self.size_btn, top),
             shade_btn: at(self.shade_btn, low),
             move_btn: at(self.move_btn, low),
@@ -495,6 +544,7 @@ impl ChatLayout {
 struct Parts {
     top: Vec2,
     list: Rect4,
+    tab_bar: Rect4,
     size_btn: Rect4,
     shade_btn: Rect4,
     move_btn: Rect4,
@@ -521,6 +571,17 @@ struct Parts {
 }
 
 impl Parts {
+    fn tab_rect(&self, i: usize) -> Rect4 {
+        let mut x = self.tab_bar.x + 2.0;
+        for (idx, &(_, w)) in CHAT_TABS.iter().enumerate() {
+            if idx == i {
+                return Rect4 { x, y: self.tab_bar.y, w, h: self.tab_bar.h };
+            }
+            x += w + 2.0;
+        }
+        self.tab_bar
+    }
+
     fn menu_row(&self, i: usize) -> Rect4 {
         Rect4 { y: self.menu.y + i as f32 * MENU_ROW.y, h: MENU_ROW.y, ..self.menu }
     }
@@ -584,6 +645,8 @@ pub enum ChatPart {
     MenuIcon(usize),
     MenuLabel(usize),
     MenuCheck(usize),
+    TabBar,
+    Tab(usize),
     FacePicker,
     FaceCell(usize),
     FaceIcon(usize),
@@ -613,11 +676,12 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
     for part in [ChatPart::List, ChatPart::SystemList] {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(0), part));
     }
-    for part in [ChatPart::Handles, ChatPart::SystemHandles, ChatPart::InputRow, ChatPart::Menu] {
+    for part in [ChatPart::Handles, ChatPart::SystemHandles, ChatPart::TabBar, ChatPart::InputRow, ChatPart::Menu] {
         // Only these take the pointer: a click on a message goes to the game world.
         let above = if part == ChatPart::Menu { 30 } else { 0 };
         let back = match part {
             ChatPart::InputRow => Color::srgba(0.0, 0.0, 0.0, 0.45),
+            ChatPart::TabBar => TAB_BG,
             // `MenuBkColor`
             ChatPart::Menu => Color::srgb_u8(32, 32, 32),
             _ => Color::NONE,
@@ -698,6 +762,9 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
     }
     art(ChatPart::FaceMore, layout.picker.more_img.clone(), 32);
     art(ChatPart::FaceLess, layout.picker.less_img.clone(), 32);
+    for i in 0..CHAT_TABS.len() {
+        commands.spawn((node(), BitmapText::default(), BackgroundColor(Color::NONE), z(2), ChatPart::Tab(i)));
+    }
     for i in 0..=CHANNELS.len() {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::MenuRow(i)));
         commands.spawn((node(), BitmapText::default(), z(32), ChatPart::MenuLabel(i)));
@@ -951,6 +1018,14 @@ pub fn update_chat_ui(
             }
             audio.play_ui(UiSound::OverOutgameBtn);
         } else {
+            let clicked_tab = (0..CHAT_TABS.len()).find(|&i| parts.tab_rect(i).contains(p));
+            if let Some(i) = clicked_tab {
+                chat.active_tab = i;
+                chat.chat.back = 0;
+                audio.play_ui(UiSound::OverOutgameBtn);
+                ui_pointer.consume_left();
+                return;
+            }
             let menu_check = (0..CHANNELS.len()).find(|&i| {
                 chat.menu && CHANNELS[i].open && menu_check_rect(parts.menu_row(i)).contains(p)
             });
@@ -1093,7 +1168,11 @@ pub fn sync_chat_ui(
                 Some(parts.list)
             }
             ChatPart::Line(i) => {
-                let line = chat.chat.row(i, rows).filter(|_| i < rows && f.in_game);
+                let tab = chat.active_tab;
+                let line = chat
+                    .chat
+                    .row_filtered(i, rows, |ch| tab_matches_channel(tab, ch))
+                    .filter(|_| i < rows && f.in_game);
                 if let Some(mut view) = line_view {
                     if view.shown.as_ref() != line {
                         if let Ok(children) = children_q.get(entity) {
@@ -1230,6 +1309,20 @@ pub fn sync_chat_ui(
                 let row = parts.menu_row(i);
                 chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 48.0, h: LINE_H })
             }
+            ChatPart::TabBar => Some(parts.tab_bar),
+            ChatPart::Tab(i) => {
+                let r = parts.tab_rect(i);
+                let (label, _) = CHAT_TABS[i];
+                let color = if chat.active_tab == i {
+                    TAB_COLOR_ACTIVE
+                } else if cursor.is_some_and(|p| r.contains(p)) {
+                    TAB_COLOR_OVER
+                } else {
+                    TAB_COLOR_INACTIVE
+                };
+                text = Some(BitmapText { text: label.into(), size: FONT, color, ..default() });
+                Some(Rect4 { y: r.y + 1.0, h: LINE_H, ..r })
+            }
             ChatPart::MenuCheck(i) => {
                 on = !chat.enabled_channels.get(i).copied().unwrap_or(true);
                 (chat.menu && CHANNELS.get(i).is_some_and(|c| c.open))
@@ -1348,7 +1441,8 @@ mod tests {
         let (l, state) = (layout(), ChatState::default());
         let p = l.parts(&state, SMALL);
         assert_eq!((p.list.x, p.list.w, p.list.h), (15.0, 280.0, 140.0));
-        assert!(p.list.y + p.list.h <= p.system_list.y + 2.0, "the ini lets them touch by 2 px");
+        assert!(p.list.y + p.list.h <= p.tab_bar.y);
+        assert!(p.tab_bar.y + p.tab_bar.h <= p.system_list.y + 2.0, "the ini lets them touch by 2 px");
         assert!(p.system_list.y + p.system_list.h <= p.send.y);
         // The quick slots of the bar start at 545, and `[Face]` fits between InputEdit and SendBtn.
         assert!(p.send.y + p.send.h <= 545.0 && p.input.x + p.input.w < p.face.x && p.face.x + p.face.w < p.send.x);
@@ -1401,9 +1495,27 @@ mod tests {
             l.clamp(&mut state, SMALL);
             let p = l.parts(&state, SMALL);
             assert!(p.size_btn.x >= 0.0 && p.top.y >= 0.0 && p.list.x + p.list.w <= 800.0, "{moved}");
-            // The ini lets the last handle go 4 px over the system messages.
-            assert!(p.move_btn.y + p.move_btn.h <= p.system_up.y + 4.0, "{moved}");
+            // The ini lets the last handle go 4 px over the tab bar.
+            assert!(p.move_btn.y + p.move_btn.h <= p.tab_bar.y + 4.0, "{moved}");
         }
+    }
+
+    #[test]
+    fn chat_tabs_filter_messages_by_group() {
+        let mut state = ChatState::default();
+        state.push("world", "A", "msg_world");
+        state.push("near", "B", "msg_near");
+        state.push("whisper", "C", "msg_whisper");
+        state.push("tong", "D", "msg_tong");
+
+        let count = |tab: usize| {
+            state.chat.filtered_len(|ch| tab_matches_channel(tab, ch))
+        };
+        assert_eq!(count(0), 4); // Tất cả
+        assert_eq!(count(1), 1); // Mật
+        assert_eq!(count(2), 0); // Phòng tán gẫu
+        assert_eq!(count(3), 1); // Bang phái
+        assert_eq!(count(4), 2); // Khác (Thế giới + Gần)
     }
 
     #[test]
