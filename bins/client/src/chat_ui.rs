@@ -299,7 +299,9 @@ impl ChatState {
         if self.draft.is_empty() { self.draft_items.clear(); self.last_sent_draft.clear(); }
         let idx = self.draft_items.iter().position(|(uid, _)| *uid == item.uid)
             .unwrap_or(self.draft_items.len());
-        if idx >= 16 || self.draft.chars().count() >= DRAFT_MAX { return; }
+        if idx >= 16 || self.draft.chars().count() >= DRAFT_MAX
+            || self.draft.chars().filter(|c| (0xe000..=0xe00f).contains(&(*c as u32))).count() >= 16
+        { return; }
         if idx == self.draft_items.len() { self.draft_items.push((item.uid, item.name.clone())); }
         self.draft.push(char::from_u32(0xe000 + idx as u32).unwrap());
         self.typing = true;
@@ -396,19 +398,15 @@ impl ChatState {
 
     /// The end of the draft that fits in the input box.
     fn draft_tail(&self, columns: usize) -> String {
-        let mut tail: Vec<char> = Vec::new();
-        for c in self.draft.chars().rev() {
-            tail.push(c);
-            if text_columns(&tail.iter().rev().collect::<String>()) > columns {
-                tail.pop();
-                break;
-            }
-        }
         let mut visible = String::new();
-        for c in tail.into_iter().rev() {
-            if let Some((_, name)) = (c as u32).checked_sub(0xe000).and_then(|i| self.draft_items.get(i as usize)) {
-                visible.push_str(&format!("[{name}]"));
-            } else { visible.push(c); }
+        for c in self.draft.chars().rev() {
+            let part = match (c as u32).checked_sub(0xe000).and_then(|i| self.draft_items.get(i as usize)) {
+                Some((_, name)) => format!("[{name}]"),
+                None => c.to_string(),
+            };
+            let candidate = format!("{part}{visible}");
+            if text_columns(&candidate) > columns { break; }
+            visible = candidate;
         }
         visible
     }
@@ -1838,5 +1836,8 @@ mod item_link_draft_tests {
             vec![("Xem [giả] ".into(), Some(42)), ("".into(), None)]);
         chat.draft.pop();
         assert!(!chat.wire_draft(&chat.draft).1);
+        for _ in 0..20 { chat.insert_item(&item); }
+        assert_eq!(chat.draft.chars().filter(|c| (0xe000..=0xe00f).contains(&(*c as u32))).count(), 16);
+        assert!(chat.draft_tail(3).chars().count() <= 3);
     }
 }

@@ -978,6 +978,10 @@ fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStrea
     Ok((s, BufReader::new(r)))
 }
 
+fn is_chat_event(line: &str) -> bool {
+    line.starts_with("chat ") || line.starts_with("chatlink ")
+}
+
 fn spawn_net_reader(
     mut r: BufReader<TcpStream>,
     replies: Sender<String>,
@@ -1038,7 +1042,7 @@ fn spawn_net_reader(
                         || l == "datau_open"
                         || l.starts_with("datau ")
                         || l.starts_with("prise_open ")
-                        || l.starts_with("chat ")
+                        || is_chat_event(l)
                         || l.starts_with("player ")
                         || l == "players_end"
                         || l.starts_with("pmove ")
@@ -1904,7 +1908,7 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if matches!(parts[..], ["fail", "chat_cooldown"] | ["fail", "world_chat_cooldown", _]) {
+        } else if matches!(parts[..], ["fail", "chat_cooldown" | "invalid_item_link" | "msg_too_long"] | ["fail", "world_chat_cooldown", _]) {
             chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);
@@ -6693,5 +6697,17 @@ mod tests {
         assert!((quantize_melee_anim_frac(0.60, dur_325, true) - 0.50).abs() < 1e-4);
         // Ordinary attack (no melee blur) stays continuous
         assert!((quantize_melee_anim_frac(0.60, 1.0, false) - 0.60).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod chat_event_tests {
+    use super::is_chat_event;
+
+    #[test]
+    fn forwards_plain_and_linked_chat_events() {
+        assert!(is_chat_event("chat near player hello"));
+        assert!(is_chat_event("chatlink near player 61.62.63"));
+        assert!(!is_chat_event("chatlink_fake near player text"));
     }
 }
