@@ -23,3 +23,13 @@ class WuduTests(unittest.TestCase):
     def test_unknown_master_fails(self):
         with self.assertRaises(w.sync.SyncError):
             w.patch_master(b'function main() end')
+
+    def test_include_with_statement_is_rejected(self):
+        source = b'Include("daiyitoushi.lua"); SetTask(10,123)\nfunction main()\nend\nfunction oldMain()\nend\nfunction oldentence()\n common_talk()\nend;\nfunction common_talk()\nend\n'
+        with self.assertRaises(w.sync.SyncError):
+            w.patch_master(source)
+
+    def test_unrecognized_legacy_suffix_is_rejected(self):
+        source = b'function main()\nend\nfunction oldMain()\nend\nfunction oldentence()\n common_talk()\n SetTask(10,123)\nend;\nfunction common_talk()\nend\n'
+        with self.assertRaises(w.sync.SyncError):
+            w.patch_master(source)

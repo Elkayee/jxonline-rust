@@ -34,13 +34,20 @@ def patch_master(raw):
         raise sync.SyncError(f'{MASTER}: thứ tự hàm không hợp lệ')
     head = raw[:start]
     hooks = (b'allbrother', b'daiyitoushi', b'lv120skill', b'dailogsys', b'mastergift', b'vt06', b'vng_event')
-    head = b''.join(line for line in head.splitlines(keepends=True)
-                    if not (b'Include' in line and any(h in line.lower() for h in hooks)))
+    include_line = re.compile(rb'''[ \t]*Include[ \t]*\([ \t]*(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\[\[[^\r\n]*\]\])[ \t]*\)[ \t]*;?[ \t]*(?:--[^\r\n]*)?(?:\r?\n|$)''')
+    kept = []
+    for line in head.splitlines(keepends=True):
+        if b'Include' in line and any(h in line.lower() for h in hooks):
+            if include_line.fullmatch(line) is None:
+                raise sync.SyncError(f'{MASTER}: Include có nội dung chưa nhận diện')
+        else:
+            kept.append(line)
+    head = b''.join(kept)
     entry = b'function main()\n\toldMain()\nend\nfunction oldMain()\n\toldentence()\nend;\n'.replace(b'\n', eol)
     block = raw[legacy:tail]
     pattern = rb'(?m)^[ \t]*local tbDes = [^\r\n]*daiyitoushi_main\(3\)[^\r\n]*common_talk[^\r\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*Say\([^\r\n]*getn\(tbDes\)[^\r\n]*\r?\n'
     block, count = re.subn(pattern, b'\tcommon_talk()' + eol, block)
-    if count != 1 and not (count == 0 and re.search(rb'(?m)^[ \t]*common_talk\(\)\s*end;?', block)):
+    if count > 1 or not re.search(rb'(?m)^[ \t]*common_talk\(\)[ \t]*\r?\nend;?[ \t]*(?:\r?\n)*\Z', block):
         raise sync.SyncError(f'{MASTER}: không nhận diện menu')
     result = head + entry + block + raw[tail:]
     if any(h in result for h in (b'tbVNG_LY2011', b'allbrother_0801', b'vt06_', b'lvl120skill', b'daiyitoushi')):
