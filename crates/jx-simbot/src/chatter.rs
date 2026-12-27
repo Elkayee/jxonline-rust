@@ -146,14 +146,29 @@ impl EventChat {
         }
     }
 
+    /// Whether this bot currently has any queued chat event waiting to be spoken.
+    pub fn has_waiting_for(&self, bot: u32) -> bool {
+        self.waiting.iter().any(|w| w.bot == bot)
+    }
+
     /// The bot that speaks at this tick, and its line.
     pub fn next(&mut self, cfg: &ChatEventsConfig, now: u64) -> Option<(u32, String)> {
+        self.next_if_ready(cfg, now, |_| true)
+    }
+
+    /// Like [`Self::next`], keeping lines queued while `ready(bot)` returns `false`.
+    pub fn next_if_ready(
+        &mut self,
+        cfg: &ChatEventsConfig,
+        now: u64,
+        ready: impl Fn(u32) -> bool,
+    ) -> Option<(u32, String)> {
         self.waiting.retain(|w| cfg.enabled && now.saturating_sub(w.since) <= cfg.expire_secs * TICKS);
         if self.server_at.is_some_and(|t| now < t + cfg.server_secs * TICKS) {
             return None;
         }
         let quiet = |bot: u32| self.said_at.get(&bot).is_none_or(|t| now >= t + cfg.bot_secs * TICKS);
-        let free = self.waiting.iter().enumerate().filter(|(_, w)| quiet(w.bot));
+        let free = self.waiting.iter().enumerate().filter(|(_, w)| quiet(w.bot) && ready(w.bot));
         let (i, _) = free.min_by_key(|(_, w)| (!is_first(w.kind), w.since))?;
         let w = self.waiting.remove(i);
         self.server_at = Some(now);

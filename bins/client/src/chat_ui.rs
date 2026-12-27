@@ -118,9 +118,14 @@ impl<T> Default for Log<T> {
 impl<T> Log<T> {
     /// A reader who scrolled up keeps the lines they look at.
     fn push_lines(&mut self, channel: usize, lines: impl IntoIterator<Item = T>) {
+        self.push_lines_filtered(channel, lines, true);
+    }
+
+    /// Like [`Self::push_lines`], only shifting `back` when the pushed channel is visible in the current tab.
+    fn push_lines_filtered(&mut self, channel: usize, lines: impl IntoIterator<Item = T>, visible: bool) {
         for line in lines {
             self.lines.push_back((channel, line));
-            if self.back > 0 {
+            if visible && self.back > 0 {
                 self.back += 1;
             }
         }
@@ -138,6 +143,7 @@ impl<T> Log<T> {
         self.max_top(rows).saturating_sub(self.back)
     }
 
+    #[cfg(test)]
     fn set_top(&mut self, top: usize, rows: usize) {
         self.back = self.max_top(rows).saturating_sub(top);
     }
@@ -163,6 +169,17 @@ impl<T> Log<T> {
     fn top_filtered(&self, rows: usize, pred: impl Fn(usize) -> bool) -> usize {
         let max_t = self.max_top_filtered(rows, pred);
         max_t.saturating_sub(self.back.min(max_t))
+    }
+
+    fn set_top_filtered(&mut self, top: usize, rows: usize, pred: impl Fn(usize) -> bool) {
+        let max_t = self.max_top_filtered(rows, pred);
+        self.back = max_t.saturating_sub(top.min(max_t));
+    }
+
+    fn scroll_filtered(&mut self, up: i32, rows: usize, pred: impl Fn(usize) -> bool) {
+        let max_t = self.max_top_filtered(rows, pred);
+        let cur = self.back.min(max_t);
+        self.back = cur.saturating_add_signed(up as isize).min(max_t);
     }
 
     fn row_filtered(&self, row: usize, rows: usize, pred: impl Fn(usize) -> bool) -> Option<&(usize, T)> {
@@ -293,6 +310,15 @@ impl ChatState {
         self.last_sent_draft.clear();
     }
 
+    /// Checks whether the currently selected channel is enabled for receiving; if not, warns the player.
+    fn ensure_channel_enabled(&mut self) -> bool {
+        if !self.enabled_channels[self.channel] {
+            self.push_sys(format!("Bạn đang tắt nhận kênh {}!", CHANNELS[self.channel].label));
+            return false;
+        }
+        true
+    }
+
     /// Restores the last submitted chat message when rejected by a server cooldown.
     pub fn restore_last_draft(&mut self) {
         if self.draft.is_empty() && !self.last_sent_draft.is_empty() {
@@ -311,7 +337,8 @@ impl ChatState {
         let tag = format!("[{}] ", CHANNELS[channel].label);
         let prefix = format!("{tag}{sender}: ");
         let lines = self.emotes.wrap_player_message(&prefix, body, LIST_COLUMNS);
-        self.chat.push_lines(channel, lines);
+        let visible = tab_matches_channel(self.active_tab, channel);
+        self.chat.push_lines_filtered(channel, lines, visible);
     }
 
     pub fn push_sys(&mut self, msg: impl AsRef<str>) {
@@ -823,22 +850,34 @@ fn submit(
     remote: &crate::RemotePlayers,
     inv: &crate::inv_ui::InventoryState,
 ) {
-    let msg = std::mem::take(&mut chat.draft).trim().to_string();
+    submit_with_tx(chat, &net.tx, remote, inv);
+}
+
+fn submit_with_tx(
+    chat: &mut ChatState,
+    tx: &std::sync::mpsc::Sender<String>,
+    remote: &crate::RemotePlayers,
+    inv: &crate::inv_ui::InventoryState,
+) {
+    let msg = chat.draft.trim().to_string();
     chat.typing = false;
     chat.face_picker = false;
-    chat.chat.back = 0;
     if msg.is_empty() {
+        chat.draft.clear();
         return;
     }
     let Some(rest) = msg.strip_prefix('/') else {
-        if !chat.enabled_channels[chat.channel] {
-            chat.push_sys(format!("Bạn đang tắt nhận kênh {}!", CHANNELS[chat.channel].label));
+        if !chat.ensure_channel_enabled() {
             return;
         }
+        chat.draft.clear();
+        chat.chat.back = 0;
         chat.last_sent_draft = msg.clone();
-        let _ = net.tx.send(format!("say {} {msg}", CHANNELS[chat.channel].key));
+        let _ = tx.send(format!("say {} {msg}", CHANNELS[chat.channel].key));
         return;
     };
+    chat.draft.clear();
+    chat.chat.back = 0;
     let mut it = rest.split_whitespace();
     let cmd = it.next().unwrap_or("").to_ascii_lowercase();
     let target_name = rest.split_once(' ').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
@@ -865,19 +904,19 @@ fn submit(
             };
             match found {
                 Some((id, name)) => {
-                    let _ = net.tx.send(format!("trade {id}"));
+                    let _ = tx.send(format!("trade {id}"));
                     chat.push_sys(format!("Đã gửi lời mời giao dịch tới [{name}]."));
                 }
                 None => chat.push_sys("Không thấy người chơi đó quanh đây. Hãy lại gần và thử lại."),
             }
         }
-        "nhan" => { let _ = net.tx.send("trade_accept".into()); }
-        "tu" => { let _ = net.tx.send("trade_decline".into()); }
-        "huy" => { let _ = net.tx.send("trade_cancel".into()); }
-        "khoa" => { let _ = net.tx.send("trade_lock".into()); }
+        "nhan" => { let _ = tx.send("trade_accept".into()); }
+        "tu" => { let _ = tx.send("trade_decline".into()); }
+        "huy" => { let _ = tx.send("trade_cancel".into()); }
+        "khoa" => { let _ = tx.send("trade_lock".into()); }
         "tien" => {
             match it.next().and_then(|v| v.parse::<i32>().ok()) {
-                Some(n) if n >= 0 => { let _ = net.tx.send(format!("trade_cash {n}")); }
+                Some(n) if n >= 0 => { let _ = tx.send(format!("trade_cash {n}")); }
                 _ => chat.push_sys("Dùng: /tien [số lượng]"),
             }
         }
@@ -885,14 +924,14 @@ fn submit(
             match it.next().and_then(|v| v.parse::<u32>().ok()) {
                 Some(uid) => {
                     let qty = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).max(1);
-                    let _ = net.tx.send(format!("trade_offer {uid} {qty}"));
+                    let _ = tx.send(format!("trade_offer {uid} {qty}"));
                 }
                 None => chat.push_sys("Dùng: /dua [uid] [số lượng]"),
             }
         }
         "lay" => {
             match it.next().and_then(|v| v.parse::<u32>().ok()) {
-                Some(uid) => { let _ = net.tx.send(format!("trade_remove {uid}")); }
+                Some(uid) => { let _ = tx.send(format!("trade_remove {uid}")); }
                 None => chat.push_sys("Dùng: /lay [uid]"),
             }
         }
@@ -987,11 +1026,14 @@ pub fn update_chat_ui(
     let system_rows = (parts.system_list.h / LINE_H) as usize;
     let cursor = ui_pointer.cursor_logical.filter(|_| ui_pointer.active_modal.is_none());
 
+    let tab = chat.active_tab;
+    let in_tab = |ch: usize| tab_matches_channel(tab, ch);
+
     // The wheel works over the messages, where the clicks go to the game world.
     if let Some(p) = cursor.filter(|_| notches != 0.0 && !ui_pointer.covers_chat()) {
         let up = if notches > 0.0 { 1 } else { -1 };
         if parts.list.contains(p) || parts.slider.bar.contains(p) {
-            chat.chat.scroll(up, rows);
+            chat.chat.scroll_filtered(up, rows, in_tab);
         } else if chat.system_open && parts.system_list.contains(p) {
             chat.system.scroll(up, system_rows);
         }
@@ -1018,14 +1060,6 @@ pub fn update_chat_ui(
             }
             audio.play_ui(UiSound::OverOutgameBtn);
         } else {
-            let clicked_tab = (0..CHAT_TABS.len()).find(|&i| parts.tab_rect(i).contains(p));
-            if let Some(i) = clicked_tab {
-                chat.active_tab = i;
-                chat.chat.back = 0;
-                audio.play_ui(UiSound::OverOutgameBtn);
-                ui_pointer.consume_left();
-                return;
-            }
             let menu_check = (0..CHANNELS.len()).find(|&i| {
                 chat.menu && CHANNELS[i].open && menu_check_rect(parts.menu_row(i)).contains(p)
             });
@@ -1038,6 +1072,17 @@ pub fn update_chat_ui(
                 return;
             }
             let menu_row = (0..=CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
+            if menu_row.is_none() {
+                if let Some(i) = (0..CHAT_TABS.len()).find(|&i| parts.tab_rect(i).contains(p)) {
+                    chat.menu = false;
+                    chat.face_picker = false;
+                    chat.active_tab = i;
+                    chat.chat.back = 0;
+                    audio.play_ui(UiSound::OverOutgameBtn);
+                    ui_pointer.consume_left();
+                    return;
+                }
+            }
             let was_menu_open = std::mem::take(&mut chat.menu);
             let was_face_open = std::mem::take(&mut chat.face_picker);
             if let Some(i) = menu_row {
@@ -1064,8 +1109,8 @@ pub fn update_chat_ui(
                 chat.system.scroll(-1, system_rows);
             } else {
                 match parts.slider.part_at(p) {
-                    Some(SliderPart::Up) => chat.chat.scroll(1, rows),
-                    Some(SliderPart::Down) => chat.chat.scroll(-1, rows),
+                    Some(SliderPart::Up) => chat.chat.scroll_filtered(1, rows, in_tab),
+                    Some(SliderPart::Down) => chat.chat.scroll_filtered(-1, rows, in_tab),
                     Some(SliderPart::Track) => chat.drag = Some(Drag::Scroll),
                     None => {}
                 }
@@ -1083,7 +1128,10 @@ pub fn update_chat_ui(
         match drag {
             Drag::Move(grab) => chat.moved = (p - grab).round(),
             Drag::Size(grab) => chat.height = (chat.height + parts.top.y - (p.y - grab)).round(),
-            Drag::Scroll => chat.chat.set_top(parts.slider.top_at(p.y, chat.chat.max_top(rows)), rows),
+            Drag::Scroll => {
+                let top = parts.slider.top_at(p.y, chat.chat.max_top_filtered(rows, in_tab));
+                chat.chat.set_top_filtered(top, rows, in_tab);
+            }
         }
         layout.clamp(chat, win);
     }
@@ -1095,9 +1143,11 @@ pub fn update_chat_ui(
     }
     if let Some(idx) = pressed_quick_phrase(&keys) {
         if let Some(cmd) = quick_phrase_command(chat, &layout.phrases, idx) {
-            chat.clear_last_draft();
-            chat.chat.back = 0;
-            let _ = net.tx.send(cmd);
+            if chat.ensure_channel_enabled() {
+                chat.clear_last_draft();
+                chat.chat.back = 0;
+                let _ = net.tx.send(cmd);
+            }
         }
     }
     let alt_held = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
@@ -1232,11 +1282,18 @@ pub fn sync_chat_ui(
                 let top = parts.size_btn.y + parts.size_btn.h - 1.0;
                 Some(Rect4 { x: parts.size_btn.x, y: top, w: parts.size_btn.w, h: parts.shade_btn.y - top })
             }
-            ChatPart::Thumb => Some(Rect4 {
-                x: parts.slider.bar.x + layout.thumb.x,
-                y: parts.slider.thumb_y(chat.chat.top(rows), chat.chat.max_top(rows)),
-                ..layout.thumb
-            }),
+            ChatPart::Thumb => {
+                let tab = chat.active_tab;
+                let in_tab = |ch: usize| tab_matches_channel(tab, ch);
+                Some(Rect4 {
+                    x: parts.slider.bar.x + layout.thumb.x,
+                    y: parts.slider.thumb_y(
+                        chat.chat.top_filtered(rows, in_tab),
+                        chat.chat.max_top_filtered(rows, in_tab),
+                    ),
+                    ..layout.thumb
+                })
+            }
             ChatPart::Shade => Some(parts.shade_btn),
             ChatPart::Move => Some(parts.move_btn),
             ChatPart::SystemHandles => {
@@ -1590,6 +1647,52 @@ mod tests {
         state.restore_last_draft();
         assert!(state.draft.is_empty());
         assert!(!state.typing);
+    }
+
+    #[test]
+    fn muted_channel_blocks_submit_and_quick_phrase_and_keeps_draft() {
+        let mut state = ChatState::default();
+        state.enabled_channels[0] = false; // world muted
+        state.draft = "tin chua gui".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let remote = crate::RemotePlayers::default();
+        let inv = crate::inv_ui::InventoryState::default();
+
+        submit_with_tx(&mut state, &tx, &remote, &inv);
+        assert!(rx.try_recv().is_err(), "submit must not send on muted channel");
+        assert_eq!(state.draft, "tin chua gui", "draft must be preserved when channel is muted");
+        assert!(!state.ensure_channel_enabled(), "quick phrases must also be blocked on muted channel");
+    }
+
+    #[test]
+    fn filtered_scroll_clamps_to_active_tab_and_ignores_hidden_tab_pushes() {
+        let mut log: Log<String> = Log::default();
+        let in_tong = |ch: usize| tab_matches_channel(3, ch); // tab 3 = Bang phái (channel 5 = tong)
+        for i in 0..10 {
+            log.push_lines_filtered(0, [format!("world {i}")], false);
+        }
+        for i in 0..4 {
+            log.push_lines_filtered(5, [format!("tong {i}")], true);
+        }
+        assert_eq!(log.filtered_len(in_tong), 4);
+        assert_eq!(log.max_top_filtered(2, in_tab_tong()), 2);
+
+        log.scroll_filtered(10, 2, in_tong);
+        assert_eq!(log.back, 2, "scroll must clamp to filtered max_top");
+        assert_eq!(log.top_filtered(2, in_tong), 0);
+
+        // New message on a hidden channel must NOT shift scroll position in the current tab.
+        log.push_lines_filtered(0, ["world hidden".into()], false);
+        assert_eq!(log.back, 2);
+
+        // New message on the visible channel shifts `back` so the reader stays on the same lines.
+        log.push_lines_filtered(5, ["tong 4".into()], true);
+        assert_eq!(log.back, 3);
+        assert_eq!(log.top_filtered(2, in_tong), 0);
+
+        fn in_tab_tong() -> impl Fn(usize) -> bool {
+            |ch| tab_matches_channel(3, ch)
+        }
     }
 
     #[test]
