@@ -20,6 +20,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -271,6 +272,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -606,7 +608,6 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
-            last_world_chat_tick: None,
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -704,7 +705,6 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
-            last_world_chat_tick: None,
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -1160,6 +1160,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         pending_dismiss_mates: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4419,6 +4420,21 @@ fn chat_world_cooldown_and_alias_673() {
     assert!(blocked.contains("50 giây"), "blocked={blocked}");
     assert!(command("say near still_allowed", &mut acct, 1, &world).contains("ok say"));
 
+    // 2b) Relogging (replacing Role) does NOT reset the world cooldown.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let old = accounts.get_mut("sender").unwrap().role.as_mut().unwrap();
+        old.last_chat_tick = None;
+    }
+    let blocked_relog = command("say world spam_after_relog", &mut acct, 1, &world);
+    assert!(blocked_relog.contains("fail world_chat_cooldown 50"), "blocked_relog={blocked_relog}");
+
+    // 2c) Bot world chat shares the exact same cooldown helper.
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000).is_ok());
+    crate::listen::record_world_chat_tick(&world, "simbot:1", 1000);
+    assert_eq!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 20), Err(40));
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 60).is_ok());
+
     // 3) After 60s (1080 ticks), world chat succeeds again.
     world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
     assert!(command("say world ok_after_60s", &mut acct, 1, &world).contains("ok say"));
@@ -4734,6 +4750,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4866,6 +4883,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5448,6 +5466,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5708,6 +5727,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6115,6 +6135,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6356,6 +6377,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6528,6 +6550,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,

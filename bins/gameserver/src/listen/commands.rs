@@ -196,7 +196,7 @@ fn execute_magic_script_item(
     Ok(out)
 }
 
-pub(super) fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
+pub(crate) fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
     for ev in role.pending_events.drain(..) {
         out.push_str(&format!("{ev}\n"));
     }
@@ -2090,6 +2090,9 @@ pub(super) fn rebuild_vip_skillbook(stats: &mut CharacterStats, faction: &str) {
 }
 
 pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
+    // Read before `accounts` is locked: the lock order is `simbot` -> `accounts`.
+    #[cfg(feature = "simbot")]
+    let simbot_on = crate::simbot::is_enabled(world);
     let mut cached_reply: Option<(String, bool)> = None;
     // Switching to another role of this account leaves the party (spec R5).
     let switching = world
@@ -2147,7 +2150,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 }
                 let issued = crate::admin_card::issue(existing, world, acct_name);
                 #[cfg(feature = "simbot")]
-                let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world);
+                let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world, acct_name, simbot_on);
                 #[cfg(not(feature = "simbot"))]
                 let bot_issued = false;
                 cached_reply = Some((
@@ -2378,7 +2381,6 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
-            last_world_chat_tick: None,
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -2494,7 +2496,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
 
     let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
     #[cfg(feature = "simbot")]
-    let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world);
+    let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
     let (reply, role_out, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
@@ -6842,13 +6844,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
         "say" => {
             const MAX_CHAT_LEN_BYTES: usize = 255;
             const CHAT_COOLDOWN_TICKS: u64 = 20;
-            const DEFAULT_WORLD_COOLDOWN_SECS: u64 = 60;
-            const GAME_FPS: u64 = 18;
-            let world_cd_secs = std::env::var("JX_WORLD_CHAT_COOLDOWN_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(DEFAULT_WORLD_COOLDOWN_SECS);
-            let world_cd_ticks = world_cd_secs.saturating_mul(GAME_FPS);
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
@@ -6876,20 +6871,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
-            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick, last_world_chat_tick)) = accounts
+            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick)) = accounts
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| {
-                    (
-                        r.name.clone(),
-                        r.stats.faction.clone(),
-                        r.world,
-                        r.x,
-                        r.y,
-                        r.last_chat_tick,
-                        r.last_world_chat_tick,
-                    )
-                })
+                .map(|r| (r.name.clone(), r.stats.faction.clone(), r.world, r.x, r.y, r.last_chat_tick))
             else {
                 return "fail enter first\n".to_string();
             };
@@ -6910,16 +6895,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 _ => Vec::new(),
             };
-            // World channel uses its own cooldown (`SendMsgInterval=60000` in SHXT 2006).
-            if channel == "world" && world_cd_ticks > 0 {
-                if let Some(t) = last_world_chat_tick {
-                    let elapsed = now.saturating_sub(t);
-                    if elapsed < world_cd_ticks {
-                        let remain_secs = (world_cd_ticks - elapsed).div_ceil(GAME_FPS).max(1);
-                        return format!(
-                            "msg Bạn cần chờ {remain_secs} giây nữa mới có thể gửi kênh thế giới!\nfail world_chat_cooldown {remain_secs}\n"
-                        );
-                    }
+            // World channel uses its own cooldown stored on `World` (`SendMsgInterval=60000` in SHXT 2006)
+            // so relogging cannot bypass it.
+            if channel == "world" {
+                if let Err(remain_secs) = crate::listen::check_world_chat_cooldown(world, &name, now) {
+                    return format!(
+                        "msg Bạn cần chờ {remain_secs} giây nữa mới có thể gửi kênh thế giới!\nfail world_chat_cooldown {remain_secs}\n"
+                    );
                 }
             }
             // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction share a 20-tick counter.
@@ -6929,9 +6911,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
             }
             if channel == "world" {
-                if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
-                    me.last_world_chat_tick = Some(now);
-                }
+                crate::listen::record_world_chat_tick(world, &name, now);
             } else if matches!(channel, "near" | "team" | "faction") {
                 if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     me.last_chat_tick = Some(now);
@@ -6953,11 +6933,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     other.pending_events.push(line.clone());
                 }
             }
-            if matches!(channel, "near" | "world") {
+            if channel == "near" {
                 #[cfg(feature = "simbot")]
                 {
                     drop(accounts);
-                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &clean);
+                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
                 }
             }
             format!("{line}\nok say\n")
@@ -7123,7 +7103,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 #[cfg(feature = "simbot")]
                 if crate::simbot::bot_card::is_bot_card(&role.stats.bag[idx]) {
-                    return crate::simbot::bot_card::open_dialog_reply(role);
+                    return if active && crate::simbot::is_gm_account(world, &name) {
+                        crate::simbot::bot_card::open_dialog_reply(role)
+                    } else {
+                        "fail bot_card_denied\n".into()
+                    };
                 }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {

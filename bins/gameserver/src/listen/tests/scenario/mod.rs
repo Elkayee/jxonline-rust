@@ -177,6 +177,7 @@ impl ScenarioWorld {
             frames: AtomicU64::new(100),
             next_session: Default::default(),
             push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
             ladder: Default::default(),
             save_tx: None,
@@ -278,7 +279,6 @@ impl ScenarioWorld {
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
-            last_world_chat_tick: None,
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -907,5 +907,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
 
 mod cuiyan;
 mod pvp;
+#[cfg(feature = "simbot")]
+mod simbot;
 mod tianren;
 mod wudang;

@@ -242,6 +242,10 @@ impl ChatState {
         true
     }
 
+    pub fn clear_last_draft(&mut self) {
+        self.last_sent_draft.clear();
+    }
+
     /// Restores the last submitted chat message when rejected by a server cooldown.
     pub fn restore_last_draft(&mut self) {
         if self.draft.is_empty() && !self.last_sent_draft.is_empty() {
@@ -760,6 +764,10 @@ fn submit(
         return;
     }
     let Some(rest) = msg.strip_prefix('/') else {
+        if !chat.enabled_channels[chat.channel] {
+            chat.push_sys(format!("Bạn đang tắt nhận kênh {}!", CHANNELS[chat.channel].label));
+            return;
+        }
         chat.last_sent_draft = msg.clone();
         let _ = net.tx.send(format!("say {} {msg}", CHANNELS[chat.channel].key));
         return;
@@ -1012,6 +1020,7 @@ pub fn update_chat_ui(
     }
     if let Some(idx) = pressed_quick_phrase(&keys) {
         if let Some(cmd) = quick_phrase_command(chat, &layout.phrases, idx) {
+            chat.clear_last_draft();
             chat.chat.back = 0;
             let _ = net.tx.send(cmd);
         }
@@ -1456,12 +1465,19 @@ mod tests {
         // Closed channel filter cannot be toggled.
         assert_eq!(toggle_channel_filter(&mut state, 4), None);
 
-        // Cooldown rejection restores draft.
+        // Cooldown rejection restores draft; clearing after `ok say` prevents stale restores.
         state.last_sent_draft = "xin chao".into();
         state.draft.clear();
         state.restore_last_draft();
         assert_eq!(state.draft, "xin chao");
         assert!(state.typing);
+        state.last_sent_draft = "da gui xong".into();
+        state.draft.clear();
+        state.typing = false;
+        state.clear_last_draft();
+        state.restore_last_draft();
+        assert!(state.draft.is_empty());
+        assert!(!state.typing);
     }
 
     #[test]
