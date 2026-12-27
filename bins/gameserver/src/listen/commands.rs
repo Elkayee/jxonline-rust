@@ -278,7 +278,7 @@ pub(super) fn emit_script_outcome(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_script_outcome_inner(
+pub(super) fn emit_script_outcome_inner(
     script: String,
     outcome: ScriptOutcome,
     role: &mut Role,
@@ -301,7 +301,13 @@ fn emit_script_outcome_inner(
             .join(" ");
         out.push_str(&format!("ladder_open {ids}\n"));
     }
-    let mut inv_changed = false;
+    let mut inv_changed = outcome.bag_changed;
+    for it in &mut role.stats.bag {
+        if it.uid >= crate::lua_vm::SCRIPT_TEMP_UID_BASE {
+            it.uid = next_uid.fetch_add(1, Ordering::Relaxed);
+            inv_changed = true;
+        }
+    }
     for &gold_id in &outcome.gold_items {
         if gold_id <= 0 {
             continue;

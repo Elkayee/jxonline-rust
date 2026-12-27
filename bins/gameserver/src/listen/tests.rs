@@ -6818,3 +6818,69 @@ fn duplicate_account_login_rejected_until_disconnect_640() {
     assert_eq!(reply2, "ok\n");
     assert_eq!(s2.as_deref(), Some("dup_acct"));
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
+    let Some(world) = world_with_role("evt_mig_636") else { return };
+    let mut data = world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("evt_mig_636")
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .to_role_data("evt_mig_636");
+    data.level = 20;
+    data.series = 1;
+    data.event_items.insert("5".into(), 1);
+    data.event_items.insert("85".into(), 2);
+    data.event_items.insert("LegacyName".into(), 1);
+
+    let mut role = Role::from_role_data(
+        &data,
+        &world.player_tables,
+        &world.item_catalog,
+        &world.obstacles,
+        (world.spawn_world, world.spawn_x, world.spawn_y),
+    );
+    assert_eq!(role.stats.quest_item_count(5), 1);
+    assert_eq!(role.stats.quest_item_count(85), 2);
+    assert!(!role.stats.event_items.contains_key("5"));
+    assert!(!role.stats.event_items.contains_key("85"));
+    assert_eq!(role.stats.event_items.get("LegacyName").copied(), Some(1));
+
+    // Also verify `emit_script_outcome_inner` reassigns SCRIPT_TEMP_UID_BASE UIDs and emits `inv_lines()`.
+    let mut temp_item = world
+        .item_catalog
+        .make_lua_item(
+            crate::item::ITEM_GENRE_QUEST,
+            86,
+            0,
+            1,
+            0,
+            crate::lua_vm::SCRIPT_TEMP_UID_BASE + 7,
+        )
+        .expect("questkey 86");
+    temp_item.grid_x = u8::MAX;
+    temp_item.grid_y = u8::MAX;
+    role.stats.add_to_bag(temp_item).expect("fits in bag");
+
+    let mut out = String::new();
+    super::commands::emit_script_outcome_inner(
+        r"\script\test.lua".into(),
+        crate::lua_vm::ScriptOutcome::default(),
+        &mut role,
+        &world.player_tables,
+        &world.quest_guide,
+        &world.item_catalog,
+        &world.next_uid,
+        false,
+        &mut out,
+    );
+    let q86 = role.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 86).expect("q86");
+    assert!(q86.uid < crate::lua_vm::SCRIPT_TEMP_UID_BASE, "temp uid must be reassigned");
+    assert!(out.contains("taskobj080.spr") && out.contains("inv_end\n"), "out={out}");
+}

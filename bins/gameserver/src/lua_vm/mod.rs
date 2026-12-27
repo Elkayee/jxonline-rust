@@ -913,6 +913,10 @@ pub struct LuaAddItem {
     pub magic_levels: Option<[i32; 6]>,
 }
 
+/// Temporary UID range assigned to `AddEventItem` instances created inside Lua VM;
+/// `emit_script_outcome_inner` replaces them with real `world.next_uid` values before syncing.
+pub const SCRIPT_TEMP_UID_BASE: u32 = 0xE000_0000;
+
 #[derive(Clone, Debug, Default)]
 pub struct ScriptOutcome {
     /// `LeaveTeam()` was called; the caller removes the player from the party.
@@ -925,6 +929,7 @@ pub struct ScriptOutcome {
     pub messages: Vec<String>,
     pub ladder_boards: Vec<usize>,
     pub skills_changed: bool,
+    pub bag_changed: bool,
     pub notes_changed: bool,
     pub warped: Option<(i32, i32, i32)>,
     pub open_shop: Option<i32>,

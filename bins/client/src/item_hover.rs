@@ -1424,6 +1424,71 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn questkey_1x1_and_1x2_display_icon_desc_and_hide_sell_price() {
+        let root = std::path::Path::new("../../data/client");
+        if !root.join("settings/item/questkey.txt").exists() {
+            return;
+        }
+        let files = Files::scan(root);
+        let stories = ItemStories::load(&files);
+        let stats = PlayerStats::default();
+        for (detail, name, icon, w, h) in [
+            (85u16, "Đầu người", r"\spr\item\questkey\taskobj079.spr", 1u8, 1u8),
+            (5u16, "Vũ Đồng Quan âm", r"\spr\item\questkey\taskobj006.spr", 1u8, 2u8),
+        ] {
+            let item = ClientItem {
+                uid: detail as u32,
+                name: name.into(),
+                genre: 4,
+                detail,
+                particular: 0,
+                series: 0,
+                level: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
+                quality: 0,
+                active_count: 0,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: -1,
+                max_durability: 0,
+                width: w,
+                height: h,
+                grid_x: 0,
+                grid_y: 0,
+                grid_tab: 0,
+                count: 1,
+                price: 500,
+                base_price: 0,
+                icon: icon.into(),
+                magic: Vec::new(),
+                magic_times: Vec::new(),
+                gold_id: 0,
+                enchase_slots: 0,
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+            };
+            assert!(!item.is_sellable());
+            assert_eq!(item.sell_price(), 0);
+            assert_eq!(item.dims(), (w as usize, h as usize));
+            assert!(files.spr(&item.icon).is_some(), "missing spr {}", item.icon);
+            let story = stories.of(&item);
+            assert!(story.is_some(), "missing questkey story for {name}");
+            let lines = item_lines(&item, story, None, &stats, true);
+            assert_eq!(lines[0].text, name);
+            assert!(lines.iter().any(|l| l.text.contains("nhiệm vụ")), "lines={lines:?}");
+            assert!(!lines.iter().any(|l| l.text.starts_with("Giá:")), "quest item must hide sell price: {lines:?}");
+        }
+    }
+
+    #[test]
     fn a_dialog_and_death_hide_the_skill_popup() {
         let mut c = SkillClient::new();
         c.over_slot(Some(SkillSlotSide::Left));

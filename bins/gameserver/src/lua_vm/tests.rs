@@ -741,8 +741,8 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
     assert!(pv.stats.notes.iter().any(|n| n.contains("Tang Châu")));
 
     // 3. Handing in 10 spiders ("86") + 10 arsenic ("220") advances via GetItemCount(86) & L10_prise
-    pv.stats.event_items.insert("86".into(), 10);
-    pv.stats.event_items.insert("220".into(), 1);
+    pv.stats.add_test_quest_item(86, 10);
+    pv.stats.add_test_quest_item(220, 1);
     let out_check = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
         .expect("Sangzhu hand-in check should not fail");
     assert!(
@@ -793,24 +793,25 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
         if out.notes_changed {
             got_note = true;
         }
-        if pv.stats.event_items.get("85").copied() == Some(7) {
+        if pv.stats.quest_item_count(85) == 7 {
             break;
         }
     }
-    assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+    assert_eq!(pv.stats.quest_item_count(85), 7);
     assert!(got_note, "reaching 7th kill should call AddNote");
 
     // 8th kill must not exceed 7 heads
     let out_extra = run_script(&root, &tables, &loaded_worlds, boss_script, "OnDeath", &mut pv)
         .expect("8th OnDeath should succeed");
-    assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+    assert_eq!(pv.stats.quest_item_count(85), 7);
     assert!(out_extra.messages.is_empty());
 
     // Returning to Bạch Doanh Doanh with 7/7 heads completes Lv.20 quest
     let out_handin = run_script(&root, &tables, &loaded_worlds, npc_script, "L20_prise", &mut pv)
         .expect("Bai Yingying L20_prise should succeed");
     assert_eq!(pv.stats.tasks.get(&10).copied(), Some(30 * 256));
-    assert_eq!(pv.stats.event_items.get("85").copied().unwrap_or(0), 0);
+    assert_eq!(pv.stats.quest_item_count(85), 0);
+    assert!(out_handin.bag_changed);
     assert!(out_handin.skills_changed);
 }
 
@@ -3438,4 +3439,145 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
     assert_eq!(male.stats.mate_name, "Lan");
     assert!(r2.caller.added_items.is_empty(), "must not grant a second ring");
     assert!(r2.others.get(&10).unwrap().1.added_items.is_empty());
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn add_event_item_puts_questkey_in_bag_and_syncs_636() {
+    let dir = std::env::temp_dir().join(format!("jx_evt_bag_636_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings/item")).unwrap();
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    // Copy real questkey.txt from data/server so we exercise actual 1x1 & 1x2 templates.
+    let Some(real_root) = server_data() else { return };
+    let qk = real_root.read_text(r"\settings\item\questkey.txt").expect("questkey.txt");
+    std::fs::write(dir.join("settings/item/questkey.txt"), qk).unwrap();
+    std::fs::write(
+        dir.join("script/test_evt.lua"),
+        "function grant()\n\
+         \tSetTask(1, AddEventItem(5))\n\
+         \tSetTask(2, HaveItem(5))\n\
+         \tSetTask(3, GetItemCount(5))\n\
+         \tSetTask(4, AddEventItem(5))\n\
+         \tSetTask(5, HaveItem(5))\n\
+         \tSetTask(6, GetItemCount(5))\n\
+         \tSetTask(7, GetItemCountEx(5))\n\
+         \tSetTask(8, AddItem(85))\n\
+         \tSetTask(9, GetItemCount(85))\n\
+         end\n\
+         function remove_one()\n\
+         \tSetTask(10, DelItem(5))\n\
+         \tSetTask(11, GetItemCount(5))\n\
+         end\n\
+         function remove_ex()\n\
+         \tSetTask(12, DelItemEx(5))\n\
+         \tSetTask(13, HaveItem(5))\n\
+         end\n\
+         function by_name()\n\
+         \tSetTask(14, AddEventItem(\"Vũ Đồng Quan âm\"))\n\
+         \tSetTask(15, HaveItem(\"Vũ Đồng Quan âm\"))\n\
+         \tSetTask(16, DelItem(\"Vũ Đồng Quan âm\"))\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&real_root);
+    let loaded = HashMap::new();
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 53,
+        x: 1000,
+        y: 1000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+
+    // 1. AddEventItem(5) (1x2 Vũ Đồng Quan âm) & AddItem(85) (1x1 Đầu người) go straight into bag.
+    let out = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "grant", &mut pv)
+        .expect("grant");
+    assert!(out.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&1).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&2).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&3).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&4).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&5).copied(), Some(1), "HaveItem must return 1, never count");
+    assert_eq!(pv.stats.tasks.get(&6).copied(), Some(2));
+    assert_eq!(pv.stats.tasks.get(&7).copied(), Some(2));
+    assert_eq!(pv.stats.tasks.get(&8).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&9).copied(), Some(1));
+    assert!(pv.stats.event_items.is_empty(), "numeric quest items must not stay in event_items");
+
+    let q5 = pv.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 5).expect("detail 5");
+    assert_eq!((q5.width, q5.height), (1, 2));
+    assert_eq!(q5.icon, r"\spr\item\questkey\taskobj006.spr");
+    assert_eq!(q5.durability, -1);
+    assert!(q5.uid >= SCRIPT_TEMP_UID_BASE);
+    let q85 = pv
+        .stats
+        .bag
+        .iter()
+        .find(|it| it.genre == 4 && it.detail == 85)
+        .expect("detail 85")
+        .clone();
+    assert_eq!((q85.width, q85.height), (1, 1));
+    assert_eq!(q85.icon, r"\spr\item\questkey\taskobj079.spr");
+
+    // inv_lines() includes both quest items.
+    let inv = pv.stats.inv_lines();
+    assert!(inv.contains("taskobj006.spr"), "inv={inv}");
+    assert!(inv.contains("taskobj079.spr"), "inv={inv}");
+
+    // 2. DelItem & DelItemEx remove from bag and mark bag_changed.
+    let out_del = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "remove_one", &mut pv)
+        .expect("remove_one");
+    assert!(out_del.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&10).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&11).copied(), Some(1));
+
+    let out_del_ex = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "remove_ex", &mut pv)
+        .expect("remove_ex");
+    assert!(out_del_ex.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&12).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&13).copied(), Some(0));
+    assert_eq!(pv.stats.quest_item_count(5), 0);
+    assert!(!pv.stats.inv_lines().contains("taskobj006.spr"));
+
+    // 3. Name arg resolves via questkey.txt `名称` -> DetailType 5.
+    let out_name = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "by_name", &mut pv)
+        .expect("by_name");
+    assert!(out_name.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&14).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&15).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&16).copied(), Some(1));
+    assert!(pv.stats.event_items.is_empty());
+
+    // 4. Full bag: AddEventItem returns 0, emits warning message, leaves bag & event_items untouched.
+    pv.stats.bag.clear();
+    let mut uid = 1u32;
+    for tab in 0..crate::item::BAG_TABS as u8 {
+        for y in 0..crate::item::BAG_GRID_H as u8 {
+            for x in 0..crate::item::BAG_GRID_W as u8 {
+                let mut filler = q85.clone();
+                filler.uid = uid;
+                filler.detail = 999; // unrelated filler
+                filler.grid_tab = tab;
+                filler.grid_x = x;
+                filler.grid_y = y;
+                pv.stats.bag.push(filler);
+                uid += 1;
+            }
+        }
+    }
+    let out_full = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "grant", &mut pv)
+        .expect("grant full");
+    assert!(!out_full.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&1).copied(), Some(0));
+    assert_eq!(pv.stats.tasks.get(&8).copied(), Some(0));
+    assert!(out_full.messages.iter().any(|m| m.contains("Hành trang đã đầy")));
+    assert_eq!(pv.stats.quest_item_count(5), 0);
+    assert_eq!(pv.stats.quest_item_count(85), 0);
+    assert!(pv.stats.event_items.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

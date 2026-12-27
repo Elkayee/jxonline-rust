@@ -708,6 +708,52 @@ impl Role {
         stats.store_box = data.store_box.iter().map(|it| item_from_data(it, catalog)).collect();
         stats.ensure_grids_placed();
         stats.store_cash = data.store_cash.max(0);
+        // Migrate legacy numeric `event_items` counters into real `genre = 4` bag items (#636).
+        {
+            let mut next_uid = stats
+                .equipped
+                .iter()
+                .flatten()
+                .chain(stats.bag.iter())
+                .chain(stats.store_box.iter())
+                .map(|i| i.uid)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            let legacy_keys: Vec<(String, i32)> = stats
+                .event_items
+                .iter()
+                .filter_map(|(k, &v)| (v > 0 && k.parse::<u16>().is_ok()).then(|| (k.clone(), v)))
+                .collect();
+            for (k, count) in legacy_keys {
+                let Ok(detail) = k.parse::<u16>() else { continue };
+                let mut left = count;
+                while left > 0 {
+                    let uid = next_uid;
+                    next_uid = next_uid.saturating_add(1);
+                    let Some(item) = catalog.make_lua_item(
+                        crate::item::ITEM_GENRE_QUEST,
+                        detail,
+                        0,
+                        1,
+                        0,
+                        uid,
+                    ) else {
+                        break;
+                    };
+                    if stats.add_to_bag(item).is_ok() {
+                        left -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if left <= 0 {
+                    stats.event_items.remove(&k);
+                } else {
+                    stats.event_items.insert(k, left);
+                }
+            }
+        }
         // Migrate legacy portal counter to actual TownPortal items in bag.
         if data.portals > 0 {
             let mut next_uid = stats
