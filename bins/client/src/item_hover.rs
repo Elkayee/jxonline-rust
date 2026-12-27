@@ -209,6 +209,18 @@ pub fn is_not_useable(item: &ClientItem, stats: &PlayerStats) -> bool {
     item.genre == 0 && !(m.level && m.strength && m.dexterity && m.sex && m.faction)
 }
 
+/// Name colour shared by item tooltips and chat links.
+pub fn chat_item_color(item: &ClientItem) -> Color {
+    match item.quality {
+        _ if item.genre != 0 => WHITE,
+        _ if item.is_broken() => BROKEN,
+        0 => WHITE,
+        1 => BLUE,
+        3 => PURPLE,
+        _ => YELLOW,
+    }
+}
+
 /// `KItem::GetDesc`: name, price while trading, element, story, base values, requirements, magic.
 pub fn item_lines(
     item: &ClientItem,
@@ -217,14 +229,7 @@ pub fn item_lines(
     stats: &PlayerStats,
     trading: bool,
 ) -> Vec<TipLine> {
-    let name_color = match item.quality {
-        _ if item.genre != 0 => WHITE,
-        _ if item.is_broken() => BROKEN,
-        0 => WHITE,
-        1 => BLUE,
-        3 => PURPLE,
-        _ => YELLOW,
-    };
+    let name_color = chat_item_color(item);
     let mut out = vec![line(item.name.clone(), name_color)];
     if trading && item.is_sellable() {
         out.push(line(format!("Giá: {}", item.sell_price()), WHITE));
@@ -622,6 +627,7 @@ pub enum HoverTarget {
     QuickSlot(u8),
     Shop(i32, usize),
     Skill(SkillPlace, u16),
+    ChatItem(u32),
 }
 
 /// Where the mouse finds a skill.
@@ -685,6 +691,7 @@ pub struct HoverSources<'w, 's> {
     magics: Res<'w, MagicItemCatalog>,
     stories: Res<'w, ItemStories>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
+    chat_items: Query<'w, 's, (&'static crate::chat_ui::ChatItemLink, &'static ComputedNode, &'static UiGlobalTransform)>,
     skill: SkillHover<'w>,
 }
 
@@ -745,6 +752,14 @@ impl HoverSources<'_, '_> {
     fn current_item(&self) -> Option<(HoverTarget, Tip)> {
         if !self.f.in_game {
             return None;
+        }
+        if self.pointer.allows(UiSurfaceKind::Chat) {
+            let cursor = self.pointer.cursor_phys?;
+            if let Some((link, _, _)) = self.chat_items.iter().find(|(_, node, transform)|
+                node.size.x > 0.0 && node.contains_point(**transform, cursor))
+            {
+                return Some((HoverTarget::ChatItem(link.0.uid), self.describe(&link.0, None)));
+            }
         }
         let of_item = |it: &ClientItem| Some((HoverTarget::Item(it.uid), self.describe(it, None)));
         if bag_or_status_has_pointer(&self.pointer) {

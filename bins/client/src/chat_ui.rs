@@ -209,6 +209,7 @@ enum Drag {
 pub struct ChatState {
     pub typing: bool,
     pub draft: String,
+    draft_items: Vec<(u32, String)>,
     /// Last non-slash message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
     channel: usize,
@@ -236,6 +237,7 @@ impl Default for ChatState {
         let mut state = Self {
             typing: false,
             draft: String::new(),
+            draft_items: Vec::new(),
             last_sent_draft: String::new(),
             channel: 0,
             active_tab: 0,
@@ -293,6 +295,36 @@ impl ChatState {
         was_open
     }
 
+    fn insert_item(&mut self, item: &crate::inv_ui::ClientItem) {
+        if self.draft.is_empty() { self.draft_items.clear(); self.last_sent_draft.clear(); }
+        let idx = self.draft_items.iter().position(|(uid, _)| *uid == item.uid)
+            .unwrap_or(self.draft_items.len());
+        if idx >= 16 || self.draft.chars().count() >= DRAFT_MAX { return; }
+        if idx == self.draft_items.len() { self.draft_items.push((item.uid, item.name.clone())); }
+        self.draft.push(char::from_u32(0xe000 + idx as u32).unwrap());
+        self.typing = true;
+    }
+
+    fn wire_draft(&self, draft: &str) -> (String, bool) {
+        let mut chunks = Vec::new();
+        let mut text = String::new();
+        let mut linked = false;
+        for c in draft.chars() {
+            if let Some((uid, _)) = (c as u32).checked_sub(0xe000)
+                .and_then(|i| self.draft_items.get(i as usize)) {
+                chunks.push(jx_data::chat_link::hex_encode(&text));
+                chunks.push(uid.to_string());
+                text.clear();
+                linked = true;
+            } else { text.push(c); }
+        }
+        let out = if linked {
+            chunks.push(jx_data::chat_link::hex_encode(&text));
+            chunks.join(".")
+        } else { text };
+        (out, linked)
+    }
+
     /// Inserts an emote shortcut into the draft and focuses the input box.
     fn insert_emote(&mut self, code: &str) -> bool {
         if code.is_empty() {
@@ -341,6 +373,16 @@ impl ChatState {
         self.chat.push_lines_filtered(channel, lines, visible);
     }
 
+    pub fn push_linked(&mut self, key: &str, sender: &str, payload: &str) {
+        let Some(channel) = CHANNELS.iter().position(|c| c.key == key) else { return };
+        if !self.enabled_channels[channel] { return; }
+        let prefix = format!("[{}] {sender}: ", CHANNELS[channel].label);
+        if let Some(lines) = self.emotes.wrap_linked_message(&prefix, payload, LIST_COLUMNS) {
+            let visible = tab_matches_channel(self.active_tab, channel);
+            self.chat.push_lines_filtered(channel, lines, visible);
+        }
+    }
+
     pub fn push_sys(&mut self, msg: impl AsRef<str>) {
         let chars = rich_text::parse(msg.as_ref().trim(), SYSTEM_COLOR);
         if !chars.iter().all(|c| c.0.is_whitespace()) {
@@ -362,7 +404,13 @@ impl ChatState {
                 break;
             }
         }
-        tail.into_iter().rev().collect()
+        let mut visible = String::new();
+        for c in tail.into_iter().rev() {
+            if let Some((_, name)) = (c as u32).checked_sub(0xe000).and_then(|i| self.draft_items.get(i as usize)) {
+                visible.push_str(&format!("[{name}]"));
+            } else { visible.push(c); }
+        }
+        visible
     }
 }
 
@@ -692,6 +740,9 @@ pub struct ChatLineView {
     shown: Option<(usize, ChatLine)>,
 }
 
+#[derive(Component, Clone)]
+pub struct ChatItemLink(pub crate::inv_ui::ClientItem);
+
 /// Dynamically spawned inline emote icon inside a chat line (animated in `sync_chat_ui`).
 #[derive(Component, Clone, Copy)]
 pub struct ChatInlineIcon(usize);
@@ -873,7 +924,9 @@ fn submit_with_tx(
         chat.draft.clear();
         chat.chat.back = 0;
         chat.last_sent_draft = msg.clone();
-        let _ = tx.send(format!("say {} {msg}", CHANNELS[chat.channel].key));
+        let (wire, linked) = chat.wire_draft(&msg);
+        let verb = if linked { "saylinks" } else { "say" };
+        let _ = tx.send(format!("{verb} {} {wire}", CHANNELS[chat.channel].key));
         return;
     };
     chat.draft.clear();
@@ -1150,6 +1203,16 @@ pub fn update_chat_ui(
             }
         }
     }
+    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+        && mouse.just_released(MouseButton::Left) && inv.held.is_none()
+    {
+        let item = match inv.hovered {
+            Some(crate::inv_ui::InvSlotRef::Bag(i)) => inv.bag.get(i),
+            Some(crate::inv_ui::InvSlotRef::Equip(i)) => inv.equipped_in_slot(i),
+            None => None,
+        };
+        if let Some(item) = item { chat.insert_item(item); }
+    }
     let alt_held = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     for ev in kb.read().filter(|ev| ev.state.is_pressed()) {
         match &ev.logical_key {
@@ -1159,7 +1222,7 @@ pub fn update_chat_ui(
                 chat.draft.pop();
             }
             _ if chat.typing && !alt_held => {
-                for ch in ev.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()) {
+                for ch in ev.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control() && !(0xe000..=0xe00f).contains(&(*c as u32))) {
                     if chat.draft.chars().count() < DRAFT_MAX {
                         chat.draft.push(ch);
                     }
@@ -1252,6 +1315,15 @@ pub fn sync_chat_ui(
                                                 border: border_color,
                                                 ..default()
                                             },
+                                            ChildOf(entity),
+                                        ));
+                                    }
+                                    ChatSegment::Item(item) => {
+                                        let color = crate::item_hover::chat_item_color(item);
+                                        commands.spawn((
+                                            Node { flex_shrink: 0.0, ..default() },
+                                            BitmapText { text: format!("[{}]", item.name), size: FONT, color, border: border_color, ..default() },
+                                            ChatItemLink(item.clone()),
                                             ChildOf(entity),
                                         ));
                                     }
@@ -1745,5 +1817,26 @@ mod nearby_menu_tests {
         assert_eq!(chat.channel, 1);
         assert_eq!(select_menu(&mut chat, &mut team, 0), None);
         assert_eq!(chat.channel, 0);
+    }
+}
+
+#[cfg(test)]
+mod item_link_draft_tests {
+    use super::*;
+
+    #[test]
+    fn inserting_and_removing_items_keeps_text_separate_from_ids() {
+        let mut chat = ChatState::default();
+        chat.draft.push_str("Xem [giả] ");
+        let item = crate::inv_ui::ClientItem { uid: 42, name: "Kiếm".into(), ..default() };
+        chat.insert_item(&item);
+        assert!(chat.typing);
+        assert_eq!(chat.draft_tail(100), "Xem [giả] [Kiếm]");
+        let (wire, linked) = chat.wire_draft(&chat.draft);
+        assert!(linked);
+        assert_eq!(jx_data::chat_link::split_draft(&wire).unwrap(),
+            vec![("Xem [giả] ".into(), Some(42)), ("".into(), None)]);
+        chat.draft.pop();
+        assert!(!chat.wire_draft(&chat.draft).1);
     }
 }

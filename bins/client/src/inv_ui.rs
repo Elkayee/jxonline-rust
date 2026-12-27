@@ -204,7 +204,7 @@ pub fn client_faction_id(faction: &str) -> Option<u8> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientItem {
     pub uid: u32,
     pub genre: u8,
@@ -1095,6 +1095,12 @@ pub fn update_inventory_ui(
     let holding_quick = matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. }));
     let left_click = mouse.just_released(MouseButton::Left) && !ui_pointer.left_consumed && allow_ptr && !holding_quick;
     let right_click = mouse.just_released(MouseButton::Right) && !ui_pointer.right_consumed && allow_ptr;
+
+    if left_click && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) && inv.hovered.is_some() {
+        inv.click_consumed = true;
+        ui_pointer.consume_left();
+        return;
+    }
 
     if left_click {
         if let Some(t_idx) = hovered_tab {

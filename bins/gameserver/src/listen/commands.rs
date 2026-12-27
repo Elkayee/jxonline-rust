@@ -6841,7 +6841,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
         }
-        "say" => {
+        "say" | "saylinks" => {
             const MAX_CHAT_LEN_BYTES: usize = 255;
             const CHAT_COOLDOWN_TICKS: u64 = 20;
             let Some(name) = account.clone() else {
@@ -6866,7 +6866,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "ok say\n".to_string();
             }
             let clean = clean_line(&text);
-            if clean.len() > MAX_CHAT_LEN_BYTES {
+            let linked = if verb == "saylinks" {
+                match jx_data::chat_link::split_draft(&clean) {
+                    Some(parts) => Some(parts),
+                    None => return "fail invalid_item_link\n".to_string(),
+                }
+            } else { None };
+            if (linked.is_none() && clean.len() > MAX_CHAT_LEN_BYTES) || clean.len() > 2048 {
                 return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n".to_string();
             }
             let now = world.frames.load(Ordering::Relaxed);
@@ -6878,6 +6884,35 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             else {
                 return "fail enter first\n".to_string();
             };
+            // Only the server can supply item details. Resolve every ID against the
+            // sender's current bag or equipment before publishing any message.
+            let mut bot_text = clean.clone();
+            let linked_payload = if let Some(parts) = linked {
+                bot_text.clear();
+                let stats = &accounts.get(&name).and_then(|a| a.role.as_ref()).unwrap().stats;
+                let mut encoded = Vec::new();
+                let mut display_len = 0usize;
+                for (text, uid) in parts {
+                    display_len += text.len();
+                    bot_text.push_str(&text);
+                    encoded.push(jx_data::chat_link::hex_encode(&text));
+                    if let Some(uid) = uid {
+                        let item = stats.bag.iter().find(|i| i.uid == uid).map(|i| (i, 0))
+                            .or_else(|| stats.equipped.iter().enumerate().find_map(|(slot, i)|
+                                i.as_ref().filter(|i| i.uid == uid).map(|i| (i, stats.equip_active_count(slot)))));
+                        let Some((item, active)) = item else {
+                            return "msg Vật phẩm không còn thuộc hành trang hoặc trang bị.\nfail invalid_item_link\n".to_string();
+                        };
+                        display_len += item.name.len() + 2;
+                        bot_text.push_str(&format!("[{}]", item.name));
+                        encoded.push(jx_data::chat_link::hex_encode(&item.protocol_fields(active)));
+                    }
+                }
+                if display_len > MAX_CHAT_LEN_BYTES {
+                    return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n".to_string();
+                }
+                Some(encoded.join("."))
+            } else { None };
             // Only the people of a channel may read it.
             let team = match channel {
                 "team" => {
@@ -6917,7 +6952,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     me.last_chat_tick = Some(now);
                 }
             }
-            let line = format!("chat {channel} {role_name} {clean}");
+            let line = match linked_payload {
+                Some(payload) => format!("chatlink {channel} {role_name} {payload}"),
+                None => format!("chat {channel} {role_name} {clean}"),
+            };
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
                 if (other.muted_channels & channel_bit) != 0 {
@@ -6937,7 +6975,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 #[cfg(feature = "simbot")]
                 {
                     drop(accounts);
-                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
+                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &bot_text);
                 }
             }
             format!("{line}\nok say\n")

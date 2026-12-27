@@ -1573,6 +1573,14 @@ fn network(
             dialog.open = false;
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("chatlink ") {
+            let mut fields = rest.splitn(3, ' ');
+            if let (Some(channel), Some(sender), Some(payload)) = (fields.next(), fields.next(), fields.next()) {
+                chat.push_linked(channel, sender, payload);
+                audio.play_ui(audio::UiSound::ChatMsg);
+            }
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("chat ") {
             let mut it = rest.splitn(3, ' ');
             let ch = it.next().unwrap_or("all");
