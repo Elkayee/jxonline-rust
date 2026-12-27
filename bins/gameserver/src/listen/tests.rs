@@ -606,6 +606,8 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            last_world_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -702,6 +704,8 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            last_world_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -4380,6 +4384,75 @@ fn chat_near_cooldown_and_max_len_378() {
     world.frames.store(200, Ordering::Relaxed);
     let long = "a".repeat(256);
     assert!(command(&format!("say near {long}"), &mut acct, 1, &world).contains("fail msg_too_long"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_world_cooldown_and_alias_673() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "same_map", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let sw = accounts["sender"].role.as_ref().unwrap().world;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = sw + 1;
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) `say all` aliases to unified channel `world` and reaches every map once.
+    world.frames.store(1000, Ordering::Relaxed);
+    let reply = command("say all hello_world", &mut acct, 1, &world);
+    assert!(reply.contains("chat world Tester hello_world"), "reply={reply}");
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        for who in ["same_map", "other_map"] {
+            let evs = &accounts[who].role.as_ref().unwrap().pending_events;
+            assert_eq!(evs.iter().filter(|l| l.contains("hello_world")).count(), 1, "{who}: {evs:?}");
+        }
+    }
+
+    // 2) World cooldown rejects with remaining seconds, without blocking `near`.
+    world.frames.store(1000 + 18 * 10, Ordering::Relaxed); // 10s elapsed -> 50s remaining
+    let blocked = command("say world spam", &mut acct, 1, &world);
+    assert!(blocked.contains("fail world_chat_cooldown 50"), "blocked={blocked}");
+    assert!(blocked.contains("50 giây"), "blocked={blocked}");
+    assert!(command("say near still_allowed", &mut acct, 1, &world).contains("ok say"));
+
+    // 3) After 60s (1080 ticks), world chat succeeds again.
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world ok_after_60s", &mut acct, 1, &world).contains("ok say"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_filter_mute_unmute_and_system_never_close_382() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "listener", "少林派");
+    let mut sender = Some("sender".to_string());
+    let mut listener = Some("listener".to_string());
+
+    // System channel cannot be turned off (`NeverClose=1`).
+    let sys_err = command("chat_filter system 0", &mut listener, 1, &world);
+    assert!(sys_err.contains("fail channel_never_close"), "sys_err={sys_err}");
+
+    // Mute `world` channel -> listener does not receive world messages.
+    assert!(command("chat_filter world 0", &mut listener, 1, &world).contains("ok chat_filter world 0"));
+    world.frames.store(1000, Ordering::Relaxed);
+    assert!(command("say world muted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // Re-enable `world` channel -> listener receives world messages again.
+    assert!(command("chat_filter world 1", &mut listener, 1, &world).contains("ok chat_filter world 1"));
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world unmuted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("unmuted_msg")));
+    }
 }
 
 #[test]

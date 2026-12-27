@@ -86,6 +86,11 @@ pub(crate) struct Role {
     /// `KSkillList::CheckCD` (`0x080fc600`) rejects when `now < NextCastTime`.
     pub skill_next_cast_frame: HashMap<u16, u64>,
     pub last_chat_tick: Option<u64>,
+    /// Last frame (18 FPS) when this role sent a world-channel message (`SendMsgInterval=60000`).
+    pub last_world_chat_tick: Option<u64>,
+    /// Bitmask of muted chat channels (`KPlayerChat::SetTakeChannel` `0x081de750`).
+    /// Bit 0=near, 1=world, 2=team, 3=faction, 4=whisper, 5=tong. `system` is never mutable.
+    pub muted_channels: u32,
     /// Unix timestamp (seconds) when the player last switched from Luyện công (`0`) to PK (`1|2`).
     pub pk_switch_at: Option<u64>,
     /// Cừu sát (`KPlayerPK` enmity state). Not saved.
@@ -815,6 +820,8 @@ impl Role {
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            last_world_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,

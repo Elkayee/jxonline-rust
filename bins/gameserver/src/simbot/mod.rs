@@ -212,6 +212,8 @@ impl SimbotHost {
             action_ready_frame: 0,
             skill_next_cast_frame: Default::default(),
             last_chat_tick: None,
+            last_world_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -837,7 +839,7 @@ pub fn emit_random_global_chat(
     let mut delivered = 0usize;
     for acc in accounts.values_mut() {
         if let Some(role) = acc.role.as_mut() {
-            if !role.is_simbot {
+            if !role.is_simbot && (role.muted_channels & (1u32 << 1)) == 0 {
                 role.pending_events.push(line.clone());
                 delivered += 1;
             }

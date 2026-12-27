@@ -38,7 +38,8 @@ const HEIGHT_MAX: f32 = ROWS_MAX as f32 * LINE_H;
 const LINES_MAX: usize = 120;
 /// `MaxLen` of `InputEdit`
 const DRAFT_MAX: usize = 80;
-const MENU_ROW: Vec2 = Vec2::new(110.0, 22.0);
+const MENU_ROW: Vec2 = Vec2::new(134.0, 22.0);
+const CHECK_BTN_SIZE: f32 = 16.0;
 const SHADE: Color = Color::srgba(0.0, 0.0, 0.0, 0.55);
 const DIM: Color = Color::srgb(0.5, 0.5, 0.5);
 
@@ -68,8 +69,9 @@ pub struct Channel {
     open: bool,
 }
 
-pub const CHANNELS: [Channel; 5] = [
-    Channel { key: "all", label: "Thế giới", short: "Chung", ini: "CH_WORLD", icon: "世界", open: true },
+pub const CHANNELS: [Channel; 6] = [
+    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", icon: "世界", open: true },
+    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", icon: "附近", open: true },
     Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "队伍", open: true },
     Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "门派", open: true },
     Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_NEARBY", icon: "密人", open: false },
@@ -146,7 +148,11 @@ enum Drag {
 pub struct ChatState {
     pub typing: bool,
     pub draft: String,
+    /// Last non-slash message sent, restored if the server rejects it for cooldown.
+    last_sent_draft: String,
     channel: usize,
+    /// Whether each channel in `CHANNELS` is enabled for receiving (`CheckOnImage`/`CheckOffImage`).
+    enabled_channels: [bool; CHANNELS.len()],
     menu: bool,
     face_picker: bool,
     face_expanded: bool,
@@ -167,7 +173,9 @@ impl Default for ChatState {
         let mut state = Self {
             typing: false,
             draft: String::new(),
+            last_sent_draft: String::new(),
             channel: 0,
+            enabled_channels: [true; CHANNELS.len()],
             menu: false,
             face_picker: false,
             face_expanded: false,
@@ -234,10 +242,22 @@ impl ChatState {
         true
     }
 
+    /// Restores the last submitted chat message when rejected by a server cooldown.
+    pub fn restore_last_draft(&mut self) {
+        if self.draft.is_empty() && !self.last_sent_draft.is_empty() {
+            self.draft = std::mem::take(&mut self.last_sent_draft);
+            self.typing = true;
+        }
+    }
+
     /// What a player said. Colour tags in their text do nothing; SHXT emote shortcuts become icons.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
+        let key = if key == "all" { "world" } else { key };
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
-        let tag = if channel == 0 { String::new() } else { format!("[{}] ", CHANNELS[channel].label) };
+        if !self.enabled_channels[channel] {
+            return;
+        }
+        let tag = format!("[{}] ", CHANNELS[channel].label);
         let prefix = format!("{tag}{sender}: ");
         let lines = self.emotes.wrap_player_message(&prefix, body, LIST_COLUMNS);
         self.chat.push_lines(channel, lines);
@@ -559,6 +579,7 @@ pub enum ChatPart {
     MenuRow(usize),
     MenuIcon(usize),
     MenuLabel(usize),
+    MenuCheck(usize),
     FacePicker,
     FaceCell(usize),
     FaceIcon(usize),
@@ -677,6 +698,23 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::MenuRow(i)));
         commands.spawn((node(), BitmapText::default(), z(32), ChatPart::MenuLabel(i)));
     }
+    let check_on = load_spr_frames(files, images, r"\Spr\Ui3\主界面\频道开与关a.spr")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let check_off = load_spr_frames(files, images, r"\Spr\Ui3\主界面\频道开与关b.spr")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    for i in 0..CHANNELS.len() {
+        commands.spawn((
+            node(),
+            ImageNode { image: check_on.clone(), ..default() },
+            ChatFrames(vec![check_on.clone(), check_off.clone()]),
+            z(32),
+            ChatPart::MenuCheck(i),
+        ));
+    }
     let emote_count = layout.emotes.len().min(SHXT_EMOTE_COUNT);
     for i in 0..emote_count {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::FaceCell(i)));
@@ -722,6 +760,7 @@ fn submit(
         return;
     }
     let Some(rest) = msg.strip_prefix('/') else {
+        chat.last_sent_draft = msg.clone();
         let _ = net.tx.send(format!("say {} {msg}", CHANNELS[chat.channel].key));
         return;
     };
@@ -792,6 +831,25 @@ fn select_channel(chat: &mut ChatState, i: usize) {
     } else {
         chat.push_sys(format!("Kênh {} chưa mở!", CHANNELS[i].label));
     }
+}
+
+fn menu_check_rect(row: Rect4) -> Rect4 {
+    Rect4 {
+        x: row.x + row.w - CHECK_BTN_SIZE - 4.0,
+        y: row.y + (row.h - CHECK_BTN_SIZE) * 0.5,
+        w: CHECK_BTN_SIZE,
+        h: CHECK_BTN_SIZE,
+    }
+}
+
+fn toggle_channel_filter(chat: &mut ChatState, i: usize) -> Option<String> {
+    let ch = CHANNELS.get(i)?;
+    if !ch.open {
+        return None;
+    }
+    chat.enabled_channels[i] = !chat.enabled_channels[i];
+    let flag = if chat.enabled_channels[i] { 1 } else { 0 };
+    Some(format!("chat_filter {} {flag}", ch.key))
 }
 
 fn select_menu(chat: &mut ChatState, team: &mut crate::team_ui::TeamState, i: usize) -> Option<&'static str> {
@@ -885,6 +943,17 @@ pub fn update_chat_ui(
             }
             audio.play_ui(UiSound::OverOutgameBtn);
         } else {
+            let menu_check = (0..CHANNELS.len()).find(|&i| {
+                chat.menu && CHANNELS[i].open && menu_check_rect(parts.menu_row(i)).contains(p)
+            });
+            if let Some(i) = menu_check {
+                if let Some(cmd) = toggle_channel_filter(chat, i) {
+                    let _ = net.tx.send(cmd);
+                }
+                audio.play_ui(UiSound::OverOutgameBtn);
+                ui_pointer.consume_left();
+                return;
+            }
             let menu_row = (0..=CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
             let was_menu_open = std::mem::take(&mut chat.menu);
             let was_face_open = std::mem::take(&mut chat.face_picker);
@@ -1150,7 +1219,12 @@ pub fn sync_chat_ui(
                 };
                 text = Some(BitmapText { text: CHANNELS.get(i).map_or("Người gần đó", |c| c.label).into(), size: FONT, color, ..default() });
                 let row = parts.menu_row(i);
-                chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 26.0, h: LINE_H })
+                chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 48.0, h: LINE_H })
+            }
+            ChatPart::MenuCheck(i) => {
+                on = !chat.enabled_channels.get(i).copied().unwrap_or(true);
+                (chat.menu && CHANNELS.get(i).is_some_and(|c| c.open))
+                    .then(|| menu_check_rect(parts.menu_row(i)))
             }
             ChatPart::FacePicker => chat.face_picker.then_some(parts.face_picker),
             ChatPart::FaceCell(i) => {
@@ -1269,7 +1343,9 @@ mod tests {
         assert!(p.system_list.y + p.system_list.h <= p.send.y);
         // The quick slots of the bar start at 545, and `[Face]` fits between InputEdit and SendBtn.
         assert!(p.send.y + p.send.h <= 545.0 && p.input.x + p.input.w < p.face.x && p.face.x + p.face.w < p.send.x);
-        assert_eq!(l.channel_colors[1].0, Color::srgb_u8(64, 190, 255));
+        assert_eq!(l.channel_colors[0].0, Color::srgb_u8(146, 255, 143)); // CH_WORLD
+        assert_eq!(l.channel_colors[1].0, Color::srgb_u8(255, 255, 255)); // CH_NEARBY
+        assert_eq!(l.channel_colors[2].0, Color::srgb_u8(64, 190, 255));  // CH_TEAM
         // The same distance from the bottom in a larger window.
         assert_eq!(l.parts(&state, Vec2::new(1920.0, 1080.0)).input.y, p.input.y + 480.0);
     }
@@ -1345,7 +1421,7 @@ mod tests {
         let mut state = ChatState::default();
         state.push("team", "A", "<color=red>x");
         let (channel, line) = state.chat.lines.back().unwrap();
-        assert_eq!((*channel, line.text().as_str()), (1, "[Tổ đội] A: <color=red>x"));
+        assert_eq!((*channel, line.text().as_str()), (2, "[Tổ đội] A: <color=red>x"));
         assert!(!line.has_emotes());
         for (i, channel) in CHANNELS.iter().enumerate() {
             state.channel = 0;
@@ -1361,8 +1437,31 @@ mod tests {
         let (ch, line) = state.chat.lines.back().unwrap();
         assert_eq!(*ch, 0);
         assert!(line.has_emotes());
-        assert_eq!(line.text(), "NguoiGui: <color=red>Chào  ");
+        assert_eq!(line.text(), "[Thế giới] NguoiGui: <color=red>Chào  ");
         assert_eq!(line.emote_indices(), vec![0, 1]);
+    }
+
+    #[test]
+    fn channel_filter_hides_muted_channel_and_draft_restores_on_cooldown() {
+        let mut state = ChatState::default();
+        assert_eq!(toggle_channel_filter(&mut state, 1), Some("chat_filter near 0".into()));
+        let before = state.chat.lines.len();
+        state.push("near", "B", "bi_an");
+        assert_eq!(state.chat.lines.len(), before);
+        assert_eq!(toggle_channel_filter(&mut state, 1), Some("chat_filter near 1".into()));
+        state.push("near", "B", "hien_lai");
+        assert_eq!(state.chat.lines.len(), before + 1);
+        assert_eq!(state.chat.lines.back().unwrap().1.text(), "[Gần] B: hien_lai");
+
+        // Closed channel filter cannot be toggled.
+        assert_eq!(toggle_channel_filter(&mut state, 4), None);
+
+        // Cooldown rejection restores draft.
+        state.last_sent_draft = "xin chao".into();
+        state.draft.clear();
+        state.restore_last_draft();
+        assert_eq!(state.draft, "xin chao");
+        assert!(state.typing);
     }
 
     #[test]
@@ -1385,7 +1484,7 @@ mod tests {
         assert_eq!(crate::hud_ui::pressed_quick_slot(&keys), None);
 
         let mut state = ChatState::default();
-        select_channel(&mut state, 1); // team
+        select_channel(&mut state, 2); // team
         let phrases = crate::chat_emotes::default_quick_phrases();
         let cmd = quick_phrase_command(&state, &phrases, 5).unwrap();
         assert_eq!(cmd, format!("say team {}", phrases[5]));

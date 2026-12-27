@@ -2378,6 +2378,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            last_world_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -6799,15 +6801,70 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             "dlg_close\nok dlg_give_cancel\n".to_string()
         }
-        "say" => {
-            const MAX_CHAT_LEN_BYTES: usize = 255;
-            const CHAT_COOLDOWN_TICKS: u64 = 20;
+        "chat_filter" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let channel = match parts.next().unwrap_or("all") {
+            let raw_ch = parts.next().unwrap_or("");
+            let channel = match raw_ch {
+                "all" | "world" => "world",
+                c @ ("near" | "team" | "faction" | "whisper" | "tong" | "system") => c,
+                _ => return "fail bad_channel\n".to_string(),
+            };
+            if channel == "system" {
+                return "msg Không thể tắt kênh Hệ thống!\nfail channel_never_close\n".to_string();
+            }
+            let enabled = match parts.next() {
+                Some("1" | "on" | "true") => true,
+                Some("0" | "off" | "false") => false,
+                _ => return "fail chat_filter <channel> <0|1>\n".to_string(),
+            };
+            let bit = match channel {
+                "near" => 1u32 << 0,
+                "world" => 1u32 << 1,
+                "team" => 1u32 << 2,
+                "faction" => 1u32 << 3,
+                "whisper" => 1u32 << 4,
+                "tong" => 1u32 << 5,
+                _ => 0,
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if enabled {
+                role.muted_channels &= !bit;
+            } else {
+                role.muted_channels |= bit;
+            }
+            format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
+        }
+        "say" => {
+            const MAX_CHAT_LEN_BYTES: usize = 255;
+            const CHAT_COOLDOWN_TICKS: u64 = 20;
+            const DEFAULT_WORLD_COOLDOWN_SECS: u64 = 60;
+            const GAME_FPS: u64 = 18;
+            let world_cd_secs = std::env::var("JX_WORLD_CHAT_COOLDOWN_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(DEFAULT_WORLD_COOLDOWN_SECS);
+            let world_cd_ticks = world_cd_secs.saturating_mul(GAME_FPS);
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let channel = match parts.next().unwrap_or("world") {
+                "all" | "world" => "world",
                 c @ ("near" | "whisper" | "team" | "tong" | "faction") => c,
-                _ => "all",
+                _ => "world",
+            };
+            let channel_bit = match channel {
+                "near" => 1u32 << 0,
+                "world" => 1u32 << 1,
+                "team" => 1u32 << 2,
+                "faction" => 1u32 << 3,
+                "whisper" => 1u32 << 4,
+                "tong" => 1u32 << 5,
+                _ => 0,
             };
             let text: String = parts.collect::<Vec<_>>().join(" ");
             if text.trim().is_empty() {
@@ -6819,10 +6876,20 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
-            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick)) = accounts
+            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick, last_world_chat_tick)) = accounts
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| (r.name.clone(), r.stats.faction.clone(), r.world, r.x, r.y, r.last_chat_tick))
+                .map(|r| {
+                    (
+                        r.name.clone(),
+                        r.stats.faction.clone(),
+                        r.world,
+                        r.x,
+                        r.y,
+                        r.last_chat_tick,
+                        r.last_world_chat_tick,
+                    )
+                })
             else {
                 return "fail enter first\n".to_string();
             };
@@ -6843,13 +6910,29 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 _ => Vec::new(),
             };
+            // World channel uses its own cooldown (`SendMsgInterval=60000` in SHXT 2006).
+            if channel == "world" && world_cd_ticks > 0 {
+                if let Some(t) = last_world_chat_tick {
+                    let elapsed = now.saturating_sub(t);
+                    if elapsed < world_cd_ticks {
+                        let remain_secs = (world_cd_ticks - elapsed).div_ceil(GAME_FPS).max(1);
+                        return format!(
+                            "msg Bạn cần chờ {remain_secs} giây nữa mới có thể gửi kênh thế giới!\nfail world_chat_cooldown {remain_secs}\n"
+                        );
+                    }
+                }
+            }
             // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction share a 20-tick counter.
             if matches!(channel, "near" | "team" | "faction")
                 && last_chat_tick.is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS)
             {
                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
             }
-            if matches!(channel, "near" | "team" | "faction") {
+            if channel == "world" {
+                if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                    me.last_world_chat_tick = Some(now);
+                }
+            } else if matches!(channel, "near" | "team" | "faction") {
                 if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     me.last_chat_tick = Some(now);
                 }
@@ -6857,6 +6940,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let line = format!("chat {channel} {role_name} {clean}");
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
+                if (other.muted_channels & channel_bit) != 0 {
+                    continue;
+                }
                 let reads = match channel {
                     "near" => other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y),
                     "team" => team.contains(acct_name),
