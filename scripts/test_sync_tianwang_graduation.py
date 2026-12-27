@@ -84,6 +84,33 @@ class TianwangGraduationPatchTests(unittest.TestCase):
         with self.assertRaises(sync.SyncError):
             sync.patch_twnpc09_bytes(b'function main() Talk("x") end')
 
+    def test_duplicate_quest_functions_fail_closed(self):
+        for name in ('main', 'oldentence', 'common_talk', 'L60_prise', 'return_complete'):
+            with self.subTest(name=name), self.assertRaises(sync.SyncError):
+                sync.patch_twnpc10_bytes((NPC10 + f'function {name}()\nend\n').encode())
+        for name in ('main', 'L50_prise'):
+            with self.subTest(npc='09', name=name), self.assertRaises(sync.SyncError):
+                sync.patch_twnpc09_bytes((NPC09 + f'function {name}()\nend\n').encode())
+
+    def test_menu_in_quest_tail_must_not_be_rewritten(self):
+        patched = sync.patch_twnpc10_bytes(NPC10.encode())
+        extra_menu = b'''function other_menu()
+    local tbDes = {"Other/#daiyitoushi_main(1)", "Quest/common_talk"};
+    Say("Other", getn(tbDes), tbDes);
+end
+'''
+        with self.assertRaises(sync.SyncError):
+            sync.patch_twnpc10_bytes(patched + extra_menu)
+
+    def test_include_with_extra_statement_is_not_silently_deleted(self):
+        source = NPC10.replace(
+            'Include("\\\\script\\\\task\\\\lv120skill\\\\head.lua")',
+            'Include("\\\\script\\\\task\\\\lv120skill\\\\head.lua"); SetTask(3,123)',
+        )
+        self.assertIn('SetTask(3,123)', source)
+        with self.assertRaises(sync.SyncError):
+            sync.patch_twnpc10_bytes(source.encode())
+
     def test_bad_last_target_does_not_write_any_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
