@@ -69,6 +69,8 @@ pub fn coordinates(text: &str) -> Vec<TextCoord> {
         if let (Some(x), Some(y)) = (x, y) {
             let slash = sep == Some(b'/');
             let context = normalize_map(&text[..start]);
+            let tail_words: Vec<&str> = context.split_whitespace().rev().take(4).collect();
+            let tail = tail_words.into_iter().rev().collect::<Vec<_>>().join(" ");
             let counter = [
                 "cap",
                 "cap nhiem vu",
@@ -86,7 +88,7 @@ pub fn coordinates(text: &str) -> Vec<TextCoord> {
                 "noi luc",
             ]
             .iter()
-            .any(|s| context.ends_with(s) || context.contains(&format!(" {s} ")));
+            .any(|s| tail.ends_with(s) || tail.contains(&format!(" {s} ")));
             if boundary
                 && x > 0
                 && y > 0
@@ -140,18 +142,29 @@ pub fn normalize_map(s: &str) -> String {
     out.trim().to_string()
 }
 
-const ROOM_QUALIFIERS: &[&str] = &[
-    "tien dien",
-    "tam cung",
-    "chinh dien",
-    "hau dien",
-    "dai dien",
-    "mat that",
-    "hau vien",
-    "noi dien",
-    "thuong dien",
-    "dia cung",
-];
+/// Extracts a floor number from phrases like `"tầng hầm thứ 3 của "` or `"tầng 3 "` right
+/// before a matched map name.
+fn floor_before(head: &str) -> Option<String> {
+    let words: Vec<&str> = head.split_whitespace().collect();
+    // "... tang ham thu 3 cua" / "... tang ham thu 3"
+    // "... tang 3 cua" / "... tang 3"
+    let trimmed = words
+        .strip_suffix(&["cua"])
+        .unwrap_or(&words);
+    if let Some(last) = trimmed.last() {
+        if last.chars().all(|c| c.is_ascii_digit()) && !last.is_empty() {
+            let prefix = &trimmed[..trimmed.len() - 1];
+            if prefix.ends_with(&["tang"])
+                || prefix.ends_with(&["tang", "thu"])
+                || prefix.ends_with(&["tang", "ham"])
+                || prefix.ends_with(&["tang", "ham", "thu"])
+            {
+                return Some((*last).to_string());
+            }
+        }
+    }
+    None
+}
 
 /// Normalizes a map name list once for repeated lookups in hot paths like `protocol_lines`.
 pub fn normalize_map_names(names: &[(i32, String)]) -> Vec<(i32, String)> {
@@ -176,14 +189,18 @@ pub fn normalize_map_names(names: &[(i32, String)]) -> Vec<(i32, String)> {
     out
 }
 
-/// Whether `text` right before a coordinate names a location or indoor room that must not
+/// Whether `text` right before a coordinate names a location or indoor floor/room that must not
 /// silently fall back to the player's current map.
 pub fn has_place_hint(text: &str) -> bool {
+    let lower = format!(" {} ", text.to_lowercase());
+    if lower.contains(" động ") || lower.contains(" động(") {
+        return true;
+    }
     let norm = format!(" {} ", normalize_map(text));
     [
-        " tai ",
         " ban do ",
-        " dong ",
+        " tang ham ",
+        " tang ",
         " tien dien ",
         " tam cung ",
         " chinh dien ",
@@ -251,22 +268,24 @@ pub fn map_before_normalized(
     {
         return None;
     }
-    // If an indoor room qualifier directly precedes the matched sect/map name
-    // (e.g. "Tại tiền điện Thiên Vương bang (201, 198)"), do not return the outer map.
+    // If a floor qualifier directly precedes the matched map name
+    // (e.g. "Tại tầng hầm thứ 3 của Thiên Nhẫn giáo gặp ... (213, 201)"),
+    // match "<name> tang <N>" uniquely instead of returning the outer map.
     let head = prefix[..pos].trim_end();
-    if let Some(qual) = ROOM_QUALIFIERS
-        .iter()
-        .find(|q| head == **q || head.ends_with(&format!(" {q}")))
-    {
-        let room_ids: Vec<i32> = normalized_names
+    if let Some(floor) = floor_before(head) {
+        let base_name = &prefix[pos..pos + len];
+        let want = format!("{base_name} tang {floor}");
+        let mut floor_ids: Vec<i32> = normalized_names
             .iter()
-            .filter(|(wid, n)| *wid != id && n == *qual)
+            .filter(|(wid, n)| *wid != id && n == &want)
             .map(|(wid, _)| *wid)
             .collect();
-        if let [room_id] = room_ids.as_slice() {
-            return Some(*room_id);
-        }
-        return None;
+        floor_ids.sort_unstable();
+        floor_ids.dedup();
+        return match floor_ids.as_slice() {
+            [fid] => Some(*fid),
+            _ => None,
+        };
     }
     Some(id)
 }
@@ -339,6 +358,8 @@ mod tests {
     #[test]
     fn cave_word_order_and_room_qualifiers() {
         let names = vec![
+            (45, "Thiên Nhẫn giáo".into()),
+            (49, "Thiên Nhẫn Giáo tầng 3".into()),
             (59, "Thiên Vương bang".into()),
             (60, "Tiền điện".into()),
             (194, "Kim Quang động".into()),
@@ -346,12 +367,31 @@ mod tests {
         let cave = "bọn Sơn Phỉ tại Động Kim Quang (197/194)";
         assert_eq!(map_before(cave, cave.find('(').unwrap(), &names), Some(194));
         assert!(has_place_hint("tại Động Chưa Có Tên "));
+        assert!(!has_place_hint("Gặp Dã Tẩu tại "));
+        assert!(!has_place_hint("phía Đông "));
+        assert!(!has_place_hint("đồng bọn "));
 
+        // (201, 198) and (223, 196) are the outdoor doorway coordinates on map 59.
         let front = "Tại tiền điện Thiên Vương bang (201, 198) gặp Vương Hựu";
-        assert_eq!(map_before(front, front.find('(').unwrap(), &names), Some(60));
+        assert_eq!(map_before(front, front.find('(').unwrap(), &names), Some(59));
 
         let bed = "Tại Tẩm cung Thiên Vương bang (223, 196)";
-        assert_eq!(map_before(bed, bed.find('(').unwrap(), &names), None);
+        assert_eq!(map_before(bed, bed.find('(').unwrap(), &names), Some(59));
+
+        // Underground floor qualifier resolves to the matching floor map (49), not outer map (45).
+        let floor3 = "Tại tầng hầm thứ 3 của Thiên Nhẫn giáo gặp Hoàn Nhan Tuyết Y (213, 201)";
+        assert_eq!(map_before(floor3, floor3.find('(').unwrap(), &names), Some(49));
+        let floor9 = "Tại tầng hầm thứ 9 của Thiên Nhẫn giáo gặp NPC (213, 201)";
+        assert_eq!(map_before(floor9, floor9.find('(').unwrap(), &names), None);
+
+        // Earlier "cấp" far from the coordinate must not reject a real slash coordinate.
+        assert_eq!(
+            coordinates("Nhiệm vụ cấp 20: đến Ba Lăng huyện (203/198)")
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>(),
+            [(203, 198)]
+        );
     }
 
     #[test]

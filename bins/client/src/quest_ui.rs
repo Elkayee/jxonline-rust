@@ -288,6 +288,8 @@ fn coord_targets(text: &str, waypoints: &[Waypoint], ctx: &CoordContext) -> Vec<
                 && !named
                 && !quest_coord::has_place_hint(&text[..point.range.start]);
             // No named map: accept only coordinates inside the current map's bounds.
+            // Also guard inferred matches against room notes whose coordinates lie outside the room.
+            let inferred = inferred.filter(|&w| w != ctx.world || inside_bounds(point.x, point.y, ctx.bounds));
             let world = explicit.or(inferred).or_else(|| {
                 (unnamed && inside_bounds(point.x, point.y, ctx.bounds)).then_some(ctx.world)
             });
@@ -1213,7 +1215,18 @@ mod tests {
 
         let room = coord_targets("Tại Tẩm cung Thiên Vương bang (223, 196)", &[], &ctx);
         assert_eq!(room.len(), 1);
-        assert_eq!(room[0].world, None);
+        assert_eq!(room[0].world, Some(59));
+
+        // When standing inside a room whose bounds do not contain the doorway coordinate,
+        // the inferred match must become unknown instead of same-map.
+        let room_ctx = CoordContext {
+            world: 29,
+            bounds: Some((198.0 * 256.0, 198.0 * 512.0, 201.0 * 256.0, 201.0 * 512.0)),
+            names: vec![(29, "Ám khí phòng".into())],
+        };
+        let out_of_room = coord_targets("Gặp Đường Nhàn tại ám khí phòng (504, 317)", &[], &room_ctx);
+        assert_eq!(out_of_room.len(), 1);
+        assert_eq!(out_of_room[0].world, None);
     }
 
     #[test]
