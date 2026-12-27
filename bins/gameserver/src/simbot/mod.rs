@@ -493,11 +493,21 @@ impl SimbotHost {
         let mut counts = LodCounts::default();
         let mut bot_cmds: Vec<PlannedCommand> = Vec::new();
         {
+            let leaders = world.teams.lock().expect("teams").leader_map();
             let mut accounts = world.accounts.lock().expect("accounts");
             let npcs = world.npcs.lock().expect("npcs");
             let ground = world.ground_items.lock().expect("ground_items");
+            let positions = accounts.iter().filter_map(|(k, a)| {
+                let r = a.role.as_ref()?;
+                (!r.stats.is_dead()).then(|| (k.clone(), (r.world, r.x, r.y)))
+            }).collect();
+            let heal_targets = accounts.iter().filter_map(|(k, a)| {
+                let r = a.role.as_ref()?;
+                if !r.is_simbot || r.team_id == 0 { return None; }
+                social::pick_heal_target_in(&accounts, k, r.team_id).map(|target| (k.clone(), target))
+            }).collect();
             let teams = accounts.iter().filter_map(|(k, a)| Some((k.clone(), a.role.as_ref()?.team_id))).filter(|t| t.1 != 0).collect();
-            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, npcs: &npcs, ground: &ground };
+            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground };
             self.life.start_tick(&scene);
             self.life.quests.start_tick(self.snapshot.bots.iter().filter(|b| b.quests.active.is_some()).count());
             for (rank, bot) in self.snapshot.bots.iter_mut().enumerate() {
@@ -1716,6 +1726,92 @@ mod tests {
         }
         drop(npcs);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn party_follows_leader_and_assists_their_target() {
+        let (world, dir) = training_world("party", 1, &[(20, 49, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let guard = world.simbot.lock().unwrap();
+        let host = guard.as_ref().unwrap();
+        let mut bot = host.snapshot.bots[0].clone();
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+        role.team_id = 7;
+        let (map, x, y) = (role.world, role.x, role.y);
+        let mut npcs = world.npcs.lock().unwrap();
+        let model = npcs.iter().find(|n| n.kind == 0 && n.world == map).unwrap().clone();
+        let mut foes = Vec::new();
+        for (id, dx, owner) in [(801, 50, None), (802, 100, Some("leader"))] {
+            let mut n = model.clone();
+            (n.id, n.x, n.y, n.world, n.elite, n.aggro) =
+                (id, x + dx, y, map, 0, owner.map(str::to_string));
+            foes.push(n);
+        }
+        npcs.clear();
+        let teams = HashMap::from([("leader".into(), 7), ("simbot:1".into(), 7)]);
+        let leaders = HashMap::from([("simbot:1".into(), "leader".into())]);
+        let mut positions = HashMap::from([("leader".into(), (map, x + 400, y))]);
+        let empty = HashMap::new();
+        let mut life = Life::default();
+        let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
+        {
+            let scene = Scene { world: &world, now: 0, cfg: &host.config, bands: &[], teams: &teams,
+                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[] };
+            assert_ne!(life.party(&scene, &mut me), Act::Pass, "follow leader outside 280 px");
+        }
+        positions.insert("leader".into(), (map, x + 10, y));
+        let scene = Scene { world: &world, now: 1, cfg: &host.config, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[] };
+        life.start_tick(&scene);
+        assert_eq!(life.party(&scene, &mut me), Act::Pass);
+        assert_eq!(life.choose_prey(&scene, &me).map(|p| p.id), Some(802));
+        drop(npcs);
+        drop(accounts);
+        drop(guard);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn party_support_activates_a_learned_ally_aura() {
+        let (world, dir) = training_world("party-support", 1, &[(20, 49, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let tables = &world.player_tables;
+        let skill = tables.skills.values().filter(|d| d.id < 400 && d.is_aura && !d.target_enemy
+            && (d.target_ally || (d.child_skill_id > 0 && tables.skill_def(d.child_skill_id as u16).is_some_and(|c| c.target_ally))))
+            .map(|d| d.id).min().expect("cần kỹ năng vòng sáng hỗ trợ trong bảng");
+        let guard = world.simbot.lock().unwrap();
+        let host = guard.as_ref().unwrap();
+        let mut cfg = host.config.clone();
+        cfg.archetypes.push(jx_simbot::ArchetypeConfig {
+            id: "test_support".into(), faction: "emei".into(), skill_priority: vec![skill], role: "support".into(),
+        });
+        let mut bot = host.snapshot.bots[0].clone();
+        bot.archetype = "test_support".into();
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+        role.team_id = 7;
+        role.stats.learn_magic(skill, 1);
+        role.stats.mana = role.stats.mana_max;
+        role.active_aura = None;
+        let (map, x, y) = (role.world, role.x, role.y);
+        let leaders = HashMap::from([("simbot:1".into(), "leader".into())]);
+        let positions = HashMap::from([("leader".into(), (map, x, y))]);
+        let targets = HashMap::from([("simbot:1".into(), "leader".into())]);
+        let teams = HashMap::from([("simbot:1".into(), 7)]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[] };
+        let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
+        let act = Life::default().party(&scene, &mut me);
+        assert_eq!(act, Act::Cmd(format!("aura {skill}")));
+        drop(accounts);
+        drop(guard);
+        let reply = crate::listen::commands::command(&format!("aura {skill}"), &mut Some("simbot:1".into()), 0, &world);
+        assert!(reply.contains(&format!("ok aura {skill}")), "{reply}");
+        assert_eq!(world.accounts.lock().unwrap()["simbot:1"].role.as_ref().unwrap().active_aura.map(|a| a.0), Some(skill));
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Bots leave the monsters that fight other people (#629).
