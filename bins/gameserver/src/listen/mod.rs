@@ -86,6 +86,9 @@ pub(crate) struct Role {
     /// `KSkillList::CheckCD` (`0x080fc600`) rejects when `now < NextCastTime`.
     pub skill_next_cast_frame: HashMap<u16, u64>,
     pub last_chat_tick: Option<u64>,
+    /// Bitmask of muted chat channels (`KPlayerChat::SetTakeChannel` `0x081de750`).
+    /// Bit 0=near, 1=world, 2=team, 3=faction, 4=whisper, 5=tong. `system` is never mutable.
+    pub muted_channels: u32,
     /// Unix timestamp (seconds) when the player last switched from Luyện công (`0`) to PK (`1|2`).
     pub pk_switch_at: Option<u64>,
     /// Cừu sát (`KPlayerPK` enmity state). Not saved.
@@ -815,6 +818,7 @@ impl Role {
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -849,6 +853,42 @@ use world_data::*;
 #[cfg(feature = "simbot")]
 pub(crate) use world_data::sync_zone_fight_state;
 
+pub(crate) const WORLD_CHAT_FPS: u64 = 18;
+pub(crate) const DEFAULT_WORLD_CHAT_COOLDOWN_SECS: u64 = 60;
+
+pub(crate) fn world_chat_cooldown_ticks() -> u64 {
+    std::env::var("JX_WORLD_CHAT_COOLDOWN_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_WORLD_CHAT_COOLDOWN_SECS)
+        .saturating_mul(WORLD_CHAT_FPS)
+}
+
+/// Checks whether `key` (player account name or simbot account key) may send a world chat
+/// message at frame `now`. Returns `Err(remaining_seconds)` when still on cooldown.
+pub(crate) fn check_world_chat_cooldown(world: &World, key: &str, now: u64) -> Result<(), u64> {
+    let cd = world_chat_cooldown_ticks();
+    if cd == 0 {
+        return Ok(());
+    }
+    let map = world.world_chat_last_tick.lock().expect("world_chat_last_tick");
+    if let Some(&last) = map.get(key) {
+        let elapsed = now.saturating_sub(last);
+        if elapsed < cd {
+            return Err((cd - elapsed).div_ceil(WORLD_CHAT_FPS).max(1));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn record_world_chat_tick(world: &World, key: &str, now: u64) {
+    world
+        .world_chat_last_tick
+        .lock()
+        .expect("world_chat_last_tick")
+        .insert(key.to_string(), now);
+}
+
 pub(crate) struct World {
     pub(crate) accounts: Mutex<HashMap<String, Account>>,
     pub(crate) admin_card_accounts: HashSet<String>,
@@ -858,6 +898,9 @@ pub(crate) struct World {
     pub(crate) frames: AtomicU64,
     next_session: AtomicU64,
     pub(crate) push_txs: Mutex<HashMap<u64, mpsc::Sender<String>>>,
+    /// Last frame (18 FPS) each account/bot sent a world-channel message (`SendMsgInterval=60000`).
+    /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
+    pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
     goddess: Option<Arc<GoddessClient>>,
     /// Copy of the ranking boards of Goddess (`KLadder`); the board with ID `n` is at `n - 1`.
     ladder: Ladder,
@@ -991,6 +1034,7 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Ladder::default(),
         save_tx: None,
@@ -1360,6 +1404,7 @@ pub fn serve(
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess,
         ladder,
         save_tx,

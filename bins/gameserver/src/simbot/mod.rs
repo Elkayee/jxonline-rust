@@ -526,10 +526,22 @@ impl SimbotHost {
         }
         self.last_lod = counts;
         self.tell_quests(now);
-        if let Some((id, line)) = self.chatter.next(&self.config.chat_events, now) {
+        let mut quest_chatter_sent = false;
+        if let Some((id, line)) = self.chatter.next_if_ready(&self.config.chat_events, now, |id| {
+            self.snapshot
+                .bots
+                .iter()
+                .find(|b| b.bot_id == id)
+                .is_some_and(|b| {
+                    let key = account_of(b);
+                    self.spawned_accounts.contains(&key)
+                        && crate::listen::check_world_chat_cooldown(world, &key, now).is_ok()
+                })
+        }) {
             let who = self.snapshot.bots.iter().enumerate().find(|(_, b)| b.bot_id == id);
             if let Some((rank, key)) = who.map(|(rank, b)| (rank, account_of(b))).filter(|w| self.spawned_accounts.contains(&w.1)) {
-                bot_cmds.push(PlannedCommand { rank, key, cmd: format!("say all {line}") });
+                bot_cmds.push(PlannedCommand { rank, key, cmd: format!("say world {line}") });
+                quest_chatter_sent = true;
             }
         }
         #[cfg(test)]
@@ -539,7 +551,7 @@ impl SimbotHost {
         }
 
         // Lively market chatter: vendor/trade spam every ~8s when a real player is online.
-        if !real_worlds.is_empty() && now > 0 && now % (18 * 8) == 0 {
+        if !quest_chatter_sent && !real_worlds.is_empty() && now > 0 && now % (18 * 8) == 0 {
             let ctx = match (now / (18 * 8)) % 4 {
                 0 => Some("sell"),
                 1 => Some("stall"),
@@ -677,13 +689,37 @@ pub fn emit_random_global_chat(
     ctx_arg: Option<&str>,
     seed: u64,
 ) -> String {
-    let Some(bot) = host
-        .snapshot
-        .bots
-        .get((seed as usize) % host.snapshot.bots.len().max(1))
-    else {
+    if host.snapshot.bots.is_empty() {
         return "fail no_bots_online".to_string();
+    }
+    let now = world.frames.load(std::sync::atomic::Ordering::Relaxed);
+    let len = host.snapshot.bots.len();
+    let start = (seed as usize) % len;
+    let mut picked: Option<&BotProfile> = None;
+    let mut last_remain: Option<u64> = None;
+    for offset in 0..len {
+        let candidate = &host.snapshot.bots[(start + offset) % len];
+        if host.chatter.has_waiting_for(candidate.bot_id) {
+            continue;
+        }
+        let bot_key = account_of(candidate);
+        match crate::listen::check_world_chat_cooldown(world, &bot_key, now) {
+            Ok(()) => {
+                picked = Some(candidate);
+                break;
+            }
+            Err(remain_secs) => last_remain = Some(remain_secs),
+        }
+    }
+    let Some(bot) = picked else {
+        return if let Some(remain_secs) = last_remain {
+            format!("fail world_chat_cooldown {remain_secs}")
+        } else {
+            "fail no_bots_online".to_string()
+        };
     };
+    let bot_key = account_of(bot);
+    crate::listen::record_world_chat_tick(world, &bot_key, now);
     let ctx = match ctx_arg.map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("sell") => ChatContext::Sell,
         Some("buy") => ChatContext::Buy,
@@ -719,7 +755,7 @@ pub fn emit_random_global_chat(
     let mut delivered = 0usize;
     for acc in accounts.values_mut() {
         if let Some(role) = acc.role.as_mut() {
-            if !role.is_simbot {
+            if !role.is_simbot && (role.muted_channels & (1u32 << 1)) == 0 {
                 role.pending_events.push(line.clone());
                 delivered += 1;
             }
