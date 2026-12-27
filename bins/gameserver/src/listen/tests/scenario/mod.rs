@@ -905,6 +905,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
     report.assert_all_passed();
 }
 
+mod auto;
 mod cuiyan;
 mod pvp;
 #[cfg(feature = "simbot")]

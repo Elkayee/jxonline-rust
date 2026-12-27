@@ -2400,6 +2400,7 @@ dependencies = [
 name = "gameserver"
 version = "0.1.0"
 dependencies = [
+ "jx-auto",
  "jx-data",
  "jx-nav",
  "jx-pak",

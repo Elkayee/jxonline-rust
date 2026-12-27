@@ -75,6 +75,21 @@ pub(crate) struct Net {
     rx: Mutex<Receiver<String>>,
 }
 
+#[cfg(test)]
+impl Net {
+    pub(crate) fn test_pair() -> (Self, Receiver<String>) {
+        let (tx, rx_out) = std::sync::mpsc::channel();
+        let (_tx_in, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                tx,
+                rx: Mutex::new(rx),
+            },
+            rx_out,
+        )
+    }
+}
+
 #[derive(Resource, Default)]
 struct Form {
     account: String,
@@ -190,6 +205,54 @@ pub(crate) struct Player {
     hovered_npc: Option<u32>,
 }
 
+#[cfg(test)]
+impl Player {
+    pub(crate) fn test_at(pos: Vec2) -> Self {
+        Self {
+            pos,
+            target: None,
+            path: VecDeque::new(),
+            path_goal: None,
+            path_retries: 0,
+            hold_replan_cd: 0.0,
+            last_click_cell: None,
+            jump: None,
+            jump_cd: 0.0,
+            dir: 0,
+            moving: false,
+            running: false,
+            sitting: false,
+            anim_t: 0.0,
+            prev_action: None,
+            attack_target: None,
+            pvp_target: None,
+            attack_skill: 0,
+            attack_once: false,
+            last_attack_skill: 0,
+            talk_target: None,
+            pickup_target: None,
+            obj_target: None,
+            attack_cd: 0.0,
+            skill_cds: HashMap::new(),
+            attack_anim_t: 0.0,
+            attack_anim_dur: 0.0,
+            attack_anim_init: false,
+            attack_anim_action: None,
+            attack_swing_seq: 0,
+            melee_combo_left: 0,
+            melee_combo_timer: 0.0,
+            melee_combo_interval: 0.0,
+            melee_combo_action: PlayerAction::Attack,
+            melee_blur_t: 0.0,
+            melee_blur_cd: 0.0,
+            hurt_flash_t: 0.0,
+            stealth_t: 0.0,
+            pending_oneshot_sfx: None,
+            hovered_npc: None,
+        }
+    }
+}
+
 /// Live single-frame character ghost snapshot (`KNpcBlur::AddObj`) stamped during melee skills
 /// (`SkillStyle == 1`), fading out in authentic VLTK 1 golden-yellow motion blur.
 #[derive(Clone, Debug)]
@@ -250,6 +313,28 @@ pub(crate) struct NpcMark {
     move_speed: f32,
     pub(crate) curse_state_ids: Vec<u16>,
     name: String,
+}
+
+#[cfg(test)]
+impl NpcMark {
+    pub(crate) fn test_monster(id: u32, pos: Vec2, hp: i32, hp_max: i32) -> Self {
+        Self {
+            id,
+            template: 0,
+            kind: 0,
+            level: 1,
+            elite: 0,
+            hp,
+            hp_max,
+            action: NpcAction::Stand,
+            x: pos.x as i32,
+            y: pos.y as i32,
+            render_pos: pos,
+            move_speed: 0.0,
+            curse_state_ids: Vec::new(),
+            name: "Monster".into(),
+        }
+    }
 }
 
 #[derive(Component)]

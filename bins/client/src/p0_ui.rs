@@ -1815,4 +1815,99 @@ mod tests {
             assert_eq!((bl.main.w, bl.main.h), (212.0, 148.0));
         }
     }
+
+    #[test]
+    fn tick_auto_play_headless_drives_all_actions_674() {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        let mut p0 = P0State::default();
+        p0.auto.state.toggle([100.0, 100.0]);
+        p0.auto.config.pickup = PickupFilter::GoldAndMoney;
+        p0.auto.config.auto_portal = true;
+        app.insert_resource(p0);
+
+        let mut stats = PlayerStats::default();
+        stats.hp = 30;
+        stats.hp_max = 100;
+        stats.mp = 100;
+        stats.mp_max = 100;
+        stats.fight_state = 1;
+        stats.potions[0] = 2;
+        stats.potions[2] = 1;
+        stats.skills.push(crate::hud_ui::SkillEntry {
+            id: 157,
+            level: 10,
+            max_level: 20,
+            req_level: 10,
+            skill_style: 2,
+            is_aura: false,
+        });
+        stats.left_skill = 53;
+        app.insert_resource(stats);
+        app.insert_resource(crate::dialog_ui::DialogState::default());
+        app.insert_resource(crate::jx_features::ShopState::default());
+        app.insert_resource(InventoryState::default());
+
+        let mut catalog = SkillCatalog::default();
+        let mut buff_meta = crate::hud_ui::SkillMeta::default();
+        buff_meta.id = 157;
+        buff_meta.skill_style = 2;
+        buff_meta.eqt_limit = -2;
+        catalog.0.insert(157, buff_meta);
+        app.insert_resource(catalog);
+
+        let mut loot = crate::GroundLoot::default();
+        loot.positions.insert(7, Vec2::new(120.0, 100.0));
+        loot.meta.insert(7, (true, 0)); // money drop
+        app.insert_resource(loot);
+
+        app.insert_resource(ChatState::default());
+        app.insert_resource(HudActions::default());
+        let (net, rx) = crate::Net::test_pair();
+        app.insert_resource(net);
+        app.add_systems(Update, tick_auto_play);
+
+        let player_ent = app.world_mut().spawn(crate::Player::test_at(Vec2::new(100.0, 100.0))).id();
+        app.world_mut().spawn(crate::NpcMark::test_monster(10, Vec2::new(150.0, 100.0), 100, 100));
+        app.world_mut().spawn(crate::NpcMark::test_monster(11, Vec2::new(260.0, 100.0), 15, 100));
+
+        // 1. Dual potion + buff + money pickup happen together via real tick_auto_play adapter.
+        app.update();
+        let cmds: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(cmds, vec!["usepotion 3", "cast 157"], "cmds={cmds:?}");
+        assert_eq!(app.world().resource::<HudActions>().pending_buffs, vec![157]);
+        assert_eq!(app.world().get::<crate::Player>(player_ent).unwrap().pickup_target, Some(7));
+
+        // 2. Finish pickup -> selects low-HP mob #11 over closer full-HP mob #10.
+        app.world_mut().resource_mut::<crate::GroundLoot>().positions.clear();
+        app.world_mut().get_mut::<crate::Player>(player_ent).unwrap().pickup_target = None;
+        app.update();
+        let p = app.world().get::<crate::Player>(player_ent).unwrap();
+        assert_eq!(p.attack_target, Some(11));
+        assert_eq!(p.attack_skill, 53);
+
+        // 3. No monsters & far from anchor -> sets Player.target back to anchor [100, 100].
+        let npcs: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<crate::NpcMark>>().iter(app.world()).collect();
+        for e in npcs {
+            app.world_mut().despawn(e);
+        }
+        {
+            let mut p = app.world_mut().get_mut::<crate::Player>(player_ent).unwrap();
+            p.attack_target = None;
+            p.pos = Vec2::new(350.0, 100.0);
+        }
+        app.update();
+        assert_eq!(app.world().get::<crate::Player>(player_ent).unwrap().target, Some(Vec2::new(100.0, 100.0)));
+
+        // 4. Critical HP & no HP/dual potions -> disables Auto, sends use_portal & pushes chat msg.
+        {
+            let mut st = app.world_mut().resource_mut::<PlayerStats>();
+            st.hp = 15;
+            st.potions = [0; 9];
+        }
+        app.update();
+        assert!(!app.world().resource::<P0State>().auto.state.enabled);
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("use_portal"));
+        assert!(app.world().resource::<ChatState>().sys_text().contains("Thổ Địa Phù"));
+    }
 }
