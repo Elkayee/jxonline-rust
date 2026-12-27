@@ -3439,3 +3439,5 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
     assert!(r2.caller.added_items.is_empty(), "must not grant a second ring");
     assert!(r2.others.get(&10).unwrap().1.added_items.is_empty());
 }
+
+mod wudu_enrollment;
