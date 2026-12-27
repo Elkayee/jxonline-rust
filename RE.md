@@ -1151,6 +1151,11 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 |---|---|---|---|
 | `KPlayerChat::ServerSendChat(int, unsigned char*)` | `0x081df800` | Tin > `255` byte bị từ chối (`0x081df83a`); kênh `near`/`team`/`faction` dùng chung bộ đếm chờ `>= 20` tick (`0x081df888`). | `listen/commands.rs` (`say`), `listen/mod.rs` (`Role::last_chat_tick`) |
 | `KNpc::SendDataToNearRegion` | `0x08091490` | Kênh gần chỉ gửi tới người chơi cùng bản đồ trong lưới 3x3 region (`in_sync_region`). | `listen/commands.rs` (`say` nhánh `"near"`) |
+| `KPlayerChat::SetTakeChannel(unsigned long)` | `0x081de750` | Luôn OR thêm mask ở `0x082b6ac4` (kênh 1), `0x082b6ac8` (kênh 2 — gần), `0x082b6ae0` (kênh 8) rồi ghi vào `this+0x38` (`m_dwTakeChannel`). | `listen/commands.rs` (`chat_filter`), `listen/mod.rs` (`Role::muted_channels`). **Khác biệt có chủ đích theo `#382`:** Rust chỉ cấm tắt kênh `system` (`NeverClose=1`), chưa lưu bộ lọc qua lần thoát game (cần xác minh thêm ở `KPlayer::Save`). |
+| `KPlayerChat::CheckTalkChannel(int)` | `0x081de780` | Nếu `nChannel` thuộc `1..=8`, trả `this->m_dwTakeChannel & mask[nChannel]` (bảng tại `0x082b6ac0`); ngoài khoảng trả `0`. | `listen/commands.rs` (`say` kiểm tra `other.muted_channels & channel_bit == 0`). |
+
+### Tham số kênh thế giới từ SHXT 2006 (`Ui/ui3/消息集合面板_左.ini`)
+- `[CH_WORLD]`: màu chữ `146,255,143`, màu viền `0,45,0`, `SendMsgInterval=60000` (60 giây = `1080` tick ở 18 FPS), `SendMsgNum=2` (cấu hình client giới hạn phía UI; phía Rust áp dụng cooldown 60 giây trên `World::world_chat_last_tick` dùng chung cho người chơi và bot, đổi được qua `JX_WORLD_CHAT_COOLDOWN_SECS`).
 
 ---
 
