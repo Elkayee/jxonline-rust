@@ -84,6 +84,8 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    TongPanel,
+    TongModal,
     NearbyPanel,
     RankPanel,
 }
@@ -361,6 +363,7 @@ pub struct PointerResolveParams<'w, 's> {
     wm: Res<'w, WorldMapState>,
     minimap: Res<'w, MinimapState>,
     p0: Res<'w, P0State>,
+    tong: Res<'w, crate::tong_ui::TongState>,
     ui_state: ResMut<'w, InGameUiState>,
     pointer: ResMut<'w, UiPointerState>,
     layout: ResMut<'w, UiLayoutMetrics>,
@@ -430,6 +433,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::MoneyModal)
     } else if p.shop.open && p.shop.confirm.is_some() {
         Some(UiSurfaceKind::ShopConfirm)
+    } else if p.tong.prompt.is_some() {
+        Some(UiSurfaceKind::TongModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else {
@@ -608,6 +613,7 @@ pub struct EscapeParams<'w> {
     p0: ResMut<'w, P0State>,
     quest: ResMut<'w, QuestJournalState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
+    tong: ResMut<'w, crate::tong_ui::TongState>,
     rank: ResMut<'w, crate::rank_ui::RankState>,
 }
 
@@ -628,6 +634,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.minimap.expanded
         || p.quest.open
         || p.team.panel_open
+        || p.tong.open
         || p.team.nearby_open
         || p.rank.open;
     if !any_open {
@@ -662,6 +669,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.minimap.expanded = false;
     p.quest.open = false;
     p.team.panel_open = false;
+    p.tong.open = false;
+    p.tong.prompt = None;
     p.team.nearby_open = false;
     p.rank.open = false;
     true
@@ -675,6 +684,7 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
     }
+    if p.tong.prompt.take().is_some() { return; }
     if p.esc.open {
         p.esc.open = false;
         p.audio.play_ui(UiSound::WndOpenClose);
@@ -945,6 +955,7 @@ mod tests {
         world.init_resource::<P0State>();
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
+        world.init_resource::<crate::tong_ui::TongState>();
         world.init_resource::<crate::rank_ui::RankState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
@@ -1343,6 +1354,7 @@ mod tests {
             world.init_resource::<P0State>();
             world.init_resource::<InGameUiState>();
             world.init_resource::<UiPointerState>();
+            world.init_resource::<crate::tong_ui::TongState>();
             world.init_resource::<UiLayoutMetrics>();
 
             let mut schedule = Schedule::default();

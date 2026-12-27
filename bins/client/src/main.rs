@@ -16,6 +16,7 @@ mod cursor;
 mod dialog_ui;
 mod esc_menu;
 mod team_ui;
+mod tong_ui;
 mod files;
 mod hotkeys;
 mod hud_ui;
@@ -740,6 +741,7 @@ fn main() {
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
+        .insert_resource(tong_ui::TongState::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
         .init_resource::<rank_ui::RankState>()
@@ -819,7 +821,7 @@ fn main() {
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update).chain(),
                         rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
@@ -866,6 +868,7 @@ fn main() {
                         esc_menu::sync_esc_menu,
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
+                        tong_ui::sync_tong_ui,
                         team_ui::sync_team_hp,
                         nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
@@ -1055,6 +1058,7 @@ fn spawn_net_reader(
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
+                        || l.starts_with("tong_")
                         || l.starts_with("lead ")
                         || l.starts_with("role ")
                         || l.starts_with("server ")
@@ -1141,6 +1145,7 @@ struct NetExtras<'w> {
     audio: Res<'w, audio::Audio>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    tong: ResMut<'w, tong_ui::TongState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     rank: ResMut<'w, rank_ui::RankState>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
@@ -1168,6 +1173,7 @@ fn network(
         audio,
         skill_catalog,
         mut team,
+        mut tong,
         mut pregame,
         mut rank,
         mut net_health,
@@ -1205,6 +1211,7 @@ fn network(
             }
             continue;
         }
+        if tong.handle_line(&msg) { continue; }
         if team.handle_line(&msg) {
             if msg.starts_with("team_invited ") {
                 audio.play_ui(audio::UiSound::PopupOutgameWnd);
@@ -2149,6 +2156,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images);
     team_ui::spawn_team_hp(&mut commands);
     wm.current_world = wid;
@@ -2743,7 +2751,7 @@ fn walk(
         return;
     }
 
-    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
+    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard() && ui_pointer.active_modal.is_none();
 
     if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -5524,6 +5532,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    world.insert_resource(tong_ui::TongState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
         remote.revenge = None;
     }

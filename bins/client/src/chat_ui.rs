@@ -99,7 +99,7 @@ pub const CHANNELS: [Channel; 6] = [
     Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "队伍", open: true },
     Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "门派", open: true },
     Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_NEARBY", icon: "密人", open: false },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "城市", open: false },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "城市", open: true },
 ];
 
 /// Lines of one list, the newest last.
@@ -209,6 +209,7 @@ enum Drag {
 pub struct ChatState {
     pub typing: bool,
     pub draft: String,
+    pub tong_toggle: bool,
     /// Last non-slash message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
     channel: usize,
@@ -236,6 +237,7 @@ impl Default for ChatState {
         let mut state = Self {
             typing: false,
             draft: String::new(),
+            tong_toggle: false,
             last_sent_draft: String::new(),
             channel: 0,
             active_tab: 0,
@@ -882,6 +884,7 @@ fn submit_with_tx(
     let cmd = it.next().unwrap_or("").to_ascii_lowercase();
     let target_name = rest.split_once(' ').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
     match cmd.as_str() {
+        "bang" => { chat.tong_toggle = true; }
         "giup" | "help" => {
             chat.push_sys("Lệnh: /gd [tên] mở giao dịch · /tui xem túi đồ · /dua [uid] [sl] đưa đồ · /lay [uid] lấy lại · /tien [số] đưa tiền · /khoa khóa · /nhan đồng ý · /tu từ chối · /huy hủy");
         }
