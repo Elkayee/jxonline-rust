@@ -1752,6 +1752,7 @@ dependencies = [
  "bevy",
  "bevy_winit",
  "icu_provider",
+ "jx-auto",
  "jx-data",
  "jx-nav",
  "jx-pak",
@@ -2884,6 +2885,14 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jx-auto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

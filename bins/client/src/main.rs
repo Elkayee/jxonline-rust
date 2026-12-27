@@ -1648,9 +1648,7 @@ fn network(
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.take_position_reply(&parts);
             remote_players.missile_ops.push(server_missile::MissileOp::Warp(n(1)));
-            p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
-            p0.auto.blacklist.clear();
-            p0.auto.stuck_target = None;
+            p0.auto.state.set_anchor([n(2) as f32, n(3) as f32]);
             continue;
         }
         if parts.first() == Some(&"hit") && parts.len() >= 3 {
