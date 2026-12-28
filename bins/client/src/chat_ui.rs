@@ -370,7 +370,9 @@ impl ChatState {
 
     /// Restores the last submitted chat message when rejected by a server cooldown.
     pub fn restore_last_draft(&mut self) {
-        if self.draft.is_empty() && !self.last_sent_draft.is_empty() {
+        let bare_whisper = !self.whisper_target.is_empty()
+            && self.draft == format!("/{} ", self.whisper_target);
+        if (self.draft.is_empty() || bare_whisper) && !self.last_sent_draft.is_empty() {
             self.draft = std::mem::take(&mut self.last_sent_draft);
             self.typing = true;
         }
@@ -1014,14 +1016,21 @@ fn submit_with_tx(chat: &mut ChatState, tx: &std::sync::mpsc::Sender<String>) {
     }
     if msg.starts_with('/') {
         let Some((target, body)) = parse_whisper_slash(&msg) else {
-            chat.push_sys("Dùng: /<tên nhân vật> <nội dung> để gửi mật ngữ.");
+            let target_only = msg.trim_start_matches('/').trim();
+            if target_only.is_empty() {
+                chat.push_sys("Dùng: /<tên nhân vật> <nội dung> để gửi mật ngữ.");
+            } else {
+                chat.draft = format!("/{target_only} ");
+            }
             return;
         };
         if !chat.enabled_channels[4] {
             chat.push_sys("Bạn đang tắt nhận kênh Mật!");
             return;
         }
-        chat.draft.clear();
+        // Authentic SHXT 2006 `KUiPlayerBar` (`0x416898..0x4168a2`):
+        // clear only the message body and keep `/<target> ` ready for the next line.
+        chat.draft = format!("/{target} ");
         chat.chat.back = 0;
         chat.whisper_target = target.clone();
         chat.last_sent_draft = msg;
@@ -1052,6 +1061,9 @@ fn submit_with_tx(chat: &mut ChatState, tx: &std::sync::mpsc::Sender<String>) {
 fn select_channel(chat: &mut ChatState, i: usize) {
     if CHANNELS[i].open {
         chat.channel = i;
+        if i != 4 && chat.draft.trim_start().starts_with('/') && parse_whisper_slash(&chat.draft).is_none() {
+            chat.draft.clear();
+        }
     } else {
         chat.push_sys(format!("Kênh {} chưa mở!", CHANNELS[i].label));
     }
@@ -1801,11 +1813,27 @@ mod tests {
         let mut state = ChatState::default();
         let (tx, rx) = std::sync::mpsc::channel();
 
-        // `/huy hello huy` must send whisper (not legacy `/huy` trade cancel!).
+        // `/huy hello huy` must send whisper and retain `/huy ` prefix (`KUiPlayerBar` 0x416898..0x4168a2).
         state.draft = "/huy hello huy".into();
         submit_with_tx(&mut state, &tx);
         assert_eq!(rx.recv().unwrap(), "say whisper huy hello huy");
         assert_eq!(state.whisper_target, "huy");
+        assert_eq!(state.draft, "/huy ");
+
+        // Cooldown rejection restores full `/huy hello huy` even while `/huy ` prefix is kept.
+        state.restore_last_draft();
+        assert_eq!(state.draft, "/huy hello huy");
+        state.draft = "/huy ".into();
+
+        // Submitting bare `/huy ` closes typing quietly without sending or pushing an error.
+        let sys_before = state.system.lines.len();
+        submit_with_tx(&mut state, &tx);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(state.system.lines.len(), sys_before);
+        assert_eq!(state.draft, "/huy ");
+
+        // Switching to a non-whisper channel clears the bare `/huy ` prefix.
+        select_channel(&mut state, 0);
         assert!(state.draft.is_empty());
 
         // Switching to `whisper` channel reuses `whisper_target` for plain messages.
