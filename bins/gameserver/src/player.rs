@@ -2234,6 +2234,8 @@ pub struct CharacterStats {
     pub forbid_change_pk: bool,
     /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
     pub allow_create_team: bool,
+    /// `SetChatFlag(flag)` (`0x0813a3f0`, `KPlayer + 0x20394` bit `0x1`): blocks chat in `KServerCore::PayForSpeech` (`0x0804e920`).
+    pub chat_forbidden: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2452,6 +2454,7 @@ impl CharacterStats {
             death_punish: true,
             forbid_change_pk: false,
             allow_create_team: true,
+            chat_forbidden: false,
         }
     }
 

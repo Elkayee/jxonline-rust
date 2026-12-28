@@ -922,6 +922,7 @@ mod tests {
             timer_rest_frames: 0,
             world_stat: 0,
             mate_name: String::new(),
+            chat_forbidden: false,
             social: jx_role::SocialData::default(),
             tong_name: String::new(),
             tong_figure: None,

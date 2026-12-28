@@ -908,6 +908,182 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_whisper_channel_filter_and_set_chat_flag_726() {
+    let Some(mut sim) = ScenarioWorld::from_server_data(53) else { return };
+    sim.spawn_player(PlayerCfg::new("acct_a", "Alice"));
+    sim.spawn_player(PlayerCfg::new("acct_b", "Bob"));
+    sim.spawn_player(PlayerCfg::new("acct_c", "Charlie"));
+
+    let mut report = ScenarioReport::new("Kênh mật ngữ, lọc kênh (bit 4) và cờ cấm chat SetChatFlag (#726)");
+
+    // Step 1: Two players whisper each other; 3rd player on same map does not see it.
+    let out_ab = sim.exec("acct_a", "say whisper Bob Chao Bob tu Alice");
+    let (bob_ev, charlie_ev) = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let b = std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events);
+        let c = std::mem::take(&mut accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().pending_events);
+        (b, c)
+    };
+    let out_ba = sim.exec("acct_b", "say whisper Alice Chao lai Alice");
+    let (alice_ev, charlie_ev2) = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let a = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        let c = std::mem::take(&mut accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().pending_events);
+        (a, c)
+    };
+    let step1_ok = out_ab.contains("chat whisper ->Bob Chao Bob tu Alice")
+        && bob_ev == vec!["chat whisper Alice Chao Bob tu Alice"]
+        && charlie_ev.is_empty()
+        && out_ba.contains("chat whisper ->Alice Chao lai Alice")
+        && alice_ev == vec!["chat whisper Bob Chao lai Alice"]
+        && charlie_ev2.is_empty();
+    report.record(
+        "Mật ngữ 2 chiều giữa Alice & Bob (Charlie cùng map không thấy)",
+        "Bob/Alice nhận đúng tin mật, Charlie nhận 0 tin",
+        format!("bob={bob_ev:?}, alice={alice_ev:?}, charlie_total={}", charlie_ev.len() + charlie_ev2.len()),
+        step1_ok,
+        format!("{out_ab}{out_ba}"),
+    );
+
+    // Step 2: Cooldown (20 ticks), self-whisper, offline target, and 255-byte limit.
+    let out_cd = sim.exec("acct_a", "say whisper Bob Gui lien tuc");
+    sim.tick(20);
+    let out_self = sim.exec("acct_a", "say whisper Alice Tu nhan");
+    let out_off = sim.exec("acct_a", "say whisper KhongTonTai Alo");
+    let out_long = sim.exec("acct_a", &format!("say whisper Bob {}", "x".repeat(256)));
+    let step2_ok = out_cd.contains("fail chat_cooldown")
+        && out_self.contains("fail whisper_self")
+        && out_off.contains("fail target_offline")
+        && out_long.contains("fail msg_too_long");
+    report.record(
+        "Kiểm tra cooldown 20 tick, tự mật ngữ, mục tiêu offline, quá 255 byte",
+        "Trả đủ mã lỗi chat_cooldown / whisper_self / target_offline / msg_too_long",
+        format!(
+            "cd={}, self={}, off={}, long={}",
+            out_cd.contains("fail chat_cooldown"),
+            out_self.contains("fail whisper_self"),
+            out_off.contains("fail target_offline"),
+            out_long.contains("fail msg_too_long"),
+        ),
+        step2_ok,
+        format!("{out_cd}{out_self}{out_off}{out_long}"),
+    );
+
+    // Step 3: `chat_filter whisper 0` blocks incoming whisper; `1` restores it.
+    let f_off = sim.exec("acct_b", "chat_filter whisper 0");
+    let out_muted = sim.exec("acct_a", "say whisper Bob Tin khi tat kenh");
+    let bob_muted_ev = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let f_on = sim.exec("acct_b", "chat_filter whisper 1");
+    sim.tick(20);
+    let out_unmuted = sim.exec("acct_a", "say whisper Bob Tin sau khi mo lai");
+    let bob_unmuted_ev = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let step3_ok = f_off.contains("ok chat_filter whisper 0")
+        && out_muted.contains("ok say")
+        && bob_muted_ev.is_empty()
+        && f_on.contains("ok chat_filter whisper 1")
+        && out_unmuted.contains("ok say")
+        && bob_unmuted_ev == vec!["chat whisper Alice Tin sau khi mo lai"];
+    report.record(
+        "Bộ lọc kênh mật (`chat_filter whisper 0|1`, bit 4)",
+        "Tắt kênh mật -> 0 tin tới Bob; bật lại -> nhận đủ tin",
+        format!("muted_ev={bob_muted_ev:?}, unmuted_ev={bob_unmuted_ev:?}"),
+        step3_ok,
+        format!("{f_off}{f_on}"),
+    );
+
+    // Step 4: `SetChatFlag(1)` via Lua VM + save/reload round-trip blocks all channels; `SetChatFlag(0)` unblocks.
+    let tmp = std::env::temp_dir().join(format!("jx_scen_chatflag_726_{}", std::process::id()));
+    let script_rel = "script/test_chat_flag_726.lua";
+    let script_abs = tmp.join(script_rel);
+    std::fs::create_dir_all(script_abs.parent().unwrap()).unwrap();
+    std::fs::write(&script_abs, "function ban() SetChatFlag(1) end\nfunction unban() SetChatFlag(0) end\n").unwrap();
+    let tmp_root = DataRoot::open(&tmp).unwrap();
+    let loaded = HashMap::from([(53, (1000, 1000))]);
+
+    // Run Lua `SetChatFlag(1)` on Alice, then round-trip through RoleData (relog simulation).
+    let saved_flag = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap();
+        let mut view = ScriptPlayerView {
+            name: role.name.clone(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+            team: Default::default(),
+        };
+        crate::lua_vm::run_script(&tmp_root, &sim.world.player_tables, &loaded, script_rel, "ban", &mut view).unwrap();
+        role.stats = view.stats;
+        let saved = role.to_role_data("acct_a");
+        let flag = saved.chat_forbidden;
+        let reloaded = Role::from_role_data(
+            &saved,
+            &sim.world.player_tables,
+            &sim.world.item_catalog,
+            &sim.world.obstacles,
+            (sim.world_id, 1000, 1000),
+        );
+        accounts.get_mut("acct_a").unwrap().role = Some(reloaded);
+        flag
+    };
+    sim.tick(20);
+    let banned_whisper = sim.exec("acct_a", "say whisper Bob Bi cam");
+    let banned_near = sim.exec("acct_a", "say near Bi cam");
+    let banned_world = sim.exec("acct_a", "say world Bi cam");
+
+    // Run Lua `SetChatFlag(0)` on Alice -> chatting works again.
+    {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap();
+        let mut view = ScriptPlayerView {
+            name: role.name.clone(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+            team: Default::default(),
+        };
+        crate::lua_vm::run_script(&tmp_root, &sim.world.player_tables, &loaded, script_rel, "unban", &mut view).unwrap();
+        role.stats = view.stats;
+    }
+    let unbanned_whisper = sim.exec("acct_a", "say whisper Bob Duoc mo cam");
+    let bob_after_unban = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let step4_ok = saved_flag
+        && banned_whisper.contains("fail chat_forbidden")
+        && banned_near.contains("fail chat_forbidden")
+        && banned_world.contains("fail chat_forbidden")
+        && unbanned_whisper.contains("ok say")
+        && bob_after_unban == vec!["chat whisper Alice Duoc mo cam"];
+    report.record(
+        "Lua `SetChatFlag(1)` lưu bền qua relog chặn chat; `SetChatFlag(0)` mở lại",
+        "saved_flag=true, whisper/near/world trả fail chat_forbidden; sau SetChatFlag(0) gửi lại thành công",
+        format!(
+            "saved_flag={saved_flag}, banned=(w:{},n:{},all:{}), after_unban={bob_after_unban:?}",
+            banned_whisper.contains("fail chat_forbidden"),
+            banned_near.contains("fail chat_forbidden"),
+            banned_world.contains("fail chat_forbidden"),
+        ),
+        step4_ok,
+        format!("{banned_whisper}{banned_near}{banned_world}{unbanned_whisper}"),
+    );
+
+    report.assert_all_passed();
+}
+
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn scenario_friend_social_system_727() {
     let Some(mut sim) = ScenarioWorld::from_server_data(53) else { return };
     sim.spawn_player(PlayerCfg::new("acct_a", "Alice"));
