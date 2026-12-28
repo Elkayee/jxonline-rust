@@ -106,7 +106,7 @@ fn wire_name(name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty()
         || name.chars().count() > 16
-        || name.chars().any(|c| c.is_control() || c == '_')
+        || name.chars().any(|c| c.is_control() || c == '_' || (c.is_whitespace() && c != ' '))
     {
         return None;
     }
@@ -129,6 +129,9 @@ impl TongState {
                 });
             }
             Some("tong_none") => {
+                if matches!(self.prompt, Some(Prompt::Appoint { .. } | Prompt::Confirm { .. })) {
+                    self.prompt = None;
+                }
                 self.guild = None;
                 self.building = None;
                 self.clear_selection();
@@ -187,6 +190,11 @@ impl TongState {
             }
             Some("tong_end") => {
                 if let Some(g) = self.building.take() {
+                    let changed_members = self.guild.as_ref().is_none_or(|old|
+                        old.name != g.name || old.master != g.master || old.members != g.members);
+                    if changed_members && matches!(self.prompt, Some(Prompt::Appoint { .. } | Prompt::Confirm { .. })) {
+                        self.prompt = None;
+                    }
                     self.guild = Some(g);
                     self.clear_selection();
                 }
@@ -1150,6 +1158,21 @@ mod tests {
             Some("tong_approve New_Player")
         );
         assert!(t.action(Button::Approve, "Member").is_none());
+    }
+
+    #[test]
+    fn membership_changes_cancel_pending_management_actions() {
+        let mut t = guild();
+        t.select_row(false, 1, "Master");
+        t.action(Button::Appoint, "Master");
+        assert!(t.prompt.is_some());
+        for line in ["tong_state Hoa_Son Master 1 200 1", "tong_member 3 Master", "tong_end"] {
+            t.handle_line(line);
+        }
+        assert!(t.prompt.is_none());
+        assert!(t.confirm().is_none());
+        assert!(wire_name("Hoa\tSon").is_none());
+        assert!(wire_name("Hoa\u{a0}Son").is_none());
     }
 
     #[test]
