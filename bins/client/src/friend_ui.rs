@@ -19,9 +19,9 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{Align, BitmapText};
 use crate::chat_ui::ChatState;
-use crate::files::Files;
+use crate::files::{full_frame_image, Files};
 use crate::hud_ui::UiBlocker;
-use crate::ui::load_spr_frames;
+use crate::ui::{load_spr_crop, load_spr_frame, load_spr_frames};
 #[cfg(test)]
 use crate::ui::Ini;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
@@ -37,6 +37,7 @@ const COLOR_SELECTED: Color = Color::srgb_u8(0, 255, 0);
 const COLOR_SELECTED_BG: Color = Color::srgb_u8(0, 50, 0);
 const COLOR_HIGHLIGHT: Color = Color::srgb_u8(255, 126, 0);
 const COLOR_GROUP_TEXT: Color = Color::srgb_u8(254, 255, 195);
+const COLOR_GROUP_OVER: Color = Color::srgb_u8(173, 174, 173);
 const COLOR_UNIT_TEXT: Color = Color::srgb_u8(218, 255, 165);
 const COLOR_UNIT_SEL: Color = Color::srgb_u8(255, 253, 122);
 const COLOR_UNIT_OVER: Color = Color::srgb_u8(0, 255, 0);
@@ -49,19 +50,24 @@ const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 
 // Exact geometry from `聊天主窗口.ini` & real `.spr` frame headers:
 // - `好友qq－上部分.spr`: 124x80 (y=0..24 "LIÊN LẠC", y=27..40 & 46..59 4 unit slots, y=67..77 ScrollUp)
-// - `好友qq－中部分.spr`: 120x14 tiled for rows 0..VISIBLE_ROWS-1 (row VISIBLE_ROWS-1 sits on TailImg y=0..14)
-// - `好友qq－下部分.spr`: 124x76 (y=0..14 last row, y=16..26 ScrollDown, y=30..48 Invisible, y=54..72 Find/Close)
+// - `好友qq－中部分.spr`: 120x14 (clean interior rows y=1..12 tiled into a seamless 124x140 body)
+// - `好友qq－下部分.spr`: 124x76, cropped from y=13..76 (63px starting on the black bar above ScrollDown:
+//   y=3..13 ScrollDown, y=17..35 Invisible, y=41..59 Find/Close)
+// - `通用拖动条.spr`: 13x27 scrollbar thumb on the right edge of the list (x=108..118).
 const SCALE: f32 = 1.24;
 const MAIN_W: f32 = 124.0;
 const TOP_H: f32 = 80.0;
 const MID_ROW_H: f32 = 14.0;
 const VISIBLE_ROWS: usize = 10;
-const MID_H: f32 = MID_ROW_H * (VISIBLE_ROWS - 1) as f32; // 126 px; last row sits on TailImg y=0..14
-const TAIL_Y: f32 = TOP_H + MID_H; // 206 px
-const TAIL_H: f32 = 76.0;
-const PANEL_H: f32 = TAIL_Y + TAIL_H; // 282 px
+const MID_H: f32 = MID_ROW_H * VISIBLE_ROWS as f32; // 140 px (10 uniform rows)
+const TAIL_Y: f32 = TOP_H + MID_H; // 220 px
+const TAIL_CROP_Y: u32 = 13;
+const TAIL_CROP_H: f32 = 63.0; // 76 - 13
 const LIST_LEFT: f32 = 6.0;
-const LIST_W: f32 = 112.0;
+const LIST_W: f32 = 101.0;
+const SCROLL_LEFT: f32 = 108.0;
+const SCROLL_W: f32 = 10.0;
+const SCROLL_THUMB_H: f32 = 22.0;
 const PANEL_TOP_BELOW_MINIMAP: f32 = 188.0;
 const PANEL_LAYER: i32 = UiLayer::POPUP - 1;
 
@@ -74,6 +80,7 @@ const SPR_CLOSE: &str = r"\Spr\Ui3\好友qq\好友－关闭.spr";
 const SPR_SCROLL_UP: &str = r"\Spr\Ui3\好友qq\QQ主界面向上按钮.spr";
 const SPR_SCROLL_DOWN: &str = r"\Spr\Ui3\好友qq\QQ主界面向下按钮.spr";
 const SPR_INVISIBLE: &str = r"\Spr\Ui3\好友qq\好友－隐身.spr";
+const SPR_SCROLL_THUMB: &str = r"\Spr\Ui3\好友qq\通用拖动条.spr";
 
 const WHISPER_ROWS: usize = 8;
 
@@ -196,15 +203,27 @@ impl FriendTextPrompt {
             return None;
         }
         let tok = wire_token(val);
-        Some(match &self.kind {
-            PromptKind::AddFriend => format!("friend_invite {tok}"),
-            PromptKind::AddBlacklist => format!("blacklist_add {tok}"),
-            PromptKind::NewGroup => format!("friend_group_add {tok}"),
+        match &self.kind {
+            PromptKind::AddFriend => friend_invite_command(val),
+            PromptKind::AddBlacklist => blacklist_add_command(val),
+            PromptKind::NewGroup => Some(format!("friend_group_add {tok}")),
             PromptKind::RenameGroup { old_name } => {
-                format!("friend_group_rename {} {tok}", wire_token(old_name))
+                Some(format!("friend_group_rename {} {tok}", wire_token(old_name)))
             }
-        })
+        }
     }
+}
+
+/// Wire command to invite `name` as a friend (shared by F6 panel and `Ctrl+right-click` menu #622).
+pub fn friend_invite_command(name: &str) -> Option<String> {
+    let tok = wire_token(name);
+    (!tok.is_empty()).then(|| format!("friend_invite {tok}"))
+}
+
+/// Wire command to add `name` to the blacklist (shared by F6 panel and `Ctrl+right-click` menu #622).
+pub fn blacklist_add_command(name: &str) -> Option<String> {
+    let tok = wire_token(name);
+    (!tok.is_empty()).then(|| format!("blacklist_add {tok}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +252,7 @@ pub struct FriendState {
     pub whisper_box: Option<WhisperDialog>,
     pub whisper_logs: HashMap<String, Vec<(bool, String)>>,
     building_sync: bool,
+    scroll_dragging: bool,
     last_click: Option<(String, f64)>,
 }
 
@@ -669,6 +689,12 @@ pub(crate) struct FriendUnitTab(FriendUnit);
 #[derive(Component, Clone, Copy)]
 pub(crate) struct FriendListSlot(usize);
 
+#[derive(Component)]
+pub(crate) struct FriendScrollTrack;
+
+#[derive(Component)]
+pub(crate) struct FriendScrollThumb;
+
 #[derive(Component, Clone, Copy)]
 pub(crate) struct FriendListBg(usize);
 
@@ -740,16 +766,76 @@ fn s(v: f32) -> f32 {
     (v * SCALE).round()
 }
 
+/// Builds a seamless `124 x h_px` middle body image from `好友QQ－中部分.spr` (120x14):
+/// pads 2 transparent pixels on left & right so the outer black border aligns pixel-for-pixel
+/// with `好友QQ－上部分.spr` and `好友QQ－下部分.spr` (124px wide), and repeats only the clean
+/// interior rows (`y = 1..13`) so no dark horizontal splice seams appear between rows.
+fn build_seamless_mid_image(files: &Files, images: &mut Assets<Image>, h_px: u32) -> Handle<Image> {
+    let Some(spr) = files.spr(SPR_MID) else {
+        return Handle::default();
+    };
+    let Some(full) = full_frame_image(&spr, 0) else {
+        return Handle::default();
+    };
+    let (src_w, src_h) = (full.width(), full.height());
+    let Some(src) = full.data.as_ref() else {
+        return Handle::default();
+    };
+    if src_w == 0 || src_h < 3 || h_px == 0 {
+        return images.add(full);
+    }
+    let dst_w = MAIN_W as u32;
+    let x_pad = dst_w.saturating_sub(src_w) / 2;
+    let clean_rows = src_h - 2; // skip y=0 and y=src_h-1 seam hairlines
+    let mut dst = vec![0u8; (dst_w * h_px * 4) as usize];
+    for y in 0..h_px {
+        let sy = 1 + (y % clean_rows);
+        let src_start = (sy * src_w * 4) as usize;
+        let src_end = src_start + (src_w * 4) as usize;
+        let dst_start = ((y * dst_w + x_pad) * 4) as usize;
+        dst[dst_start..dst_start + (src_w * 4) as usize].copy_from_slice(&src[src_start..src_end]);
+    }
+    let img = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: dst_w,
+            height: h_px,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        dst,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    images.add(img)
+}
+
 pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
-    let top_img = load_spr_frames(files, images, SPR_TOP).into_iter().next().unwrap_or_default();
-    let mid_img = load_spr_frames(files, images, SPR_MID).into_iter().next().unwrap_or_default();
-    let tail_img = load_spr_frames(files, images, SPR_TAIL).into_iter().next().unwrap_or_default();
-    let group_img = load_spr_frames(files, images, SPR_GROUP).into_iter().next().unwrap_or_default();
+    let top_img = load_spr_frame(files, images, SPR_TOP, 0).unwrap_or_default();
+    let mid_img = build_seamless_mid_image(files, images, MID_H as u32);
+    let tail_img = load_spr_crop(
+        files,
+        images,
+        SPR_TAIL,
+        0,
+        0,
+        TAIL_CROP_Y,
+        MAIN_W as u32,
+        TAIL_CROP_H as u32,
+    )
+    .unwrap_or_default();
+    let group_img = load_spr_frame(files, images, SPR_GROUP, 0).unwrap_or_default();
+    let scroll_thumb_img = load_spr_frame(files, images, SPR_SCROLL_THUMB, 0).unwrap_or_default();
     let find_frames = load_spr_frames(files, images, SPR_FIND);
     let close_frames = load_spr_frames(files, images, SPR_CLOSE);
     let up_frames = load_spr_frames(files, images, SPR_SCROLL_UP);
     let down_frames = load_spr_frames(files, images, SPR_SCROLL_DOWN);
     let inv_frames = load_spr_frames(files, images, SPR_INVISIBLE);
+
+    let top_px = s(TOP_H);
+    let tail_y_px = s(TAIL_Y);
+    let mid_h_px = tail_y_px - top_px;
+    let tail_h_px = s(TAIL_CROP_H);
+    let panel_h_px = tail_y_px + tail_h_px;
 
     // 1. Main Friend Panel (`聊天主窗口.ini`), positioned cleanly below the minimap.
     commands
@@ -760,7 +846,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 right: Val::Px(4.0),
                 top: Val::Px(PANEL_TOP_BELOW_MINIMAP),
                 width: Val::Px(s(MAIN_W)),
-                height: Val::Px(s(PANEL_H)),
+                height: Val::Px(panel_h_px),
                 ..default()
             },
             GlobalZIndex(PANEL_LAYER),
@@ -776,47 +862,44 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     left: Val::Px(0.0),
                     top: Val::Px(0.0),
                     width: Val::Px(s(MAIN_W)),
-                    height: Val::Px(s(TOP_H)),
+                    height: Val::Px(top_px),
                     ..default()
                 },
                 ImageNode { image: top_img, ..default() },
             ));
-            // Middle list art (`好友QQ－中部分.spr`, 120 x 14 per row, rows 0..VISIBLE_ROWS-1;
-            // row VISIBLE_ROWS-1 sits on `TailImg` y=0..14).
-            for i in 0..(VISIBLE_ROWS - 1) {
-                root.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(s(2.0)),
-                        top: Val::Px(s(TOP_H + i as f32 * MID_ROW_H)),
-                        width: Val::Px(s(120.0)),
-                        height: Val::Px(s(MID_ROW_H)),
-                        ..default()
-                    },
-                    ImageNode { image: mid_img.clone(), ..default() },
-                ));
-            }
-            // Bottom frame art (`好友QQ－下部分.spr`, 124 x 76).
+            // Seamless middle list body (`124 x MID_H`, zero horizontal seams, borders flush with Top/Tail).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
-                    top: Val::Px(s(TAIL_Y)),
+                    top: Val::Px(top_px),
                     width: Val::Px(s(MAIN_W)),
-                    height: Val::Px(s(TAIL_H)),
+                    height: Val::Px(mid_h_px),
+                    ..default()
+                },
+                ImageNode { image: mid_img, ..default() },
+            ));
+            // Bottom frame art (`好友QQ－下部分.spr` cropped from y=13..76: black bar + ScrollDown + Invisible + Find/Close).
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(tail_y_px),
+                    width: Val::Px(s(MAIN_W)),
+                    height: Val::Px(tail_h_px),
                     ..default()
                 },
                 ImageNode { image: tail_img, ..default() },
             ));
 
-            // Buttons placed at exact `聊天主窗口.ini` pixel coordinates inside Top (80px) & Tail (76px).
-            let mut spawn_spr_btn = |btn: FriendPanelBtn, left: f32, top: f32, w: f32, h: f32, frames: Vec<Handle<Image>>| {
+            // Buttons placed at exact `聊天主窗口.ini` pixel coordinates inside Top (80px) & Tail (y=13..76).
+            let mut spawn_spr_btn = |btn: FriendPanelBtn, left: f32, top_exact: f32, w: f32, h: f32, frames: Vec<Handle<Image>>| {
                 let first = frames.first().cloned().unwrap_or_default();
                 root.spawn((
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(s(left)),
-                        top: Val::Px(s(top)),
+                        top: Val::Px(top_exact),
                         width: Val::Px(s(w)),
                         height: Val::Px(s(h)),
                         ..default()
@@ -826,24 +909,26 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     btn,
                 ));
             };
-            spawn_spr_btn(FriendPanelBtn::ScrollUp, 54.0, 67.0, 16.0, 10.0, up_frames);
-            spawn_spr_btn(FriendPanelBtn::ScrollDown, 54.0, TAIL_Y + 16.0, 16.0, 10.0, down_frames);
-            spawn_spr_btn(FriendPanelBtn::Invisible, 4.0, TAIL_Y + 30.0, 116.0, 18.0, inv_frames);
-            spawn_spr_btn(FriendPanelBtn::Find, 4.0, TAIL_Y + 54.0, 44.0, 18.0, find_frames);
-            spawn_spr_btn(FriendPanelBtn::Close, 76.0, TAIL_Y + 54.0, 44.0, 18.0, close_frames);
+            spawn_spr_btn(FriendPanelBtn::ScrollUp, 54.0, s(67.0), 16.0, 10.0, up_frames);
+            spawn_spr_btn(FriendPanelBtn::ScrollDown, 54.0, tail_y_px + s(3.0), 16.0, 10.0, down_frames);
+            spawn_spr_btn(FriendPanelBtn::Invisible, 4.0, tail_y_px + s(17.0), 116.0, 18.0, inv_frames);
+            spawn_spr_btn(FriendPanelBtn::Find, 4.0, tail_y_px + s(41.0), 44.0, 18.0, find_frames);
+            spawn_spr_btn(FriendPanelBtn::Close, 76.0, tail_y_px + s(41.0), 44.0, 18.0, close_frames);
 
-            // 10 MemberList / GroupBtn slots (`Top = 80 + i * 14`, last row sits on TailImg y=0..14).
+            // 10 MemberList / GroupBtn slots (`HAlign=1` centered, no ASCII `-`/`+` prefix).
             for i in 0..VISIBLE_ROWS {
-                let y = TOP_H + i as f32 * MID_ROW_H;
+                let y0 = top_px + (i as f32 * mid_h_px / VISIBLE_ROWS as f32).round();
+                let y1 = top_px + ((i + 1) as f32 * mid_h_px / VISIBLE_ROWS as f32).round();
                 root.spawn((
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(s(LIST_LEFT)),
-                        top: Val::Px(s(y)),
+                        top: Val::Px(y0),
                         width: Val::Px(s(LIST_W)),
-                        height: Val::Px(s(MID_ROW_H)),
-                        padding: UiRect::horizontal(Val::Px(4.0)),
+                        height: Val::Px(y1 - y0),
+                        padding: UiRect::horizontal(Val::Px(2.0)),
                         align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
                         overflow: Overflow::clip(),
                         ..default()
                     },
@@ -857,16 +942,52 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 ))
                 .with_children(|row| {
                     row.spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            ..default()
+                        },
                         BitmapText {
                             text: String::new(),
                             size: 13,
                             color: COLOR_ONLINE,
+                            align: Align::Center,
                             ..default()
                         },
                         FriendListSlot(i),
                     ));
                 });
             }
+
+            // Right-edge vertical scrollbar track + draggable `通用拖动条.spr` thumb.
+            let track_h_px = mid_h_px - 4.0;
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(s(SCROLL_LEFT)),
+                    top: Val::Px(top_px + 2.0),
+                    width: Val::Px(s(SCROLL_W)),
+                    height: Val::Px(track_h_px),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.48)),
+                BorderColor::all(Color::srgba(0.36, 0.31, 0.23, 0.72)),
+                FriendScrollTrack,
+            ))
+            .with_children(|track| {
+                track.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Px((s(SCROLL_W) - 2.0).max(6.0)),
+                        height: Val::Px(s(SCROLL_THUMB_H)),
+                        ..default()
+                    },
+                    ImageNode { image: scroll_thumb_img, ..default() },
+                    FriendScrollThumb,
+                ));
+            });
 
             // 4 Unit tabs sitting transparently inside the 4 recessed dark slots of `好友QQ－上部分.spr`.
             for unit in FriendUnit::ALL {
@@ -1284,6 +1405,7 @@ pub struct FriendInputQueries<'w, 's> {
     unit_q: Query<'w, 's, (&'static FriendUnitTab, &'static ComputedNode, &'static UiGlobalTransform)>,
     row_q: Query<'w, 's, (&'static FriendListBg, &'static ComputedNode, &'static UiGlobalTransform)>,
     btn_q: Query<'w, 's, (&'static FriendPanelBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
+    scroll_track_q: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<FriendScrollTrack>>,
     inv_btn_q: Query<'w, 's, (&'static FriendInviteBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
     ctx_row_q: Query<'w, 's, (&'static FriendContextMenuRow, &'static ComputedNode, &'static UiGlobalTransform)>,
     prompt_btn_q: Query<'w, 's, (&'static FriendPromptBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
@@ -1504,8 +1626,39 @@ pub fn update_friend_ui(
 
     // 3. Main Friend panel interactions.
     if !state.open {
+        state.scroll_dragging = false;
         wheel.clear();
         return;
+    }
+
+    // Handle scrollbar track press & drag.
+    if !mouse.pressed(MouseButton::Left) {
+        state.scroll_dragging = false;
+    }
+    if let Some(pt) = phys_cursor {
+        if mouse.just_pressed(MouseButton::Left) && pointer.allows(UiSurfaceKind::FriendPanel) {
+            if q.scroll_track_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
+                state.scroll_dragging = true;
+            }
+        }
+        if state.scroll_dragging {
+            if let Some((cn, tf)) = q.scroll_track_q.iter().next() {
+                let track_h = cn.size.y.max(1.0);
+                let top_y = tf.translation.y - track_h * 0.5;
+                let max_scroll = state.visible_rows().len().saturating_sub(VISIBLE_ROWS);
+                if max_scroll > 0 {
+                    let frac = ((pt.y - top_y) / track_h).clamp(0.0, 1.0);
+                    state.scroll = (frac * max_scroll as f32).round() as usize;
+                } else {
+                    state.scroll = 0;
+                }
+            }
+            if left_rel {
+                pointer.consume_left();
+                state.scroll_dragging = false;
+            }
+            return;
+        }
     }
 
     let notches: f32 = wheel
@@ -1652,7 +1805,8 @@ pub(crate) fn sync_friend_ui(
     f: Res<Form>,
     pointer: Res<UiPointerState>,
     state: Res<FriendState>,
-    mut panel_q: Query<&mut Node, With<FriendPanelRoot>>,
+    mut panel_q: Query<&mut Node, (With<FriendPanelRoot>, Without<FriendScrollThumb>)>,
+    mut thumb_q: Query<&mut Node, (With<FriendScrollThumb>, Without<FriendPanelRoot>)>,
     mut unit_q: Query<
         (&FriendUnitTab, &ComputedNode, &UiGlobalTransform, &mut BitmapText),
         Without<FriendListSlot>,
@@ -1708,6 +1862,20 @@ pub(crate) fn sync_friend_ui(
         }
 
         let rows = state.visible_rows();
+        let max_scroll = rows.len().saturating_sub(VISIBLE_ROWS);
+        let track_inner_h = (s(TAIL_Y) - s(TOP_H) - 6.0).max(1.0);
+        let thumb_h = s(SCROLL_THUMB_H).min(track_inner_h);
+        let travel = (track_inner_h - thumb_h).max(0.0);
+        let thumb_top = if max_scroll == 0 {
+            0.0
+        } else {
+            ((state.scroll.min(max_scroll) as f32 / max_scroll as f32) * travel).round()
+        };
+        for mut tn in &mut thumb_q {
+            tn.top = Val::Px(thumb_top);
+            tn.height = Val::Px(thumb_h);
+        }
+
         let mut hovered_slot = None;
         for (bg_slot, cn, tf, mut bg, mut img) in &mut row_bg_q {
             let hot = allow_panel_hover && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
@@ -1740,11 +1908,11 @@ pub(crate) fn sync_friend_ui(
                     name,
                     online_count,
                     total_count,
-                    collapsed,
+                    ..
                 }) => {
-                    let prefix = if *collapsed { "+" } else { "-" };
-                    txt.text = format!("{prefix} {name} ({online_count}/{total_count})");
-                    txt.color = if hot { COLOR_HIGHLIGHT } else { COLOR_GROUP_TEXT };
+                    txt.text = format!("{name} ({online_count}/{total_count})");
+                    txt.size = 12;
+                    txt.color = if hot { COLOR_GROUP_OVER } else { COLOR_GROUP_TEXT };
                 }
                 Some(ListRow::Member {
                     name,
@@ -1758,6 +1926,7 @@ pub(crate) fn sync_friend_ui(
                     } else {
                         name.clone()
                     };
+                    txt.size = 13;
                     txt.color = member_color(*online, sel, hot);
                 }
                 None => {
@@ -2140,7 +2309,18 @@ mod tests {
             let r = ini.rect(sec);
             assert_eq!(unit.rect(), (r.x, r.y, r.w, r.h), "{sec} rect mismatch");
         }
-        for spr in [SPR_TOP, SPR_MID, SPR_TAIL, SPR_GROUP, SPR_FIND, SPR_CLOSE, SPR_SCROLL_UP, SPR_SCROLL_DOWN, SPR_INVISIBLE] {
+        for spr in [
+            SPR_TOP,
+            SPR_MID,
+            SPR_TAIL,
+            SPR_GROUP,
+            SPR_FIND,
+            SPR_CLOSE,
+            SPR_SCROLL_UP,
+            SPR_SCROLL_DOWN,
+            SPR_INVISIBLE,
+            SPR_SCROLL_THUMB,
+        ] {
             assert!(files.spr(spr).is_some(), "missing SHXT Friend asset: {spr}");
         }
     }

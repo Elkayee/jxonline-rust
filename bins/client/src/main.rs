@@ -3010,7 +3010,13 @@ fn walk(
         let people_click = right_click && ctrl && hovered_remote.is_some();
         if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
-                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos, invite: nav.team.can_invite(&f.role) });
+                let target_name = nav.remote.names.get(&rid).cloned().unwrap_or_default();
+                nav.team.menu = Some(team_ui::PeopleMenu {
+                    target: rid,
+                    target_name,
+                    pos,
+                    invite: nav.team.can_invite(&f.role),
+                });
             }
         }
         let right_click = right_click && !people_click;
