@@ -69,6 +69,25 @@ class TestSyncTongKimBattleData(unittest.TestCase):
         self.assertEqual(b_once, sync.clean_butcher_head(b_once))
         self.assertIn("-- [stripped post-SHXT] battle_rank_award0808", b_once)
 
+        stimer = "bt_announce(lsf_level, t);\r\nTB_QIANQIU_YINGLIE0904:announce(lsf_level, t);\r\n"
+        s_once = sync.clean_butcher_smalltimer(stimer)
+        self.assertEqual(s_once, sync.clean_butcher_smalltimer(s_once))
+        self.assertIn("-- [stripped post-SHXT] bt_announce", s_once)
+        self.assertIn("\r\n", s_once)
+
+    def test_patch_scripts_preserves_crlf_and_bom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "script/battles/butcher/smalltimer.lua"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"\xef\xbb\xbflocal a = 1\r\nbt_announce(3, 30);\r\n")
+            changed = sync.patch_scripts(root, check_only=False)
+            self.assertEqual(changed, ["script/battles/butcher/smalltimer.lua"])
+            out = target.read_bytes()
+            self.assertTrue(out.startswith(b"\xef\xbb\xbf"))
+            self.assertIn(b"\r\n", out)
+            self.assertEqual(sync.patch_scripts(root, check_only=True), [])
+
 
 if __name__ == "__main__":
     unittest.main()

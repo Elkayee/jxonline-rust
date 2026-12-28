@@ -256,6 +256,7 @@ def clean_butcher_smalltimer(text: str) -> str:
                 r'Include\("\\\\script\\\\event\\\\jiefang_jieri\\\\200904\\\\qianqiu_yinglie\\\\sj_announce\.lua"\)',
                 r'Include\("\\\\script\\\\activitysys\\\\config\\\\32\\\\talkdailytask\.lua"\)',
                 r"tbTalkDailyTask:AddTalkNpc\(",
+                r"bt_announce\(",
                 r"TB_QIANQIU_YINGLIE0904:announce\(",
             ),
         )
@@ -310,12 +311,15 @@ def patch_scripts(data_server: Path, check_only: bool) -> list[str]:
         p = data_server / rel
         if not p.is_file():
             continue
-        old = p.read_text(encoding="utf-8-sig")
+        raw = p.read_bytes()
+        has_bom = raw.startswith(b"\xef\xbb\xbf")
+        old = (raw[3:] if has_bom else raw).decode("utf-8")
         new = cleaner(old)
         if new != old:
             changed.append(rel)
             if not check_only:
-                p.write_text(new, encoding="utf-8")
+                out_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + new.encode("utf-8")
+                p.write_bytes(out_bytes)
     return changed
 
 
