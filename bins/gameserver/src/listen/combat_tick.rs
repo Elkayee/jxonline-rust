@@ -2671,6 +2671,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
         }
         drop(npcs);
+        let mut pvp_death_scripts: Vec<(String, String)> = Vec::new();
         // Resolve queued PvP missile hits using `pk::strike` (`q32w` mitigation/status/reflect).
         for (
             a_acct,
@@ -2754,10 +2755,16 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ));
                 if attacker.stats.is_dead() {
                     crate::pk::settle_death(world, &mut accounts, &a_acct, &t_acct, now);
+                    pvp_death_scripts.push((a_acct.clone(), t_acct.clone()));
                 } else if target.stats.is_dead() {
                     crate::pk::settle_death(world, &mut accounts, &t_acct, &a_acct, now);
+                    pvp_death_scripts.push((t_acct.clone(), a_acct.clone()));
                 }
             }
+        }
+        drop(accounts);
+        for (victim, killer) in &pvp_death_scripts {
+            commands::run_player_death_script(world, victim, killer, now);
         }
     }
     for (wid, line) in &world_pushes {
