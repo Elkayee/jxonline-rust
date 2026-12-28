@@ -2891,6 +2891,7 @@ name = "jx-data"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "serde_json",
 ]
 
 [[package]]
