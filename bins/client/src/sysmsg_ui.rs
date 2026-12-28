@@ -719,7 +719,7 @@ pub fn sync_sysmsg_ui(
     f: Res<Form>,
     time: Res<Time>,
     state: Res<SysMsgState>,
-    assets: Res<SysMsgAssets>,
+    assets: Option<Res<SysMsgAssets>>,
     mut icon_q: Query<
         (&mut Node, &mut ImageNode),
         (
@@ -798,15 +798,17 @@ pub fn sync_sysmsg_ui(
     for (mut node, mut img) in &mut icon_q {
         if let Some(item) = top {
             node.display = Display::Flex;
-            let frames = &assets.frames[item.icon as usize];
-            let frame_idx = if item.action.blinks() && frames.len() > 1 {
-                blink_frame
-            } else {
-                0
-            };
-            if let Some(h) = frames.get(frame_idx).or_else(|| frames.first()) {
-                if img.image != *h {
-                    img.image = h.clone();
+            if let Some(assets) = assets.as_deref() {
+                let frames = &assets.frames[item.icon as usize];
+                let frame_idx = if item.action.blinks() && frames.len() > 1 {
+                    blink_frame
+                } else {
+                    0
+                };
+                if let Some(h) = frames.get(frame_idx).or_else(|| frames.first()) {
+                    if img.image != *h {
+                        img.image = h.clone();
+                    }
                 }
             }
         } else {
@@ -1011,6 +1013,18 @@ mod tests {
             "SysMsg icon must sit above BOTTOM_HUD_H ({BOTTOM_HUD_H})"
         );
         assert_eq!((24.0 * ICON_SCALE).round(), ICON_SIZE_PX);
+    }
+
+    #[test]
+    fn sync_sysmsg_ui_runs_safely_in_pregame_before_assets_spawn_383() {
+        let mut world = World::new();
+        world.insert_resource(Form::default());
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(SysMsgState::default());
+        // Intentionally do NOT insert `SysMsgAssets` (pregame before `spawn_sysmsg_ui`).
+        let mut schedule = Schedule::default();
+        schedule.add_systems(sync_sysmsg_ui);
+        schedule.run(&mut world);
     }
 
     #[test]

@@ -744,6 +744,7 @@ fn main() {
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
+        .insert_resource(sysmsg_ui::SysMsgAssets::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
         .init_resource::<rank_ui::RankState>()
