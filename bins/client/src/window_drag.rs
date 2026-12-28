@@ -365,7 +365,7 @@ pub struct DragWindowsState<'w> {
     shop: Res<'w, ShopState>,
     quest: Res<'w, QuestJournalState>,
     team: Res<'w, TeamState>,
-    rank: Res<'w, RankState>,
+    rank: Option<Res<'w, RankState>>,
     chat: Res<'w, ChatState>,
     rank_layout: Option<Res<'w, RankLayout>>,
 }
@@ -390,7 +390,7 @@ pub fn drag_windows(
             MovableWindow::Skills => state.ui_state.skills_open,
             MovableWindow::Quest => state.quest.open,
             MovableWindow::Team => state.team.panel_open,
-            MovableWindow::Rank => state.rank.open,
+            MovableWindow::Rank => state.rank.as_ref().is_some_and(|rank| rank.open),
             MovableWindow::AutoSettings => state.p0.auto.settings_open,
             MovableWindow::DaTau => state.p0.datau.open,
             MovableWindow::Enchase => state.p0.enchase.open,

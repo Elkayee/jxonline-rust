@@ -27,6 +27,7 @@ mod item_hover;
 mod jx_features;
 mod ktc_ui;
 mod minimap;
+mod module;
 mod options;
 mod options_ui;
 mod npcres;
@@ -67,6 +68,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use files::Files;
+use module::ClientSet;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
 use store_box_layout::{MoneyMove, MoneyPrompt};
@@ -675,13 +677,13 @@ pub fn run() {
     let root = PathBuf::from(args.first().map(String::as_str).unwrap_or("data/client"));
     let addr = given_address().unwrap_or_else(|| "127.0.0.1:5622".into());
 
-    let upper = match pack.map(jx_data::Pack::open) {
-        Some(Ok(pack)) => pack.client,
+    let (upper, modules) = match pack.map(jx_data::Pack::open) {
+        Some(Ok(pack)) => (pack.client, Some(pack.modules)),
         Some(Err(err)) => {
             eprintln!("client: {err}");
             std::process::exit(1);
         }
-        None => Vec::new(),
+        None => (Vec::new(), None),
     };
     let files = Files::scan_layers(&upper, &root);
     vi::load_dict(&files);
@@ -713,8 +715,8 @@ pub fn run() {
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
     let mut initial_chat = chat_ui::ChatState::default();
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
-    App::new()
-        .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
             filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
             ..default()
@@ -773,7 +775,6 @@ pub fn run() {
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
-        .init_resource::<rank_ui::RankState>()
         .init_resource::<AfterimageQueue>()
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
@@ -821,7 +822,7 @@ pub fn run() {
                     options::resize_window,
                     virtual_res::sync,
                     pregame_ui::update_input,
-                    network,
+                    module::read_server,
                     char_ui::sync_char_screen_lifecycle,
                     char_ui::update_char_select_input,
                     char_ui::animate_char_portraits,
@@ -831,10 +832,11 @@ pub fn run() {
                     pregame_ui::sync_widgets,
                     pregame_ui::hide_menu_under_options,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(ClientSet::Net),
                 enter_game,
                 (
-                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain(),
+                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain().in_set(ClientSet::Pointer),
                     (
                         handle_warp,
                         minimap::sync_minimap_asset,
@@ -853,11 +855,11 @@ pub fn run() {
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
-                        rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Input),
                     (
                         ui_manager::enforce_window_exclusivity,
                         item_hover::release_held_item,
@@ -866,44 +868,51 @@ pub fn run() {
                         send_actions,
                         audio_hotkeys,
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Act),
                     (
-                        p0_ui::rebuild_p0_bar,
-                        p0_ui::rebuild_p0_panels,
-                        p0_ui::animate_elite_auras,
-                    ),
-                    (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
-                    (
-                        hud_ui::sync_top_and_bars,
-                        hud_ui::sync_buff_hud,
-                        hud_ui::sync_status_panel,
-                        status_ui::sync_status_window,
-                        skill_ui::sync_skill_ui,
-                        inv_ui::sync_inventory_ui,
-                        store_box_ui::sync_store_box,
-                        enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
-                        (trade_ui::sync_trade, ktc_ui::sync_ktc),
-                        item_hover::sync_carried_item,
-                        item_hover::sync_item_hover,
+                        (
+                            p0_ui::rebuild_p0_bar,
+                            p0_ui::rebuild_p0_panels,
+                            p0_ui::animate_elite_auras,
+                        ),
+                        (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Sync),
                     (
-                        minimap::sync_minimap_ui,
-                        minimap::sync_minimap_coord_ui,
-                        minimap::sync_minimap_path_dots,
-                        dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
-                        chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
-                        quest_ui::sync_quest_ui,
-                        esc_menu::sync_esc_menu,
-                        team_ui::sync_team_ui,
-                        team_ui::sync_team_panel,
-                        (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
-                        nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
-                        rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
+                        (
+                            hud_ui::sync_top_and_bars,
+                            hud_ui::sync_buff_hud,
+                            hud_ui::sync_status_panel,
+                            status_ui::sync_status_window,
+                            skill_ui::sync_skill_ui,
+                            inv_ui::sync_inventory_ui,
+                            store_box_ui::sync_store_box,
+                            enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
+                            (trade_ui::sync_trade, ktc_ui::sync_ktc),
+                            item_hover::sync_carried_item,
+                            item_hover::sync_item_hover,
+                        )
+                            .chain(),
+                        (
+                            minimap::sync_minimap_ui,
+                            minimap::sync_minimap_coord_ui,
+                            minimap::sync_minimap_path_dots,
+                            dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
+                            chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                            quest_ui::sync_quest_ui,
+                            esc_menu::sync_esc_menu,
+                            team_ui::sync_team_ui,
+                            team_ui::sync_team_panel,
+                            (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
+                            nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
+                        )
+                            .chain(),
                     )
-                        .chain(),
-                )
-                    .chain(),
+                        .chain()
+                        .in_set(ClientSet::Draw),
+                ),
                 (
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
@@ -937,7 +946,9 @@ pub fn run() {
                 (autologin, shot).chain(),
             ),
         )
-        .run();
+        .add_systems(module::ServerLine, network);
+    module::add_modules(&mut app, modules.as_deref());
+    app.run();
 }
 
 fn setup(
@@ -1179,7 +1190,7 @@ struct NetExtras<'w> {
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
-    rank: ResMut<'w, rank_ui::RankState>,
+    lines: ResMut<'w, module::ModuleLines>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
 }
 
@@ -1209,7 +1220,7 @@ fn network(
         mut friend,
         mut sysmsg,
         mut pregame,
-        mut rank,
+        mut lines,
         mut net_health,
     } = extras;
     let now_s = time.elapsed_secs_f64();
@@ -1246,15 +1257,15 @@ fn network(
             }
             continue;
         }
+        if lines.take(&msg) {
+            return;
+        }
         if team.handle_line(&msg) {
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
                 }
             }
-            continue;
-        }
-        if rank.handle_line(&msg) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -2220,7 +2231,7 @@ fn enter_game(
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
     quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
-    rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
+    commands.run_schedule(module::EnterGame);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     cave_map::spawn_cave_map_ui(&mut commands, &files, &mut images);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
@@ -5611,7 +5622,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(GroundLoot::default());
     world.insert_resource(dialog_ui::DialogState::default());
     world.insert_resource(quest_ui::QuestJournalState::default());
-    world.insert_resource(rank_ui::RankState::default());
+    let _ = world.try_run_schedule(module::LeaveGame);
     world.insert_resource(jx_features::WorldMapState::default());
     world.insert_resource(jx_features::ShopState::default());
     world.insert_resource(chat_ui::ChatState::default());
