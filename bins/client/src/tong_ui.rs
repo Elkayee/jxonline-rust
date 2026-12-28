@@ -129,6 +129,7 @@ impl TongState {
                 });
             }
             Some("tong_none") => {
+                if p.len() != 1 { return true; }
                 if matches!(self.prompt, Some(Prompt::Appoint { .. } | Prompt::Confirm { .. })) {
                     self.prompt = None;
                 }
@@ -151,7 +152,7 @@ impl TongState {
                         name: display_name(p[1]),
                         master: display_name(p[2]),
                         camp,
-                        money: p[4].parse().ok()?,
+                        money: p[4].parse::<i64>().ok().filter(|n| *n >= 0)?,
                         recruiting,
                         ..default()
                     })
@@ -189,7 +190,19 @@ impl TongState {
                 }
             }
             Some("tong_end") => {
+                if p.len() != 1 {
+                    self.building = None;
+                    return true;
+                }
                 if let Some(g) = self.building.take() {
+                    let masters: Vec<_> = g.members.iter().filter(|m| m.rank == Rank::Master).collect();
+                    let mut applicants = std::collections::HashSet::new();
+                    if masters.len() != 1 || masters[0].name != g.master
+                        || !g.applicants.iter().all(|name| applicants.insert(name)
+                            && !g.members.iter().any(|m| &m.name == name))
+                    {
+                        return true;
+                    }
                     let changed_members = self.guild.as_ref().is_none_or(|old|
                         old.name != g.name || old.master != g.master || old.members != g.members);
                     if changed_members && matches!(self.prompt, Some(Prompt::Appoint { .. } | Prompt::Confirm { .. })) {
@@ -1158,6 +1171,23 @@ mod tests {
             Some("tong_approve New_Player")
         );
         assert!(t.action(Button::Approve, "Member").is_none());
+    }
+
+    #[test]
+    fn incomplete_or_inconsistent_snapshots_preserve_current_guild() {
+        let mut t = guild();
+        let original = t.guild.clone();
+        for lines in [
+            vec!["tong_state Other Master 1 10 1", "tong_end"],
+            vec!["tong_state Other Master 1 10 1", "tong_member 3 Other", "tong_end"],
+            vec!["tong_state Other Master 1 10 1", "tong_member 3 Master", "tong_member 3 Other", "tong_end"],
+            vec!["tong_state Other Master 1 10 1", "tong_member 3 Master", "tong_applicant Master", "tong_end"],
+            vec!["tong_state Other Master 1 10 1", "tong_member 3 Master", "tong_end extra"],
+            vec!["tong_none extra"],
+        ] {
+            for line in lines { assert!(t.handle_line(line)); }
+            assert_eq!(t.guild, original);
+        }
     }
 
     #[test]
