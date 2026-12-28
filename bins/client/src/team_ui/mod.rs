@@ -80,6 +80,7 @@ pub enum PeopleAction {
     SendCommand(String),
     /// Focus the chat bar on the whisper channel for this player (`InputNameMsg` `0x417960`).
     Whisper(String),
+    Follow(u32),
 }
 
 /// Items of the player menu (`PopUpContextPeopleMenu` in `re/dump/game_y_unpacked.exe`,
@@ -94,6 +95,7 @@ pub enum PeopleItem {
     Trade,
     /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
     Invite,
+    Follow,
     /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
     Blacklist,
     /// SHXT slot 9 (`giết thù`).
@@ -101,11 +103,12 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
         Self::Invite,
+        Self::Follow,
         Self::Blacklist,
         Self::Revenge,
     ];
@@ -116,6 +119,7 @@ impl PeopleItem {
             PeopleItem::AddFriend => "Kết bạn",
             PeopleItem::Trade => "Giao dịch",
             PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
         }
@@ -127,7 +131,7 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
@@ -143,6 +147,7 @@ impl PeopleItem {
             PeopleItem::AddFriend => friend_invite_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
+            PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
         }
@@ -151,6 +156,7 @@ impl PeopleItem {
 
 #[derive(Resource, Default)]
 pub struct TeamState {
+    pub follow_request: Option<u32>,
     /// Party id, 0 = no party.
     pub id: u32,
     /// Member cap of the leader (leader not counted).
@@ -430,6 +436,9 @@ pub fn update_team_ui(
                     Some(PeopleAction::SendCommand(cmd)) => {
                         let _ = net.tx.send(cmd);
                     }
+                    Some(PeopleAction::Follow(id)) => {
+                        team.follow_request = Some(id);
+                    }
                     Some(PeopleAction::Whisper(name)) => {
                         chat.prefill_whisper(&name);
                     }
@@ -551,6 +560,7 @@ mod tests {
                 PeopleItem::AddFriend,
                 PeopleItem::Trade,
                 PeopleItem::Invite,
+                PeopleItem::Follow,
                 PeopleItem::Blacklist,
                 PeopleItem::Revenge,
             ]
@@ -571,6 +581,8 @@ mod tests {
             PeopleItem::Trade.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("trade 7".into()))
         );
+        assert_eq!(PeopleItem::Follow.action(7, "Tieu Phong"), Some(PeopleAction::Follow(7)));
+        assert_eq!(PeopleItem::Follow.label(), "Đi theo");
         assert_eq!(
             PeopleItem::Invite.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("team_invite 7".into()))
