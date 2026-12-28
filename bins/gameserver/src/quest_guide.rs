@@ -26,6 +26,74 @@ pub struct QuestEntry {
     pub desc: String,
 }
 
+/// A tab-separated `settings/task/tasklink_*.txt` table (row 1 is header, data starts at row 2).
+#[derive(Clone, Debug, Default)]
+struct DatauTab {
+    head: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+impl DatauTab {
+    fn parse(text: &str) -> Self {
+        let mut lines = text.trim_start_matches('\u{feff}').lines();
+        let cells = |l: &str| l.split('\t').map(|c| c.trim().to_string()).collect::<Vec<_>>();
+        Self {
+            head: lines.next().map(cells).unwrap_or_default(),
+            rows: lines.map(cells).collect(),
+        }
+    }
+
+    fn cell(&self, row: i32, name: &str) -> Option<&str> {
+        let col = self.head.iter().position(|h| h.eq_ignore_ascii_case(name))?;
+        let idx = usize::try_from(row).ok()?.checked_sub(2)?;
+        let val = self.rows.get(idx)?.get(col)?.trim();
+        (!val.is_empty()).then_some(val)
+    }
+
+    fn number(&self, row: i32, name: &str) -> Option<i32> {
+        self.cell(row, name)?.parse().ok()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct DatauTables {
+    buygoods: DatauTab,
+    findgoods: DatauTab,
+    showgoods: DatauTab,
+    findmaps: DatauTab,
+    upground: DatauTab,
+    worldmaps: DatauTab,
+}
+
+impl DatauTables {
+    fn load(root: &DataRoot) -> Self {
+        let load_one = |name: &str| {
+            let path = format!(r"\settings\task\tasklink_{name}.txt");
+            DatauTab::parse(&root.read_text(&path).unwrap_or_default())
+        };
+        Self {
+            buygoods: load_one("buygoods"),
+            findgoods: load_one("findgoods"),
+            showgoods: load_one("showgoods"),
+            findmaps: load_one("findmaps"),
+            upground: load_one("upground"),
+            worldmaps: load_one("worldmaps"),
+        }
+    }
+
+    fn by_kind(&self, kind: i32) -> Option<&DatauTab> {
+        match kind {
+            1 => Some(&self.buygoods),
+            2 => Some(&self.findgoods),
+            3 => Some(&self.showgoods),
+            4 => Some(&self.findmaps),
+            5 => Some(&self.upground),
+            6 => Some(&self.worldmaps),
+            _ => None,
+        }
+    }
+}
+
 pub struct QuestGuideIndex {
     /// Lowercase normalized script path -> first matching dialog NPC location
     by_script: HashMap<String, NpcLoc>,
@@ -41,6 +109,14 @@ pub struct QuestGuideIndex {
     incoming_doors: HashMap<i32, Vec<(i32, i32, i32, bool, usize)>>,
     /// `world_id` -> display name
     world_names: HashMap<i32, String>,
+    /// `world_id` -> default spawn point `(mps_x, mps_y)`
+    world_spawns: HashMap<i32, (i32, i32)>,
+    /// `(world_id, shop_kind)` -> live shopkeeper NPC (`grocery`, `smith`, `horse`, `pharmacy`)
+    shop_npcs: HashMap<(i32, &'static str), NpcLoc>,
+    /// `world_id` -> densest combat monster hunting spot `(mps_x, mps_y)`
+    world_monster_spots: HashMap<i32, (i32, i32)>,
+    /// Dã Tẩu (`tasklink_*.txt`) tables
+    datau_tables: DatauTables,
 }
 
 /// Convert raw MPS world coordinates `(x, y)` into authentic VLTK 1 display coordinates `(x / 256, y / 512)`.
@@ -462,9 +538,11 @@ impl QuestGuideIndex {
     ) -> Self {
         let maplist_names = load_maplist_names(root);
         let mut world_names = maplist_names.clone();
+        let mut world_spawns = HashMap::new();
         let mut indoor_worlds = HashSet::new();
         for m in maps {
             world_names.insert(m.id, vietnamese_world_name(m.id, &m.folder, &maplist_names));
+            world_spawns.insert(m.id, (m.spawn_x, m.spawn_y));
             if m.indoor {
                 indoor_worlds.insert(m.id);
             }
@@ -473,7 +551,21 @@ impl QuestGuideIndex {
         let mut by_script = HashMap::new();
         let mut all_by_script: HashMap<String, Vec<NpcLoc>> = HashMap::new();
         let mut by_world_suffix = Vec::new();
+        let mut shop_candidates: Vec<(i32, &'static str, i32, i32, NpcLoc)> = Vec::new();
+        let mut monsters_by_world: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
         for n in npcs {
+            if n.kind == 0 {
+                let low_script = n.script.to_ascii_lowercase();
+                let is_dummy = low_script.contains("木桩")
+                    || low_script.contains("沙袋")
+                    || low_script.contains("木人")
+                    || n.name.contains("木桩")
+                    || n.name.contains("沙袋")
+                    || n.name.contains("木人");
+                if !is_dummy {
+                    monsters_by_world.entry(n.world).or_default().push((n.x, n.y));
+                }
+            }
             if n.script.is_empty() {
                 continue;
             }
@@ -487,12 +579,62 @@ impl QuestGuideIndex {
             all_by_script.entry(key.clone()).or_default().push(loc.clone());
             if n.kind == 3 {
                 by_script.entry(key.clone()).or_insert_with(|| loc.clone());
+                let shop_kind = if key.contains("杂货") {
+                    Some("grocery")
+                } else if key.contains("铁匠") && !key.contains("学徒") {
+                    Some("smith")
+                } else if key.contains("马贩") {
+                    Some("horse")
+                } else if key.contains("药店") {
+                    Some("pharmacy")
+                } else {
+                    None
+                };
+                if let Some(sk) = shop_kind {
+                    shop_candidates.push((n.world, sk, n.x, n.y, loc.clone()));
+                }
             }
-            if matches!(n.world, 20 | 53 | 99 | 100 | 101)
+            if matches!(n.world, 20 | 53 | 99 | 100 | 101 | 121 | 153 | 174)
                 && (n.kind == 3 || key.contains("木桩") || key.contains("沙袋") || key.contains("木人"))
             {
                 let fname = key.rsplit('\\').next().unwrap_or(&key).to_string();
                 by_world_suffix.push((n.world, fname, loc));
+            }
+        }
+        shop_candidates.sort_by_key(|&(w, sk, x, y, _)| (w, sk, x, y));
+        let mut shop_npcs: HashMap<(i32, &'static str), NpcLoc> = HashMap::new();
+        for (w, sk, _, _, loc) in shop_candidates {
+            shop_npcs.entry((w, sk)).or_insert(loc);
+        }
+        let mut world_monster_spots: HashMap<i32, (i32, i32)> = HashMap::new();
+        const SPOT_RADIUS_SQ: i64 = 2560_i64 * 2560_i64;
+        for (w, mut pts) in monsters_by_world {
+            if pts.is_empty() {
+                continue;
+            }
+            pts.sort_unstable();
+            let sample: Vec<(i32, i32)> = if pts.len() > 250 {
+                let step = (pts.len() / 250).max(1);
+                pts.iter().copied().step_by(step).collect()
+            } else {
+                pts
+            };
+            let best = sample
+                .iter()
+                .copied()
+                .min_by_key(|&(ax, ay)| {
+                    let count = sample
+                        .iter()
+                        .filter(|&&(bx, by)| {
+                            let dx = (ax - bx) as i64;
+                            let dy = (ay - by) as i64;
+                            dx * dx + dy * dy <= SPOT_RADIUS_SQ
+                        })
+                        .count();
+                    (Reverse(count), ax, ay)
+                });
+            if let Some(pt) = best {
+                world_monster_spots.insert(w, pt);
             }
         }
 
@@ -543,6 +685,8 @@ impl QuestGuideIndex {
             });
         }
 
+        let datau_tables = DatauTables::load(root);
+
         Self {
             by_script,
             all_by_script,
@@ -551,7 +695,440 @@ impl QuestGuideIndex {
             door_edges,
             incoming_doors,
             world_names,
+            world_spawns,
+            shop_npcs,
+            world_monster_spots,
+            datau_tables,
         }
+    }
+
+    fn find_preferred_npc_loc(
+        &self,
+        cur_world: i32,
+        script: &str,
+        preferred_world: i32,
+    ) -> Option<&NpcLoc> {
+        let key = norm_script(script);
+        if let Some(list) = self.all_by_script.get(&key) {
+            if let Some(loc) = list
+                .iter()
+                .find(|l| l.world == cur_world)
+                .or_else(|| list.iter().find(|l| l.world == preferred_world))
+                .or_else(|| list.first())
+            {
+                return Some(loc);
+            }
+        }
+        self.by_script.get(&key)
+    }
+
+    fn format_world_target(&self, cur_world: i32, target_world: i32) -> String {
+        let wname = self.world_label(target_world);
+        if self.indoor_worlds.contains(&target_world) && cur_world != target_world {
+            if let Some(&(dx, dy)) = self.door_edges.get(&(cur_world, target_world)) {
+                let (vx, vy) = vl1_coord(dx, dy);
+                return format!("Cửa vào {wname}: {} ({vx}, {vy})", self.world_label(cur_world));
+            }
+            if let Some(doors) = self.incoming_doors.get(&target_world) {
+                if let Some(&(pw, dx, dy, _, _)) =
+                    doors.iter().find(|d| d.3).or_else(|| doors.first())
+                {
+                    let (vx, vy) = vl1_coord(dx, dy);
+                    return format!("Cửa vào {wname}: {} ({vx}, {vy})", self.world_label(pw));
+                }
+            }
+        }
+        if let Some(&(sx, sy)) = self.world_spawns.get(&target_world) {
+            let (hx, hy) = vl1_coord(sx, sy);
+            return format!("{wname} ({hx}, {hy})");
+        }
+        wname
+    }
+
+    fn infer_buygoods_city_world(shop: &str) -> Option<i32> {
+        let low = shop.to_lowercase();
+        for (kw, wid) in [
+            ("tương dương", 78),
+            ("thành đô", 11),
+            ("phượng tường", 1),
+            ("biện kinh", 37),
+            ("dương châu", 80),
+            ("đại lý", 162),
+            ("lâm an", 176),
+            ("ba lăng", 53),
+            ("giang tân", 20),
+            ("vĩnh lạc", 99),
+            ("chu tiên", 100),
+            ("đạo hương", 101),
+            ("long tuyền", 174),
+            ("thạch cổ", 153),
+            ("long môn", 121),
+        ] {
+            if low.contains(kw) {
+                return Some(wid);
+            }
+        }
+        None
+    }
+
+    fn infer_buygoods_shop_kind(shop: &str) -> Option<&'static str> {
+        let low = shop.to_lowercase();
+        if low.contains("tạp hóa") {
+            Some("grocery")
+        } else if low.contains("thợ rèn") || low.contains("vũ khí") {
+            Some("smith")
+        } else if low.contains("ngựa") {
+            Some("horse")
+        } else if low.contains("thuốc") || low.contains("dược") {
+            Some("pharmacy")
+        } else {
+            None
+        }
+    }
+
+    fn format_monster_spot_target(&self, cur_world: i32, target_world: i32) -> String {
+        if self.indoor_worlds.contains(&target_world) && cur_world != target_world {
+            return self.format_world_target(cur_world, target_world);
+        }
+        if let Some(&(mx, my)) = self.world_monster_spots.get(&target_world) {
+            let (hx, hy) = vl1_coord(mx, my);
+            return format!("Bãi quái — {} ({hx}, {hy})", self.world_label(target_world));
+        }
+        self.format_world_target(cur_world, target_world)
+    }
+
+    fn bag_matches_datau_item(
+        stats: &CharacterStats,
+        kind: i32,
+        tab: &DatauTab,
+        row: i32,
+    ) -> bool {
+        let item_key = || -> Option<(u8, u16, u16)> {
+            Some((
+                tab.number(row, "Genre")? as u8,
+                tab.number(row, "Detail")? as u16,
+                tab.number(row, "Particular")? as u16,
+            ))
+        };
+        let magic = || -> Option<(u16, i32, i32)> {
+            Some((
+                tab.number(row, "MagicEnName")? as u16,
+                tab.number(row, "MinValue")?,
+                tab.number(row, "MaxValue")?,
+            ))
+        };
+        let has_magic = |it: &crate::item::ItemInstance, (id, min, max): (u16, i32, i32)| {
+            it.genre == crate::item::ITEM_GENRE_EQUIP
+                && it
+                    .magic
+                    .iter()
+                    .take(6)
+                    .any(|m| m.attr_id == id && (min..=max).contains(&m.val))
+        };
+
+        match kind {
+            1 => {
+                let (Some(key), Some(lv), Some(five)) = (
+                    item_key(),
+                    tab.number(row, "Level"),
+                    tab.number(row, "GoodsFive").map(|v| v as u8),
+                ) else {
+                    return false;
+                };
+                stats.bag.iter().any(|it| {
+                    (it.genre, it.detail, it.particular) == key
+                        && it.level == lv
+                        && it.series == five
+                })
+            }
+            2 => {
+                let Some(key) = item_key() else {
+                    return false;
+                };
+                if let Some(m) = magic() {
+                    stats
+                        .bag
+                        .iter()
+                        .any(|it| (it.genre, it.detail, it.particular) == key && has_magic(it, m))
+                } else {
+                    let lv = tab.number(row, "Level");
+                    let five = tab.number(row, "GoodsFive").map(|v| v as u8);
+                    stats.bag.iter().any(|it| {
+                        (it.genre, it.detail, it.particular) == key
+                            && lv.is_none_or(|l| it.level == l)
+                            && five.is_none_or(|f| it.series == f)
+                    })
+                }
+            }
+            3 => {
+                let Some(m) = magic() else {
+                    return false;
+                };
+                stats.bag.iter().any(|it| has_magic(it, m))
+            }
+            _ => false,
+        }
+    }
+
+    fn push_datau_entry(
+        &self,
+        cur_world: i32,
+        stats: &CharacterStats,
+        entries: &mut Vec<QuestEntry>,
+    ) {
+        let task = |id: i32| stats.tasks.get(&(id as _)).copied().unwrap_or(0);
+        let course = task(1028);
+        if course != 1 && course != 2 {
+            return;
+        }
+        let packed = task(1020) as u32;
+        let times = (packed & 0xFF) as i32;
+        let links = ((packed >> 8) & 0xFF) as i32;
+        let loops = ((packed >> 16) & 0xFF) as i32;
+        let streak = loops * 400 + links * 20 + times;
+
+        let datau_loc = self
+            .find_preferred_npc_loc(cur_world, r"\script\global\seasonnpc.lua", 53)
+            .map(|l| self.format_npc_location(cur_world, l, "Dã Tẩu", Some(53)))
+            .unwrap_or_else(|| format!("Dã Tẩu — {}", self.format_world_target(cur_world, 53)));
+        let title = format!("Nhiệm vụ Dã Tẩu (Chuỗi {streak})");
+
+        if course == 2 {
+            entries.push(QuestEntry {
+                status: "ready",
+                title,
+                location: datau_loc,
+                desc: "Đã hoàn thành nhiệm vụ Dã Tẩu! Quay về gặp Dã Tẩu nhận thưởng.".into(),
+            });
+            return;
+        }
+
+        let kind = task(1021);
+        let row = task(1030);
+        let tab = self.datau_tables.by_kind(kind);
+
+        let (status, location, desc) = match kind {
+            1 => {
+                let shop = tab
+                    .and_then(|t| t.cell(row, "TaskInfo"))
+                    .unwrap_or("Tiệm thành thị");
+                let item = tab
+                    .and_then(|t| t.cell(row, "TaskInfo1"))
+                    .unwrap_or("vật phẩm yêu cầu");
+                if tab.is_some_and(|t| Self::bag_matches_datau_item(stats, 1, t, row)) {
+                    (
+                        "ready",
+                        datau_loc.clone(),
+                        format!("Đã mua đủ {item} (1/1)! Quay về giao cho Dã Tẩu."),
+                    )
+                } else {
+                    let city_wid = Self::infer_buygoods_city_world(shop);
+                    let shop_kind = Self::infer_buygoods_shop_kind(shop);
+                    let loc = match (city_wid, shop_kind) {
+                        (Some(wid), Some(sk)) => self
+                            .shop_npcs
+                            .get(&(wid, sk))
+                            .map(|npc| self.format_npc_location(cur_world, npc, shop, Some(wid)))
+                            .unwrap_or_else(|| {
+                                format!("{shop} — {}", self.format_world_target(cur_world, wid))
+                            }),
+                        (Some(wid), None) => {
+                            format!("{shop} — {}", self.format_world_target(cur_world, wid))
+                        }
+                        _ => datau_loc.clone(),
+                    };
+                    (
+                        "active",
+                        loc,
+                        format!("Mua {item} tại {shop}, rồi mang về giao cho Dã Tẩu."),
+                    )
+                }
+            }
+            2 => {
+                let item = tab
+                    .and_then(|t| t.cell(row, "TaskInfo"))
+                    .unwrap_or("vật phẩm yêu cầu");
+                if tab.is_some_and(|t| Self::bag_matches_datau_item(stats, 2, t, row)) {
+                    (
+                        "ready",
+                        datau_loc.clone(),
+                        format!("Đã có {item} trong hành trang (1/1)! Quay về giao cho Dã Tẩu."),
+                    )
+                } else {
+                    (
+                        "active",
+                        datau_loc.clone(),
+                        format!("Tìm vật phẩm: {item}, rồi mang về giao cho Dã Tẩu."),
+                    )
+                }
+            }
+            3 => {
+                let magic = tab
+                    .and_then(|t| t.cell(row, "MagicCnName"))
+                    .unwrap_or("thuộc tính yêu cầu");
+                let min = tab.and_then(|t| t.cell(row, "MinValue")).unwrap_or("?");
+                let max = tab.and_then(|t| t.cell(row, "MaxValue")).unwrap_or("?");
+                if tab.is_some_and(|t| Self::bag_matches_datau_item(stats, 3, t, row)) {
+                    (
+                        "ready",
+                        datau_loc.clone(),
+                        format!(
+                            "Đã có trang bị {magic} ({min} - {max}) trong hành trang (1/1)! Mang cho Dã Tẩu xem."
+                        ),
+                    )
+                } else {
+                    (
+                        "active",
+                        datau_loc.clone(),
+                        format!(
+                            "Tìm trang bị có thuộc tính {magic} ({min} - {max}) mang cho Dã Tẩu xem."
+                        ),
+                    )
+                }
+            }
+            4 => {
+                let map_id = {
+                    let v = task(1031);
+                    if v > 0 {
+                        v
+                    } else {
+                        tab.and_then(|t| t.number(row, "MapID")).unwrap_or(0)
+                    }
+                };
+                let packed_map = task(1032) as u32;
+                let map_type = {
+                    let v = (packed_map & 0xFF) as i32;
+                    if v > 0 {
+                        v
+                    } else {
+                        tab.and_then(|t| t.number(row, "MapType")).unwrap_or(1)
+                    }
+                };
+                let need = {
+                    let v = ((packed_map >> 8) & 0xFF) as i32;
+                    if v > 0 {
+                        v
+                    } else {
+                        tab.and_then(|t| t.number(row, "Num")).unwrap_or(0)
+                    }
+                };
+                let cur = task(1025);
+                let kind_lbl = if map_type == 2 {
+                    "Mật Chí"
+                } else {
+                    "Địa Đồ Chí"
+                };
+                let map_name = tab
+                    .and_then(|t| t.cell(row, "TaskInfo1"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.world_label(map_id));
+                if need > 0 && cur >= need {
+                    (
+                        "ready",
+                        datau_loc.clone(),
+                        format!(
+                            "Đã thu thập đủ {cur}/{need} {kind_lbl} ({map_name}). Quay về giao cho Dã Tẩu."
+                        ),
+                    )
+                } else {
+                    let loc = if map_id > 0 {
+                        self.format_monster_spot_target(cur_world, map_id)
+                    } else {
+                        map_name.clone()
+                    };
+                    (
+                        "active",
+                        loc,
+                        format!("Đánh quái tại {map_name} thu thập {kind_lbl} ({cur}/{need})."),
+                    )
+                }
+            }
+            5 => {
+                let num_type = tab
+                    .and_then(|t| t.number(row, "NumericType"))
+                    .unwrap_or(0);
+                let need = tab
+                    .and_then(|t| t.number(row, "NumericValue"))
+                    .unwrap_or(0);
+                let (st, desc) = match num_type {
+                    2 => {
+                        let old_lv = task(1033);
+                        let old_exp = (task(2574) as i64) * 100_000 + (task(1034) as i64);
+                        let done = old_lv > 0
+                            && (stats.level > old_lv
+                                || (stats.level == old_lv
+                                    && i64::from(stats.exp) >= old_exp + need as i64));
+                        let st = if done { "ready" } else { "active" };
+                        (
+                            st,
+                            format!("Tăng thêm {need} điểm Kinh nghiệm rồi quay về báo Dã Tẩu."),
+                        )
+                    }
+                    3 => {
+                        let cur = (stats.repute() - task(1026)).max(0);
+                        let st = if need > 0 && cur >= need { "ready" } else { "active" };
+                        (
+                            st,
+                            format!("Tăng điểm Danh vọng ({cur}/{need}), xong quay về báo Dã Tẩu."),
+                        )
+                    }
+                    4 => {
+                        let cur = (task(151) - task(1026)).max(0);
+                        let st = if need > 0 && cur >= need { "ready" } else { "active" };
+                        (
+                            st,
+                            format!("Tăng điểm Phúc duyên ({cur}/{need}), xong quay về báo Dã Tẩu."),
+                        )
+                    }
+                    5 => {
+                        let cur = (stats.pk_value - task(1026)).max(0);
+                        let st = if need > 0 && cur >= need { "ready" } else { "active" };
+                        (
+                            st,
+                            format!("Tăng điểm PK ({cur}/{need}), xong quay về báo Dã Tẩu."),
+                        )
+                    }
+                    6 => {
+                        let cur = (task(747) - task(1026)).max(0);
+                        let st = if need > 0 && cur >= need { "ready" } else { "active" };
+                        (
+                            st,
+                            format!(
+                                "Tăng điểm tích lũy Tống Kim ({cur}/{need}), xong quay về báo Dã Tẩu."
+                            ),
+                        )
+                    }
+                    _ => (
+                        "active",
+                        "Đang thực hiện nhiệm vụ Dã Tẩu (nâng cấp chỉ số). Quay về gặp Dã Tẩu để kiểm tra tiến độ."
+                            .to_string(),
+                    ),
+                };
+                (st, datau_loc.clone(), desc)
+            }
+            6 => {
+                let need = tab.and_then(|t| t.number(row, "Num")).unwrap_or(0);
+                let cur = task(1027);
+                let st = if need > 0 && cur >= need { "ready" } else { "active" };
+                (
+                    st,
+                    datau_loc.clone(),
+                    format!("Thu thập mảnh Bản đồ Sơn Hà Xã Tắc ({cur}/{need}) giao cho Dã Tẩu."),
+                )
+            }
+            _ => (
+                "active",
+                datau_loc,
+                "Đang thực hiện nhiệm vụ Dã Tẩu. Quay về gặp Dã Tẩu để kiểm tra tiến độ.".into(),
+            ),
+        };
+
+        entries.push(QuestEntry {
+            status,
+            title,
+            location,
+            desc,
+        });
     }
 
     pub(crate) fn world_label(&self, wid: i32) -> String {
@@ -562,7 +1139,7 @@ impl QuestGuideIndex {
     }
 
     fn find_village_npc(&self, cur_world: i32, keywords: &[&str]) -> Option<&NpcLoc> {
-        let preferred = if matches!(cur_world, 20 | 53 | 99 | 100 | 101) {
+        let preferred = if matches!(cur_world, 20 | 53 | 99 | 100 | 101 | 121 | 153 | 174) {
             cur_world
         } else {
             53
@@ -680,13 +1257,51 @@ impl QuestGuideIndex {
         format!("{npc} — {wname}")
     }
 
-    fn format_script_targets(&self, script: &str, max_coords: usize) -> Option<String> {
+    fn format_script_targets(
+        &self,
+        cur_world: i32,
+        script: &str,
+        max_coords: usize,
+    ) -> Option<String> {
         let key = norm_script(script);
         let locs = self.all_by_script.get(&key)?;
         if locs.is_empty() {
             return None;
         }
-        let world = locs[0].world;
+        let world = locs
+            .iter()
+            .find(|l| l.world == cur_world)
+            .map(|l| l.world)
+            .unwrap_or(locs[0].world);
+        let wname = self.world_label(world);
+        if self.indoor_worlds.contains(&world) && cur_world != world {
+            if let Some(&(dx, dy)) = self.door_edges.get(&(cur_world, world)) {
+                let (vx, vy) = vl1_coord(dx, dy);
+                return Some(format!(
+                    "Cửa vào {wname}: {} ({vx}, {vy})",
+                    self.world_label(cur_world)
+                ));
+            }
+            if let Some((next_w, dx, dy)) = self.find_first_hop(cur_world, world) {
+                let (vx, vy) = vl1_coord(dx, dy);
+                return Some(format!(
+                    "Đi từ {} ({vx}, {vy}) → {} → {wname}",
+                    self.world_label(cur_world),
+                    self.world_label(next_w)
+                ));
+            }
+            if let Some(doors) = self.incoming_doors.get(&world) {
+                if let Some(&(pw, dx, dy, _, _)) =
+                    doors.iter().find(|d| d.3).or_else(|| doors.first())
+                {
+                    let (vx, vy) = vl1_coord(dx, dy);
+                    return Some(format!(
+                        "Cửa vào {wname}: {} ({vx}, {vy})",
+                        self.world_label(pw)
+                    ));
+                }
+            }
+        }
         let mut pts: Vec<(i32, i32)> = locs
             .iter()
             .filter(|l| l.world == world)
@@ -703,11 +1318,12 @@ impl QuestGuideIndex {
             .map(|(x, y)| format!("({x}, {y})"))
             .collect::<Vec<_>>()
             .join(", ");
-        Some(format!("{} {shown}", self.world_label(world)))
+        Some(format!("{wname} {shown}"))
     }
 
     fn active_sect_objective(
         &self,
+        cur_world: i32,
         faction: &str,
         tier_lv: i32,
         npc_vn: &str,
@@ -727,6 +1343,7 @@ impl QuestGuideIndex {
                 if spiders < 10 {
                     let spider_loc = self
                         .format_script_targets(
+                            cur_world,
                             r"\script\江南区\雁荡山\雁荡山\npc\战斗_wul10_蜘蛛.lua",
                             6,
                         )
@@ -740,6 +1357,7 @@ impl QuestGuideIndex {
                 }
                 let pharm_loc = self
                     .format_script_targets(
+                        cur_world,
                         r"\script\江南区\龙泉村\npc\职能_药店老板.lua",
                         1,
                     )
@@ -759,6 +1377,7 @@ impl QuestGuideIndex {
                 }
                 let boss_loc = self
                     .format_script_targets(
+                        cur_world,
                         r"\script\江南区\罗霄山\罗霄山\npc\战斗_wul20_罗宵七鬼.lua",
                         7,
                     )
@@ -783,6 +1402,7 @@ impl QuestGuideIndex {
                     }
                     let leader_loc = self
                         .format_script_targets(
+                            cur_world,
                             r"\script\江南区\武夷山\武夷山\npc\战斗_wul30_叛贼头目.lua",
                             4,
                         )
@@ -799,6 +1419,7 @@ impl QuestGuideIndex {
                 } else {
                     let rebel_loc = self
                         .format_script_targets(
+                            cur_world,
                             r"\script\江南区\武夷山\武夷山\npc\战斗_wul30_叛贼.lua",
                             4,
                         )
@@ -822,6 +1443,7 @@ impl QuestGuideIndex {
                 if musk_item < 1 {
                     let pharmacy_loc = self
                         .format_script_targets(
+                            cur_world,
                             r"\script\中原南区\扬州\npc\扬州_药店老板对话.lua",
                             2,
                         )
@@ -833,6 +1455,7 @@ impl QuestGuideIndex {
                 }
                 let snake_loc = self
                     .format_script_targets(
+                        cur_world,
                         r"\script\江南区\五毒教\五毒教\npc\战斗_wul40_眼镜王蟒蛇.lua",
                         6,
                     )
@@ -854,6 +1477,7 @@ impl QuestGuideIndex {
                     }
                     let bandit_loc = self
                         .format_script_targets(
+                            cur_world,
                             r"\script\江南区\罗霄山\孽龙洞迷宫\npc\战斗_wul50_强盗.lua",
                             6,
                         )
@@ -865,6 +1489,7 @@ impl QuestGuideIndex {
                 } else {
                     let outlaw_loc = self
                         .format_script_targets(
+                            cur_world,
                             r"\script\江南区\武夷山\玉华洞迷宫\npc\战斗_wul50_流寇.lua",
                             6,
                         )
@@ -875,8 +1500,15 @@ impl QuestGuideIndex {
                     )
                 }
             }
-            ("cuiyan", _) => self.cuiyan_objective(tier_lv, npc_vn, return_loc, stats),
-            ("wudang", _) => self.wudang_objective(tier_lv, npc_vn, return_loc, stats),
+            ("cuiyan", _) => self.cuiyan_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("wudang", _) => self.wudang_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("tianwang", _) => self.tianwang_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("shaolin", _) => self.shaolin_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("tangmen", _) => self.tangmen_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("emei", _) => self.emei_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("gaibang", _) => self.gaibang_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("tianren", _) => self.tianren_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
+            ("kunlun", _) => self.kunlun_objective(cur_world, tier_lv, npc_vn, return_loc, stats),
             _ => (
                 return_loc.to_string(),
                 format!(
@@ -886,9 +1518,1243 @@ impl QuestGuideIndex {
         }
     }
 
+    fn npc_or_fallback(
+        &self,
+        cur_world: i32,
+        script: &str,
+        name: &str,
+        preferred_world: i32,
+        fallback: &str,
+    ) -> String {
+        self.find_preferred_npc_loc(cur_world, script, preferred_world)
+            .map(|l| self.format_npc_location(cur_world, l, name, Some(preferred_world)))
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    fn target_or_fallback(&self, cur_world: i32, label: &str, script: &str, fallback: &str) -> String {
+        let place = self.format_script_targets(cur_world, script, 6);
+        format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
+    }
+
+    /// Next step of Thiên Vương Bang quests (task 3).
+    fn tianwang_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&3).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if has("91") => back("nộp Kê Huyết Thạch"),
+            10 => (
+                self.target_or_fallback(cur_world, 
+                    "Thiên Vương Đảo Sơn Động",
+                    r"\script\两湖区\天王帮\天王岛山洞\npc\twenemy01\twenemy01.lua",
+                    "Thiên Vương Đảo Sơn Động",
+                ),
+                "Vào sơn động trên Thiên Vương Đảo đánh quái tìm Kê Huyết Thạch (0/1).".into(),
+            ),
+            20 if has("92") => back("báo tin và nộp vật phẩm nhiệm vụ"),
+            20 => (
+                self.target_or_fallback(cur_world, 
+                    "Bạch Thủy Động",
+                    r"\script\两湖区\武陵山\白水洞迷宫\npc\twenemy02_1\twenemy02_1.lua",
+                    "Bạch Thủy Động (Vũ Lăng Sơn)",
+                ),
+                "Đến Bạch Thủy Động (Vũ Lăng Sơn) đánh quái lấy vật phẩm nhiệm vụ (0/1).".into(),
+            ),
+            30 if has("145") => back("giao Thiên Vương Lệnh"),
+            30 => (
+                self.target_or_fallback(cur_world, 
+                    "Yến Tử Động (Báo Tử)",
+                    r"\script\两湖区\神农架\燕子洞迷宫\npc\twenemy03\twenemy03.lua",
+                    "Yến Tử Động (Thần Nông Giá)",
+                ),
+                "Đến Yến Tử Động (Thần Nông Giá) đánh tên Báo Tử đoạt lại Thiên Vương Lệnh (0/1)."
+                    .into(),
+            ),
+            40 if has("93") && has("94") => back("giao vảy thằn lằn lửa và rùa Lục Mão"),
+            40 if !has("93") => (
+                self.target_or_fallback(cur_world, 
+                    "Phục Lưu Động (Thằn lằn lửa)",
+                    r"\script\两湖区\武陵山\伏流洞迷宫\npc\twenemy04\twenemy04.lua",
+                    "Phục Lưu Động (Vũ Lăng Sơn)",
+                ),
+                "Vào Phục Lưu Động (Vũ Lăng Sơn) đánh thằn lằn lửa lấy vảy (0/1).".into(),
+            ),
+            40 if has("150") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\两湖区\天王帮\天王帮\npc\twnpc08\twnpc08.lua",
+                    "Điếu Ngư Ông",
+                    59,
+                    "Điếu Ngư Ông — Thiên Vương Đảo",
+                ),
+                "Đem giun đất giao cho Điếu Ngư Ông tại Thiên Vương Đảo đổi rùa Lục Mão.".into(),
+            ),
+            40 if has("149") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\两湖区\天王帮\天王帮\npc\twnpc07\twnpc07.lua",
+                    "Thủy Sinh",
+                    59,
+                    "Thủy Sinh — Thiên Vương Đảo",
+                ),
+                "Đem trứng giao cho Thủy Sinh tại Thiên Vương Đảo đổi giun đất.".into(),
+            ),
+            40 if has("148") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\两湖区\天王帮\天王帮\npc\twnpc06\twnpc06.lua",
+                    "Hà Tẩu",
+                    59,
+                    "Hà Tẩu — Thiên Vương Đảo",
+                ),
+                "Đem hạt sen giao cho Hà Tẩu tại Thiên Vương Đảo đổi trứng.".into(),
+            ),
+            40 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\两湖区\巴陵县\npc\巴陵县_杂货店老板对话.lua",
+                    "Tiệm Tạp Hóa Ba Lăng Huyện",
+                    53,
+                    "Tiệm Tạp Hóa — Ba Lăng Huyện",
+                ),
+                "Hỏi tiệm thuốc rồi mua hạt sen tại Tiệm Tạp Hóa Ba Lăng Huyện để đổi rùa Lục Mão."
+                    .into(),
+            ),
+            50 if has("95") => back("giao Đá Ngũ Sắc"),
+            50 => (
+                self.target_or_fallback(cur_world, 
+                    "Động Đình Hồ Đáy 2 (Thủy quái)",
+                    r"\script\两湖区\天王帮\洞庭湖底山洞2\npc\twenemy05\twenemy05.lua",
+                    "Động Đình Hồ đáy tầng 2",
+                ),
+                "Xuống Động Đình Hồ đáy tầng 2 đánh Thủy quái lấy Đá Ngũ Sắc (0/1).".into(),
+            ),
+            60 if has("96") => back("giao Thiên Vương Di Thư để xuất sư"),
+            60 if step >= 40 => (
+                self.target_or_fallback(cur_world, 
+                    "Thanh Loa Đảo Sơn Động (Đồ Nhân)",
+                    r"\script\两湖区\天王帮\青螺岛山洞\npc\twenemy06_2\twenemy06_2.lua",
+                    "Sơn động Thanh Loa Đảo",
+                ),
+                "Vào sơn động Thanh Loa Đảo đánh Đồ Nhân đoạt lại Thiên Vương Di Thư (0/1).".into(),
+            ),
+            60 if has("101") => (
+                self.target_or_fallback(cur_world, 
+                    "Rương báu (Thanh Loa Đảo)",
+                    r"\script\两湖区\天王帮\青螺岛\obj\twobj01.lua",
+                    "Thanh Loa Đảo",
+                ),
+                "Đã có chìa khóa! Mở rương báu phía bắc hồ trên Thanh Loa Đảo.".into(),
+            ),
+            _ => (
+                self.target_or_fallback(cur_world, 
+                    "Thanh Loa Đảo",
+                    r"\script\两湖区\天王帮\青螺岛\npc\twenemy06_1\twenemy06_1.lua",
+                    "Thanh Loa Đảo",
+                ),
+                "Lên Thanh Loa Đảo đánh quái tìm chìa khóa mở rương báu (0/1).".into(),
+            ),
+        }
+    }
+
+    /// Next step of Thiếu Lâm quests (task 7).
+    fn shaolin_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&7).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if has("26") => back("nộp Kim Liên Hoa"),
+            10 => (
+                self.target_or_fallback(cur_world, 
+                    "Mộc Nhân Hạng",
+                    r"\script\中原北区\少林派\木人巷\npc\战斗_sll10_敌人01.lua",
+                    "Mộc Nhân Hạng (Thiếu Lâm)",
+                ),
+                "Vào Mộc Nhân Hạng đánh bại đối thủ tìm Kim Liên Hoa (0/1).".into(),
+            ),
+            20 if step >= 128 => back("báo đã giáo huấn năm gã ngỗ ngược"),
+            20 => (
+                self.target_or_fallback(cur_world, 
+                    "Man Nhân (Phục Ngưu Sơn Tây)",
+                    r"\script\中原北区\伏牛山\伏牛山西\npc\战斗_sll20_蛮人1.lua",
+                    "Phục Ngưu Sơn Tây",
+                ),
+                "Đến Phục Ngưu Sơn Tây giáo huấn đủ 5 gã ngỗ ngược.".into(),
+            ),
+            30 if has("27") => back("nộp Bát Nhã Ba La Mật Đa Tâm Kinh"),
+            30 if step >= 20 => (
+                self.target_or_fallback(cur_world, 
+                    "Đạo Kinh Nhân (Kim Quang Động)",
+                    r"\script\西北南区\剑阁西北\金光洞迷宫\npc\战斗_sll30_盗经人01.lua",
+                    "Kim Quang Động (Kiếm Các Tây Bắc)",
+                ),
+                "Đến Kim Quang Động (Kiếm Các Tây Bắc) đánh Đạo Kinh Nhân lấy lại Tâm Kinh (0/1)."
+                    .into(),
+            ),
+            30 => (
+                self.target_or_fallback(cur_world, 
+                    "Tháp Lâm Đạo Tặc",
+                    r"\script\中原北区\少林派\少林派\npc\战斗_sll30_塔林盗贼01.lua",
+                    "Tháp Lâm (Thiếu Lâm Tự)",
+                ),
+                "Đến Tháp Lâm trong Thiếu Lâm Tự đánh bại bọn đạo tặc khả nghi.".into(),
+            ),
+            40 if step >= 50 => back("báo tin mật thất"),
+            40 if step >= 20 => (
+                self.target_or_fallback(cur_world, 
+                    "Cửa nhỏ mật thất",
+                    r"\script\中原北区\少林派\少林密室\obj\地图_sll40_小门的对话.lua",
+                    "Thiếu Lâm Mật Thất",
+                ),
+                "Đã có khẩu quyết: Án Ma Ni Bát Mê Hồng. Mở cửa nhỏ trong Thiếu Lâm Mật Thất.".into(),
+            ),
+            40 => (
+                self.target_or_fallback(cur_world, 
+                    "Quái mật thất",
+                    r"\script\中原北区\少林派\少林密室\npc\战斗_sll40_怪物01.lua",
+                    "Thiếu Lâm Mật Thất",
+                ),
+                "Vào Thiếu Lâm Mật Thất đánh quái lấy khẩu quyết qua cửa.".into(),
+            ),
+            50 if has("28") => back("giao Dịch Cân Kinh"),
+            50 if step >= 30 => (
+                self.target_or_fallback(cur_world, 
+                    "Tảng đá giấu kinh",
+                    r"\script\中原北区\少林派\少林派\obj\地图_sll50_石头1.lua",
+                    "Thiếu Lâm Tự",
+                ),
+                "Trừng Tâm đã chỉ manh mối (4, 5, 3). Tìm tảng đá trong Thiếu Lâm Tự lấy Dịch Cân Kinh (0/1)."
+                    .into(),
+            ),
+            50 if step >= 20 && !has("123") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原北区\汴京\汴京\npc\汴京_酒楼老板对话.lua",
+                    "Chủ Tửu Lầu Biện Kinh",
+                    37,
+                    "Tửu Lầu — Biện Kinh",
+                ),
+                "Đến tửu lầu Biện Kinh mua một con gà nướng (0/1) mang về cho Trừng Tâm.".into(),
+            ),
+            50 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原北区\少林派\少林派\npc\路人_澄心.lua",
+                    "Trừng Tâm",
+                    103,
+                    "Trừng Tâm — Thiếu Lâm Tự",
+                ),
+                "Gặp Trừng Tâm tại Thiếu Lâm Tự hỏi chỗ giấu Dịch Cân Kinh.".into(),
+            ),
+            60 if ["214", "215", "216", "217"].iter().all(|id| has(id)) => {
+                back("nộp đủ 4 tín vật xuất sư")
+            }
+            _ => {
+                let got = ["214", "215", "216", "217"]
+                    .iter()
+                    .filter(|id| has(id))
+                    .count();
+                (
+                    self.target_or_fallback(cur_world, 
+                        "La Hán Trận",
+                        r"\script\中原北区\少林派\一百零八罗汉阵\npc\战斗_sll60_01.lua",
+                        "108 La Hán Trận",
+                    ),
+                    format!(
+                        "Vào 108 La Hán Trận tìm đủ 4 tín vật: Niệm Châu, Thiền Trượng, Mộc Ngư, Bát Vu ({got}/4)."
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Next step of Đường Môn quests (task 2).
+    fn tangmen_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&2).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if has("36") => back("giao Ma Vũ Châm"),
+            10 if step >= 40 && !has("165") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--杂货店老板对话.lua",
+                    "Tiệm Tạp Hóa Thành Đô",
+                    11,
+                    "Tiệm Tạp Hóa — Thành Đô",
+                ),
+                "Mua nhẫn Mã Não tại Tiệm Tạp Hóa Thành Đô (0/1) để đổi Ma Vũ Châm.".into(),
+            ),
+            10 if step >= 40 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\路人npc\西南北区-成都府-路人22孙婉对话.lua",
+                    "Tôn Uyển (Thành Đô)",
+                    11,
+                    "Tôn Uyển — Thành Đô",
+                ),
+                "Đem nhẫn Mã Não đến giao cho Tôn Uyển tại Thành Đô đổi Ma Vũ Châm.".into(),
+            ),
+            10 if step >= 30 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\路人npc\西南北区-成都府-路人22孙婉对话.lua",
+                    "Tôn Uyển (Thành Đô)",
+                    11,
+                    "Tôn Uyển — Thành Đô",
+                ),
+                "Tìm Tôn Uyển tại Thành Đô hỏi tung tích Ma Vũ Châm.".into(),
+            ),
+            10 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\路人npc\西南北区-成都府-路人18卖蜀绣的对话.lua",
+                    "Người bán Thục Tú (Thành Đô)",
+                    11,
+                    "Người bán Thục Tú — Thành Đô",
+                ),
+                "Đến Thành Đô hỏi Người bán Thục Tú tung tích Ma Vũ Châm.".into(),
+            ),
+            20 if has("41") && step >= 60 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\唐门\会客大厅\npc\tmnpc07\tmnpc07.lua",
+                    "Môn Chủ Đường Cừu",
+                    25,
+                    "Hội Khách Đại Sảnh (Đường Môn)",
+                ),
+                "Đem Kim Hạng Quyển (dây chuyền vàng) về Hội Khách Đại Sảnh giao cho Đường Cừu."
+                    .into(),
+            ),
+            20 if step >= 40 && !has("41") => (
+                self.target_or_fallback(cur_world, 
+                    "Xích Diệm Ngạc (Hồ Phỉ Thúy)",
+                    r"\script\西南北区\唐门\唐门\npc\tmenemy05\tmenemy05.lua",
+                    "Hồ Phỉ Thúy (Đường Môn)",
+                ),
+                "Ra hồ Phỉ Thúy kế Đường Gia Bảo đánh Xích Diệm Ngạc lấy Kim Hạng Quyển (0/1)."
+                    .into(),
+            ),
+            20 if ["37", "38", "39", "40"].iter().all(|id| has(id)) || has("41") => (
+                self.target_or_fallback(cur_world, 
+                    "Bia đá trước phòng Đường U",
+                    r"\script\西南北区\唐门\唐门\obj\tmobj01.lua",
+                    "Đường Môn",
+                ),
+                "Quay lại bia đá trước phòng Đường U để tiếp tục nhiệm vụ.".into(),
+            ),
+            20 => {
+                let first_missing = [
+                    ("37", r"\script\西南北区\唐门\唐门\npc\tmenemy04_1\tmenemy04_1.lua", "chữ Thiện"),
+                    ("38", r"\script\西南北区\唐门\唐门\npc\tmenemy04_2\tmenemy04_2.lua", "chữ Sấm"),
+                    ("39", r"\script\西南北区\唐门\唐门\npc\tmenemy04_3\tmenemy04_3.lua", "chữ Giả"),
+                    ("40", r"\script\西南北区\唐门\唐门\npc\tmenemy04_4\tmenemy04_4.lua", "chữ Tử"),
+                ]
+                .into_iter()
+                .find(|(id, ..)| !has(id));
+                let got = ["37", "38", "39", "40"].iter().filter(|id| has(id)).count();
+                let (_, script, label) = first_missing.unwrap_or((
+                    "37",
+                    r"\script\西南北区\唐门\唐门\npc\tmenemy04_1\tmenemy04_1.lua",
+                    "chữ Thiện",
+                ));
+                (
+                    self.target_or_fallback(cur_world, "Quái Vô Tâm Cốc", script, "Đường Môn"),
+                    format!("Thu thập 4 mảnh khăn lụa ({got}/4), còn thiếu {label}."),
+                )
+            }
+            30 if has("42") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\唐门\火器房\npc\tmnpc09\tmnpc09.lua",
+                    "Đường Vân (Hỏa Khí Phòng)",
+                    25,
+                    "Hỏa Khí Phòng (Đường Môn)",
+                ),
+                "Quay về Hỏa Khí Phòng giao Hỏa Khí Phổ cho Đường Vân.".into(),
+            ),
+            30 if has("98") => (
+                self.target_or_fallback(cur_world, 
+                    "Rương Hỏa Khí Phổ (Bạch Vân Động)",
+                    r"\script\西南北区\青城山\白云洞迷宫\obj\tmobj02.lua",
+                    "Bạch Vân Động (Thanh Thành Sơn)",
+                ),
+                "Đã có chìa khóa! Mở rương trong Bạch Vân Động lấy Hỏa Khí Phổ (0/1).".into(),
+            ),
+            30 if step >= 30 => (
+                self.target_or_fallback(cur_world, 
+                    "Phỉ Tiểu Đầu Mục (Bạch Vân Động)",
+                    r"\script\西南北区\青城山\白云洞迷宫\npc\tmenemy06_2\tmenemy06_2.lua",
+                    "Bạch Vân Động (Thanh Thành Sơn)",
+                ),
+                "Trong Bạch Vân Động đánh Phỉ Tiểu Đầu Mục lấy chìa khóa mở rương (0/1).".into(),
+            ),
+            30 => (
+                self.target_or_fallback(cur_world, 
+                    "Cuồng Sa Đầu Mục (Bạch Vân Động)",
+                    r"\script\西南北区\青城山\白云洞迷宫\npc\tmenemy06_1\tmenemy06_1.lua",
+                    "Bạch Vân Động (Thanh Thành Sơn)",
+                ),
+                "Đến Bạch Vân Động (Thanh Thành Sơn) đánh bại Đại Đầu Mục Cuồng Sa.".into(),
+            ),
+            40 if step >= 60 => back("phục mệnh Đường Dã"),
+            40 => {
+                let mats = [
+                    ("43", r"\script\西南北区\青城山\青城山\npc\tmenemy07_6\tmenemy07_6.lua", "Da cóc"),
+                    ("44", r"\script\西南北区\青城山\青城山\npc\tmenemy07_7\tmenemy07_7.lua", "Gan rắn"),
+                    ("45", r"\script\西南北区\青城山\青城山\npc\tmenemy07_8\tmenemy07_8.lua", "Vỏ anh túc"),
+                    ("46", r"\script\西南北区\青城山\青城山\npc\tmenemy07_9\tmenemy07_9.lua", "Đuôi bò cạp"),
+                    ("47", r"\script\西南北区\青城山\青城山\npc\tmenemy07_10\tmenemy07_10.lua", "Đầu Thiên Tàm"),
+                ];
+                let got = mats.iter().filter(|(id, ..)| has(id)).count();
+                if got == mats.len() {
+                    (
+                        self.npc_or_fallback(
+                            cur_world,
+                            r"\script\西南北区\青城山\青城山\npc\tmnpc11\tmnpc11.lua",
+                            "Cảnh Tử Kỳ",
+                            21,
+                            "Cảnh Tử Kỳ — Thanh Thành Sơn",
+                        ),
+                        "Đã đủ 5 dược liệu! Giao cho Cảnh Tử Kỳ tại phía tây Thanh Thành Sơn.".into(),
+                    )
+                } else {
+                    let (_, script, name) = mats.iter().find(|(id, ..)| !has(id)).copied().unwrap();
+                    (
+                        self.target_or_fallback(cur_world, name, script, "Thanh Thành Sơn"),
+                        format!("Đánh quái tại Thanh Thành Sơn tìm dược liệu cho Cảnh Tử Kỳ ({got}/5), thiếu {name}."),
+                    )
+                }
+            }
+            50 if has("48") => back("giao Ám Khí Phổ"),
+            50 if step >= 80 => (
+                self.target_or_fallback(cur_world, 
+                    "Kẻ địch (Hưởng Thủy Động)",
+                    r"\script\西南北区\青城山\响水洞迷宫\npc\tmenemy08_3\tmenemy08_3.lua",
+                    "Hưởng Thủy Động (Thanh Thành Sơn)",
+                ),
+                "Đánh bại kẻ địch trong Hưởng Thủy Động lấy lại Ám Khí Phổ (0/1).".into(),
+            ),
+            50 if step >= 60 => (
+                self.target_or_fallback(cur_world, 
+                    "Đường Hòa (Hưởng Thủy Động)",
+                    r"\script\西南北区\青城山\响水洞迷宫\npc\tmenemy08_1\tmenemy08_1.lua",
+                    "Hưởng Thủy Động (Thanh Thành Sơn)",
+                ),
+                "Đến Hưởng Thủy Động (Thanh Thành Sơn) đánh bại Đường Hòa.".into(),
+            ),
+            50 if step >= 40 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\江津村\职能npc\tmnpc13\tmnpc13.lua",
+                    "Đường Nguyên (Giang Tân Thôn)",
+                    20,
+                    "Đường Nguyên — Giang Tân Thôn",
+                ),
+                "Đến Giang Tân Thôn tìm Đường Nguyên hỏi tung tích Đường Hòa.".into(),
+            ),
+            50 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\唐门\议事大厅\npc\tmnpc06\tmnpc06.lua",
+                    "Đường Nhất Trần",
+                    25,
+                    "Nghị Sự Đại Sảnh (Đường Môn)",
+                ),
+                "Vào Nghị Sự Đại Sảnh gặp Đường Nhất Trần hỏi manh mối Ám Khí Phổ.".into(),
+            ),
+            60 if has("49") => back("giao Thất Tinh Tuyệt Mệnh Kiếm để xuất sư"),
+            60 if step >= 60 || has("100") => (
+                self.target_or_fallback(cur_world, 
+                    "Rương báu (Trúc Tơ Động 3)",
+                    r"\script\西南北区\唐门\竹丝洞三层\obj\tmobj03.lua",
+                    "Trúc Tơ Động tầng 3",
+                ),
+                "Xuống Trúc Tơ Động tầng 3 đánh vỡ rương lấy Thất Tinh Tuyệt Mệnh Kiếm (0/1).".into(),
+            ),
+            60 if step >= 40 || has("99") => (
+                self.target_or_fallback(cur_world, 
+                    "Trúc Tơ Động tầng 2",
+                    r"\script\西南北区\唐门\竹丝洞二层\npc\tmenemy09_2\tmenemy09_2.lua",
+                    "Trúc Tơ Động tầng 2",
+                ),
+                "Đánh bại kẻ địch ở Trúc Tơ Động tầng 2 lấy chìa khóa xuống tầng 3 (0/1).".into(),
+            ),
+            _ => (
+                self.target_or_fallback(cur_world, 
+                    "Trúc Tơ Động tầng 1",
+                    r"\script\西南北区\唐门\竹丝洞一层\npc\tmenemy09_1\tmenemy09_1.lua",
+                    "Trúc Tơ Động tầng 1",
+                ),
+                "Vào Trúc Tơ Động tầng 1 đánh đầu lĩnh lấy chìa khóa xuống tầng 2 (0/1).".into(),
+            ),
+        }
+    }
+
+    /// Next step of Nga Mi quests (task 1).
+    fn emei_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&1).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if step >= 80 => back("kể lại lời nhắn cho Diệu Ẩn"),
+            10 if step >= 70 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\峨嵋派\峨嵋派\npc\emnpc11\emnpc11.lua",
+                    "Tướng công Diệu Ẩn",
+                    13,
+                    "Chân núi Nga Mi",
+                ),
+                "Đem gương đồng hoàn chỉnh giao cho tướng công của Diệu Ẩn.".into(),
+            ),
+            10 if has("20") => back("đưa gương đồng hoàn chỉnh cho Diệu Ẩn"),
+            10 if has("118") || step >= 60 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--铁匠铺老板对话.lua",
+                    "Thợ rèn Thành Đô",
+                    11,
+                    "Thợ rèn — Thành Đô",
+                ),
+                "Giao Lượng Ngân Khoáng cho Thợ rèn Thành Đô sửa gương đồng.".into(),
+            ),
+            10 if step >= 40 => (
+                self.target_or_fallback(cur_world, 
+                    "Lượng Ngân Khoáng",
+                    r"\script\西南北区\成都\成都\地图obj\emobj01.lua",
+                    "Khu rừng phía tây Thành Đô",
+                ),
+                "Tìm một miếng Lượng Ngân Khoáng trong rừng phía tây Thành Đô (0/1).".into(),
+            ),
+            10 if has("19") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--铁匠铺老板对话.lua",
+                    "Thợ rèn Thành Đô",
+                    11,
+                    "Thợ rèn — Thành Đô",
+                ),
+                "Mang hai mảnh gương đồng đến Thợ rèn Thành Đô nhờ vá lại.".into(),
+            ),
+            10 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\峨嵋派\峨嵋派\npc\emnpc11\emnpc11.lua",
+                    "Tướng công Diệu Ẩn",
+                    13,
+                    "Chân núi Nga Mi",
+                ),
+                "Tìm tướng công của Diệu Ẩn dưới chân núi lấy nửa gương đồng còn lại.".into(),
+            ),
+            20 if step >= 80 => back("báo đã thu phục Mãnh Hổ Vương"),
+            20 => (
+                self.target_or_fallback(cur_world, 
+                    "Bạch Hổ Tinh (Mãnh Hổ Động)",
+                    r"\script\西南北区\峨嵋派\猛虎洞穴迷宫\npc\emenemy02\emenemy02.lua",
+                    "Mãnh Hổ Động (Nga Mi Sơn)",
+                ),
+                "Vào Mãnh Hổ Động sau núi đánh bại Bạch Hổ Tinh 3 lần liên tiếp.".into(),
+            ),
+            30 if has("120") => back("giao Hỏa Hồ"),
+            30 if !has("119") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--杂货店老板对话.lua",
+                    "Tiệm Tạp Hóa Thành Đô",
+                    11,
+                    "Tiệm Tạp Hóa — Thành Đô",
+                ),
+                "Mua đùi gà tại Tiệm Tạp Hóa Thành Đô (0/1) để dụ Hỏa Hồ.".into(),
+            ),
+            30 => (
+                self.target_or_fallback(cur_world, 
+                    "Rắn mối (Hồ cá sấu)",
+                    r"\script\西南北区\峨嵋派\峨嵋派\npc\emenemy03\emenemy03.lua",
+                    "Hậu sơn Nga Mi",
+                ),
+                "Đến hồ cá sấu hậu sơn Nga Mi đánh rắn mối tìm Hỏa Hồ (0/1).".into(),
+            ),
+            40 if has("22") => back("giao khúc phổ Bách Điểu Triều Phụng"),
+            40 if has("21") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\青城山\神仙洞迷宫\npc\emnpc12\emnpc12.lua",
+                    "Cao nhân ẩn cư (Thần Tiên Động)",
+                    21,
+                    "Thần Tiên Động (Thanh Thành Sơn)",
+                ),
+                "Đem Phù Dung Cẩm Kê Đồ đến cao nhân trong Thần Tiên Động đổi Bách Điểu Triều Phụng."
+                    .into(),
+            ),
+            40 if step >= 40 => {
+                if has("166") && has("167") && has("168") {
+                    (
+                        self.npc_or_fallback(
+                            cur_world,
+                            r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--镖局老板对话.lua",
+                            "Chủ Tiêu Cục (Thành Đô)",
+                            11,
+                            "Tiêu Cục — Thành Đô",
+                        ),
+                        "Đã đủ 3 tín vật! Đổi lấy Phù Dung Cẩm Kê Đồ tại Tiêu Cục Thành Đô.".into(),
+                    )
+                } else if !has("166") {
+                    if !has("63") {
+                        (
+                            self.npc_or_fallback(
+                                cur_world,
+                                r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--杂货店老板对话.lua",
+                                "Tiệm Tạp Hóa Thành Đô",
+                                11,
+                                "Tiệm Tạp Hóa — Thành Đô",
+                            ),
+                            "Mua Ngân Trâm tại Tiệm Tạp Hóa Thành Đô để đổi Linh Xạ Hương Nang."
+                                .into(),
+                        )
+                    } else {
+                        (
+                            self.npc_or_fallback(
+                                cur_world,
+                                r"\script\西南北区\成都\成都\路人npc\西南北区-成都府-路人14薛小妹对话.lua",
+                                "Tiết Tiểu Muội (Thành Đô)",
+                                11,
+                                "Tiết Tiểu Muội — Thành Đô",
+                            ),
+                            "Đem Ngân Trâm đổi Linh Xạ Hương Nang ở chỗ Tiết Tiểu Muội.".into(),
+                        )
+                    }
+                } else if !has("167") {
+                    (
+                        self.npc_or_fallback(
+                            cur_world,
+                            r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--信相寺慈云法师对话.lua",
+                            "Từ Vân Pháp Sư (Thành Đô)",
+                            11,
+                            "Tín Tướng Tự — Thành Đô",
+                        ),
+                        "Đến Tín Tướng Tự Thành Đô gặp Từ Vân Pháp Sư nhận Ưng Tình Hộ Thân Phù."
+                            .into(),
+                    )
+                } else {
+                    (
+                        self.npc_or_fallback(
+                            cur_world,
+                            r"\script\西南北区\成都\成都\路人npc\西南北区-成都府-路人16辛员外对话.lua",
+                            "Tân Viên Ngoại (Thành Đô)",
+                            11,
+                            "Tân Viên Ngoại — Thành Đô",
+                        ),
+                        "Gặp Tân Viên Ngoại tại Thành Đô nhận Bích Tỷ Giới Chỉ.".into(),
+                    )
+                }
+            }
+            40 => (
+                self.target_or_fallback(cur_world, 
+                    "Linh thú (Thần Tiên Động)",
+                    r"\script\西南北区\青城山\神仙洞迷宫\npc\emenemy04\emenemy04.lua",
+                    "Thần Tiên Động (Thanh Thành Sơn)",
+                ),
+                "Vào Thần Tiên Động (Thanh Thành Sơn) đánh bại linh thú của cao nhân ẩn cư.".into(),
+            ),
+            50 if has("23") => back("giao Kim Cang Kinh"),
+            50 if step >= 60 => (
+                self.target_or_fallback(cur_world, 
+                    "Phản Tăng đầu mục (Địa đạo Tín Tướng Tự)",
+                    r"\script\西南北区\成都\信相寺后院地道\npc\emenemy05\emenemy05.lua",
+                    "Địa đạo hậu viện Tín Tướng Tự",
+                ),
+                "Xuống địa đạo hậu viện Tín Tướng Tự đánh Phản Tăng đầu mục cứu Từ Hải lấy kinh (0/1)."
+                    .into(),
+            ),
+            50 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--信相寺慈云法师对话.lua",
+                    "Từ Vân Pháp Sư (Thành Đô)",
+                    11,
+                    "Tín Tướng Tự — Thành Đô",
+                ),
+                "Đến Tín Tướng Tự Thành Đô hỏi Từ Vân Pháp Sư tung tích Từ Hải đại sư.".into(),
+            ),
+            60 if has("24") => back("giao Yên Ngọc Chỉ Hoàn để xuất sư"),
+            _ => (
+                self.target_or_fallback(cur_world, 
+                    "Phản đồ Thanh Hòa (Trường Giang Nguyên Đầu)",
+                    r"\script\西南北区\长江源头\长江源头\npc\emenemy06\emenemy06.lua",
+                    "Trường Giang Nguyên Đầu",
+                ),
+                "Đến Trường Giang Nguyên Đầu đánh bại phản đồ Thanh Hòa lấy Yên Ngọc Chỉ Hoàn (0/1)."
+                    .into(),
+            ),
+        }
+    }
+
+    /// Next step of Cái Bang quests (task 8).
+    fn gaibang_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&8).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if ["76", "77", "78", "79", "80"].iter().all(|id| has(id)) => {
+                back("giao đủ 5 loại mỹ tửu")
+            }
+            10 if !["77", "78", "79", "80"].iter().all(|id| has(id)) => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原南区\扬州\npc\扬州_酒楼老板对话.lua",
+                    "Chủ Tửu Lầu Dương Châu",
+                    80,
+                    "Tửu Lầu — Dương Châu",
+                ),
+                "Đến tửu lầu Dương Châu lấy 4 loại rượu: Kim Lăng Xuân, Bách Hoa Xuân, Kinh Hoa Lộ, Song Câu Đại Khúc."
+                    .into(),
+            ),
+            10 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原南区\扬州\npc\扬州_路人_醉半仙.lua",
+                    "Túy Bán Tiên (Dương Châu)",
+                    80,
+                    "Túy Bán Tiên — Dương Châu",
+                ),
+                "Gặp Túy Bán Tiên tại Dương Châu xin rượu Huệ Tuyền (0/1).".into(),
+            ),
+            20 if step >= 20 => back("báo đã giáo huấn Mạnh Viễn Tài"),
+            20 if step >= 10 => (
+                self.target_or_fallback(cur_world, 
+                    "Mạnh Viễn Tài",
+                    r"\script\中原南区\丐帮\丐帮\npc\战斗_孟远才.lua",
+                    "Cái Bang",
+                ),
+                "Đánh bại Mạnh Viễn Tài tại Cái Bang để giáo huấn.".into(),
+            ),
+            20 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原南区\丐帮\丐帮\npc\路人_丐帮弟子1.lua",
+                    "Đệ tử Cái Bang",
+                    115,
+                    "Cái Bang",
+                ),
+                "Gặp đệ tử Cái Bang nhận chỉ dẫn giáo huấn Mạnh Viễn Tài.".into(),
+            ),
+            30 if has("81") => back("giao văn thư của Triệu Đà Chủ"),
+            30 if step >= 30 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原南区\扬州\npc\扬州_路人_丐帮赵舵主.lua",
+                    "Triệu Đà Chủ (Dương Châu)",
+                    80,
+                    "Triệu Đà Chủ — Dương Châu",
+                ),
+                "Quay lại Dương Châu báo tin cho Triệu Đà Chủ nhận văn thư.".into(),
+            ),
+            30 if step >= 20 => (
+                self.target_or_fallback(cur_world, 
+                    "Quân Kim (Thục Cương Sơn)",
+                    r"\script\中原南区\蜀冈山\蜀冈山\npc\战斗_gbl30_金兵.lua",
+                    "Thục Cương Sơn",
+                ),
+                "Lên Thục Cương Sơn đánh quân Kim mai phục cứu đệ tử Cái Bang.".into(),
+            ),
+            30 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原南区\扬州\npc\扬州_路人_丐帮赵舵主.lua",
+                    "Triệu Đà Chủ (Dương Châu)",
+                    80,
+                    "Triệu Đà Chủ — Dương Châu",
+                ),
+                "Đến Dương Châu gặp Triệu Đà Chủ hỏi nguyên nhân giao danh sách trễ.".into(),
+            ),
+            40 if step >= 30 => back("báo đã bảo vệ an toàn Trương Tuấn"),
+            40 if has("236") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原南区\扬州\npc\扬州_路人_张浚.lua",
+                    "Trương Tuấn (Dương Châu)",
+                    80,
+                    "Trương Tuấn — Dương Châu",
+                ),
+                "Mang bức Thích Sát Mật Hàm giao cho Trương Tuấn tại Dương Châu.".into(),
+            ),
+            40 => (
+                self.target_or_fallback(cur_world, 
+                    "Sát thủ Kim (Long Cung Động)",
+                    r"\script\江南区\罗霄山\龙宫洞迷宫\npc\战斗_gbl40_金国剌客.lua",
+                    "Long Cung Động (La Tiêu Sơn)",
+                ),
+                "Vào Long Cung Động (La Tiêu Sơn) đánh sát thủ Kim lấy mật hàm (0/1).".into(),
+            ),
+            50 if step >= 50 || has("199") => {
+                if step >= 50 {
+                    (
+                        self.npc_or_fallback(
+                            cur_world,
+                            r"\script\江南区\临安\御花园山洞\npc\路人_曹公公.lua",
+                            "Tào Công Công",
+                            176,
+                            "Sơn động Ngự Hoa Viên (Lâm An)",
+                        ),
+                        "Đoạt lại địa đồ Trung Nguyên từ Tào Công Công rồi quay về giao cho Hà Nhân Ngã."
+                            .into(),
+                    )
+                } else {
+                    (
+                        self.target_or_fallback(cur_world, 
+                            "Vệ sĩ Hoàng cung (Ngự Hoa Viên)",
+                            r"\script\江南区\临安\御花园山洞\npc\战斗_皇宫卫士.lua",
+                            "Sơn động Ngự Hoa Viên (Lâm An)",
+                        ),
+                        "Vào sơn động Ngự Hoa Viên ở Lâm An đánh bại vệ sĩ Hoàng cung bảo vệ Tào Công Công."
+                            .into(),
+                    )
+                }
+            }
+            50 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\江南区\临安\临安\npc\路人_张浚.lua",
+                    "Trương Tuấn (Lâm An)",
+                    176,
+                    "Trương Tuấn — Lâm An",
+                ),
+                "Đến Lâm An gặp Trương Tuấn nhận nhiệm vụ vào Hoàng cung.".into(),
+            ),
+            60 if ["200", "201", "205", "206", "207", "208", "209", "210", "211"]
+                .iter()
+                .all(|id| has(id)) =>
+            {
+                back("giao đủ 9 túi vải để xuất sư")
+            }
+            _ => {
+                let got = ["200", "201", "205", "206", "207", "208", "209", "210", "211"]
+                    .iter()
+                    .filter(|id| has(id))
+                    .count();
+                let (label, script, hint) = if !has("201") || !has("211") {
+                    if !has("203") {
+                        (
+                            "Đầu mục (Mật động tầng 1)",
+                            r"\script\中原南区\丐帮\地下迷宫一层\npc\战斗_gbl60_头目.lua",
+                            "Đánh đầu mục tầng 1 mật động lấy chìa khóa",
+                        )
+                    } else {
+                        (
+                            "Bảo rương 1 (Mật động tầng 1)",
+                            r"\script\中原南区\丐帮\地下迷宫一层\obj\地图_gbl60_宝箱1.lua",
+                            "Mở bảo rương tầng 1 lấy túi vải",
+                        )
+                    }
+                } else if !has("208") {
+                    (
+                        "Bảo rương 2 (Mật động tầng 2)",
+                        r"\script\中原南区\丐帮\地下迷宫二层\obj\地图_gbl60_宝箱2.lua",
+                        "Mở bảo rương tầng 2 lấy túi vải thứ 3",
+                    )
+                } else if !has("209") || !has("210") {
+                    (
+                        "Bảo rương 3 (Mật động tầng 4)",
+                        r"\script\中原南区\丐帮\地下迷宫四层\obj\地图_gbl60_宝箱3.lua",
+                        "Mở bảo rương 3 ở tầng 4 lấy túi vải",
+                    )
+                } else if !has("206") || !has("207") {
+                    if !has("204") {
+                        (
+                            "Đầu mục 2 (Mật động tầng 4)",
+                            r"\script\中原南区\丐帮\地下迷宫四层\npc\战斗_gbl60_头目2.lua",
+                            "Đánh đầu mục tầng 4 lấy chìa khóa",
+                        )
+                    } else {
+                        (
+                            "Bảo rương 4 (Mật động tầng 4)",
+                            r"\script\中原南区\丐帮\地下迷宫四层\obj\地图_gbl60_宝箱4.lua",
+                            "Mở bảo rương 4 ở tầng 4 lấy túi vải",
+                        )
+                    }
+                } else if !has("202") {
+                    (
+                        "Đầu mục 3 (Mật động tầng 5)",
+                        r"\script\中原南区\丐帮\地下迷宫五层\npc\战斗_gbl60_头目3.lua",
+                        "Đánh đầu mục tầng 5 lấy chìa khóa",
+                    )
+                } else {
+                    (
+                        "Bảo rương 5 (Mật động tầng 5)",
+                        r"\script\中原南区\丐帮\地下迷宫五层\obj\地图_gbl60_宝箱5.lua",
+                        "Mở bảo rương tầng 5 lấy túi vải còn lại",
+                    )
+                };
+                (
+                    self.target_or_fallback(cur_world, label, script, "Mật động Cái Bang"),
+                    format!("{hint} ({got}/9 túi vải)."),
+                )
+            }
+        }
+    }
+
+    /// Next step of Thiên Nhẫn Giáo quests (task 4).
+    fn tianren_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&4).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if ["51", "52", "53", "54", "55", "56", "57"]
+                .iter()
+                .all(|id| has(id)) =>
+            {
+                back("giao đủ 7 mảnh Thất Sát Lệnh Bài")
+            }
+            10 => {
+                let shards = [
+                    ("51", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_1\trenemy02_1.lua"),
+                    ("52", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_2\trenemy02_2.lua"),
+                    ("53", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_3\trenemy02_3.lua"),
+                    ("54", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_4\trenemy02_4.lua"),
+                    ("55", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_5\trenemy02_5.lua"),
+                    ("56", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_6\trenemy02_6.lua"),
+                    ("57", r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_7\trenemy02_7.lua"),
+                ];
+                let got = shards.iter().filter(|(id, _)| has(id)).count();
+                let (_, script) = shards.iter().find(|(id, _)| !has(id)).copied().unwrap();
+                (
+                    self.target_or_fallback(cur_world, "Thất Sát Động", script, "Thất Sát Động"),
+                    format!("Vào Thất Sát Động thu thập mảnh Thất Sát Lệnh Bài ({got}/7)."),
+                )
+            }
+            20 if has("58") => back("giao Nhật Nguyệt Song Luân"),
+            20 if has("125") && has("126") => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原北区\天忍教\天忍教室外\npc\trnpc04\trnpc04.lua",
+                    "Đứa bé (rừng đông)",
+                    45,
+                    "Ngoài Thiên Nhẫn Giáo",
+                ),
+                "Trả Tiểu Hoàng cẩu và Tiểu Khôi la cho đứa bé đổi Nhật Nguyệt Song Luân.".into(),
+            ),
+            20 if step >= 50 && !has("125") => (
+                self.target_or_fallback(cur_world, 
+                    "Tiểu Hoàng cẩu",
+                    r"\script\中原北区\天忍教\天忍教室外\obj\trobj05\trobj05.lua",
+                    "Ngoài Thiên Nhẫn Giáo",
+                ),
+                "Tìm Tiểu Hoàng cẩu đi lạc gần quảng trường Thiên Nhẫn Giáo (0/1).".into(),
+            ),
+            20 if step >= 50 => (
+                self.target_or_fallback(cur_world, 
+                    "Tiểu Khôi la",
+                    r"\script\中原北区\天忍教\天忍教室外\obj\trobj06\trobj06.lua",
+                    "Ngoài Thiên Nhẫn Giáo",
+                ),
+                "Tìm Tiểu Khôi la đi lạc gần quảng trường Thiên Nhẫn Giáo (0/1).".into(),
+            ),
+            20 => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\中原北区\天忍教\天忍教室外\npc\trnpc04\trnpc04.lua",
+                    "Đứa bé (rừng đông)",
+                    45,
+                    "Ngoài Thiên Nhẫn Giáo",
+                ),
+                "Tìm đứa bé ở khu rừng phía đông quảng trường Thiên Nhẫn Giáo.".into(),
+            ),
+            30 if ["59", "60", "61", "62"].iter().all(|id| has(id)) => {
+                back("giao đủ 4 viên Bảo Thạch")
+            }
+            30 => {
+                let gems = [
+                    ("59", r"\script\西北南区\秦陵\秦始皇陵地下一层\npc\trenemy03_1\trenemy03_1.lua", "Bảo Thạch Cáp Huyết Hồng (1)"),
+                    ("60", r"\script\西北南区\秦陵\秦始皇陵地下一层\npc\trenemy03_2\trenemy03_2.lua", "Bảo Thạch Cáp Huyết Hồng (2)"),
+                    ("61", r"\script\西北南区\秦陵\秦始皇陵地下一层\npc\trenemy03_3\trenemy03_3.lua", "Bảo Thạch Tổ Mẫu Lục"),
+                    ("62", r"\script\西北南区\秦陵\秦陵\npc\trnpc06\trnpc06.lua", "Bảo Thạch Vân Mộng Tử"),
+                ];
+                let got = gems.iter().filter(|(id, ..)| has(id)).count();
+                let (id, script, name) = gems.iter().find(|(id, ..)| !has(id)).copied().unwrap();
+                let loc = if id == "62" {
+                    self.npc_or_fallback(cur_world, script, "Nông dân (Tần Lăng)", 7, "Ngoài Tần Lăng")
+                } else {
+                    self.target_or_fallback(cur_world, name, script, "Tần Thủy Hoàng Lăng tầng 1")
+                };
+                (
+                    loc,
+                    format!("Thu thập đủ 4 viên Bảo Thạch ({got}/4), còn thiếu {name}."),
+                )
+            }
+            40 if has("159") => back("giao mật thư gửi cho Tống quốc"),
+            40 => (
+                self.target_or_fallback(cur_world, 
+                    "Tỏa Vân Động (tên họ Liêu)",
+                    r"\script\西北南区\剑阁西北\锁云洞迷宫\npc\trenemy04_2\trenemy04_2.lua",
+                    "Tỏa Vân Động (Kiếm Các Tây Bắc)",
+                ),
+                "Vào Tỏa Vân Động (Kiếm Các Tây Bắc) đánh tên họ Liêu đoạt mật thư (0/1).".into(),
+            ),
+            50 if step >= 50 => back("báo đã cứu Phụng Hấp Như"),
+            50 => {
+                let floors = [
+                    ("160", r"\script\中原北区\汴京\铁塔迷宫1\npc\trenemy05_1\trenemy05_1.lua", r"\script\中原北区\汴京\铁塔迷宫1\obj\trobj01.lua", "Thiết Tháp tầng 1"),
+                    ("161", r"\script\中原北区\汴京\铁塔迷宫2\npc\trenemy05_2\trenemy05_2.lua", r"\script\中原北区\汴京\铁塔迷宫2\obj\trobj02.lua", "Thiết Tháp tầng 2"),
+                    ("162", r"\script\中原北区\汴京\铁塔迷宫3\npc\trenemy05_3\trenemy05_3.lua", r"\script\中原北区\汴京\铁塔迷宫3\obj\trobj03.lua", "Thiết Tháp tầng 3"),
+                ];
+                let (key_id, mob_s, obj_s, label) =
+                    floors.iter().find(|(id, ..)| !has(id)).copied().unwrap_or(floors[0]);
+                if !has(key_id) {
+                    (
+                        self.target_or_fallback(cur_world, label, mob_s, label),
+                        format!("Đánh vệ binh tại {label} lấy chìa khóa mở cơ quan cứu Phụng Hấp Như."),
+                    )
+                } else {
+                    (
+                        self.target_or_fallback(cur_world, label, obj_s, label),
+                        format!("Dùng chìa khóa mở cơ quan tại {label}."),
+                    )
+                }
+            }
+            60 if has("132") => back("giao Thiên Nhẫn Thánh Thư để xuất sư"),
+            60 if step >= 70 => {
+                if !has("102") {
+                    (
+                        self.target_or_fallback(cur_world, 
+                            "Độc Yết Vương (Thánh Động 2)",
+                            r"\script\中原北区\天忍教\天忍教圣洞2\npc\trenemy06_5\trenemy06_5.lua",
+                            "Thiên Nhẫn Thánh Động 2",
+                        ),
+                        "Xuống Thánh Động 2 đánh bại Độc Yết Vương lấy chìa khóa rương báu (0/1)."
+                            .into(),
+                    )
+                } else {
+                    (
+                        self.target_or_fallback(cur_world, 
+                            "Rương báu (Thánh Động 2)",
+                            r"\script\中原北区\天忍教\天忍教圣洞2\obj\trobj04.lua",
+                            "Thiên Nhẫn Thánh Động 2",
+                        ),
+                        "Mở rương báu ở Thánh Động 2 lấy Thiên Nhẫn Thánh Thư (0/1).".into(),
+                    )
+                }
+            }
+            60 if step >= 50 => (
+                self.target_or_fallback(cur_world, 
+                    "Thánh Động 1",
+                    r"\script\中原北区\天忍教\天忍教圣洞1\npc\trenemy06_1\trenemy06_1.lua",
+                    "Thiên Nhẫn Thánh Động 1",
+                ),
+                "Vào Thiên Nhẫn Thánh Động 1 đánh bại 4 thủ vệ lấy đủ 4 câu khẩu quyết xuống tầng 2."
+                    .into(),
+            ),
+            _ => {
+                let daggers = [
+                    ("127", r"\script\中原北区\汴京\汴京\npc\汴京_铁匠1对话.lua", "Khúc Thiết Tượng (Biện Kinh)", "Yểm Nhật"),
+                    ("128", r"\script\中原北区\汴京\汴京\npc\汴京_路人12孙秀才对话.lua", "Tôn Tú Tài (Biện Kinh)", "Đoạn Thủy"),
+                    ("129", r"\script\中原北区\汴京\汴京\npc\汴京_赌徒1对话.lua", "Sòng bạc (Biện Kinh)", "Đoản kiếm sòng bạc"),
+                    ("130", r"\script\中原北区\汴京\汴京\npc\汴京_路人14冬梅对话.lua", "Đông Mai (Biện Kinh)", "Khứ Tà"),
+                    ("131", r"\script\中原北区\汴京\汴京\npc\汴京_路人16乞丐对话.lua", "Ăn mày (Tướng Quốc Tự)", "Diệt Hồn"),
+                ];
+                let got = daggers.iter().filter(|(id, ..)| has(id)).count();
+                if got == daggers.len() {
+                    back("báo đã đủ 5 đoản kiếm để vào Thánh Động")
+                } else {
+                    let (_, script, npc, name) =
+                        daggers.iter().find(|(id, ..)| !has(id)).copied().unwrap();
+                    (
+                        self.npc_or_fallback(cur_world, script, npc, 37, npc),
+                        format!("Tìm đủ 5 thanh đoản kiếm tại Biện Kinh ({got}/5), thiếu {name}."),
+                    )
+                }
+            }
+        }
+    }
+
+    /// Next step of Côn Lôn quests (task 9).
+    fn kunlun_objective(
+        &self,
+        cur_world: i32,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        let step = stats.tasks.get(&9).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let count = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if ["112", "113", "114", "115", "116"].iter().all(|id| has(id)) => {
+                back("giao đủ 5 vị thuốc")
+            }
+            10 => {
+                let got = ["112", "113", "114", "115", "116"]
+                    .iter()
+                    .filter(|id| has(id))
+                    .count();
+                (
+                    self.target_or_fallback(cur_world, 
+                        "Dược Vương Cốc",
+                        r"\script\西北北区\药王谷\药王谷\npc\战斗_kll10_动物.lua",
+                        "Dược Vương Cốc",
+                    ),
+                    format!("Đánh quái tại Dược Vương Cốc tìm đủ 5 vị thuốc cho Tiểu Hàn ({got}/5)."),
+                )
+            }
+            20 if has("7") => back("giao xương đầu lạc đà"),
+            20 => (
+                self.target_or_fallback(cur_world, 
+                    "Thổ phỉ (Dược Vương Động 1)",
+                    r"\script\西北北区\药王谷\药王洞一层\npc\战斗_kll20_土匪.lua",
+                    "Dược Vương Động tầng 1",
+                ),
+                "Vào Dược Vương Động tầng 1 đánh thổ phỉ lấy xương đầu lạc đà (0/1).".into(),
+            ),
+            30 if count("111") >= 3 => back("giao 3 viên Dạ Minh Châu"),
+            30 => (
+                self.target_or_fallback(cur_world, 
+                    "Tuyết Báo Động tầng 1",
+                    r"\script\西北北区\药王谷\雪豹洞一层\npc\战斗_kll30_雪豹.lua",
+                    "Tuyết Báo Động tầng 1",
+                ),
+                format!(
+                    "Vào Tuyết Báo Động tầng 1 đánh tuyết báo lấy 3 viên Dạ Minh Châu ({}/3).",
+                    count("111")
+                ),
+            ),
+            40 if has("9") => back("giao Huyết Hồn Thần Kiếm"),
+            40 if has("212") => (
+                self.target_or_fallback(cur_world, 
+                    "Bảo rương (Kiến Tính Phong)",
+                    r"\script\西北北区\昆仑派\见性峰山洞\obj\捡拾_kll40_宝箱.lua",
+                    "Sơn động Kiến Tính Phong",
+                ),
+                "Đã có chìa khóa! Mở bảo rương trong sơn động Kiến Tính Phong lấy Huyết Hồn Thần Kiếm (0/1)."
+                    .into(),
+            ),
+            40 if step >= 20 => (
+                self.target_or_fallback(cur_world, 
+                    "Sơn tặc thủ lĩnh (Kiến Tính Phong)",
+                    r"\script\西北北区\昆仑派\见性峰山洞\npc\战斗_kll40_山贼首领.lua",
+                    "Sơn động Kiến Tính Phong",
+                ),
+                "Đánh bại sơn tặc thủ lĩnh lấy chìa khóa mở bảo rương (0/1).".into(),
+            ),
+            40 => (
+                self.target_or_fallback(cur_world, 
+                    "Sơn tặc tiểu đầu mục (Kiến Tính Phong)",
+                    r"\script\西北北区\昆仑派\见性峰山洞\npc\战斗_kll40_山贼小头目.lua",
+                    "Sơn động Kiến Tính Phong",
+                ),
+                "Vào sơn động Kiến Tính Phong đánh sơn tặc tiểu đầu mục.".into(),
+            ),
+            50 if has("10") => back("giao nắm tóc Băng Huyệt Quái Nhân"),
+            50 if step >= 127 => (
+                self.target_or_fallback(cur_world, 
+                    "Băng Huyệt Quái Nhân",
+                    r"\script\西北北区\昆仑派\冰穴山洞\npc\战斗_kll50_冰穴怪人.lua",
+                    "Băng Huyệt Sơn Động",
+                ),
+                "Đánh bại Băng Huyệt Quái Nhân lấy nắm tóc làm bằng chứng (0/1).".into(),
+            ),
+            50 => (
+                self.target_or_fallback(cur_world, 
+                    "Đại Tuyết Quái (Băng Huyệt)",
+                    r"\script\西北北区\昆仑派\冰穴山洞\npc\战斗_kll50_大雪怪01.lua",
+                    "Băng Huyệt Sơn Động",
+                ),
+                "Vào Băng Huyệt Sơn Động đánh Đại Tuyết Quái tìm chỗ ẩn náu của quái nhân.".into(),
+            ),
+            60 if has("16") => back("giao Ngũ Sắc Thạch để xuất sư"),
+            60 if ["11", "12", "13", "14", "15"].iter().all(|id| has(id)) => (
+                self.target_or_fallback(cur_world, 
+                    "Bảo rương (Lưu Tiên Động 6)",
+                    r"\script\西北北区\黄河源头\留仙洞六层\obj\捡拾_kll60_宝箱.lua",
+                    "Lưu Tiên Động tầng 6",
+                ),
+                "Đã đủ 5 chìa khóa! Mở bảo rương ở Lưu Tiên Động tầng 6 lấy Ngũ Sắc Thạch (0/1)."
+                    .into(),
+            ),
+            60 if step >= 20 => {
+                let keys = [
+                    ("11", r"\script\西北北区\黄河源头\留仙洞一层\npc\战斗_kll60_中原山贼首领.lua", "Lưu Tiên Động tầng 1", "Phục Hy tỏa"),
+                    ("12", r"\script\西北北区\黄河源头\留仙洞二层\npc\战斗_kll60_西南山贼首领.lua", "Lưu Tiên Động tầng 2", "khóa Viêm Đế"),
+                    ("13", r"\script\西北北区\黄河源头\留仙洞三层\npc\战斗_kll60_江南山贼首领.lua", "Lưu Tiên Động tầng 3", "khóa Thiếu Ngô"),
+                    ("14", r"\script\西北北区\黄河源头\留仙洞四层\npc\战斗_kll60_西北山贼首领.lua", "Lưu Tiên Động tầng 4", "chìa khóa tầng 4"),
+                    ("15", r"\script\西北北区\黄河源头\留仙洞五层\npc\战斗_kll60_山贼首领.lua", "Lưu Tiên Động tầng 5", "khóa Chuyên Húc"),
+                ];
+                let got = keys.iter().filter(|(id, ..)| has(id)).count();
+                let (_, script, floor, key_name) =
+                    keys.iter().find(|(id, ..)| !has(id)).copied().unwrap();
+                (
+                    self.target_or_fallback(cur_world, floor, script, floor),
+                    format!("Đánh sơn tặc thủ lĩnh tại {floor} lấy {key_name} ({got}/5 chìa khóa)."),
+                )
+            }
+            _ => (
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\西北北区\黄河源头\黄河源头\npc\路人_kll60_老者.lua",
+                    "Lão giả (Hoàng Hà Nguyên Đầu)",
+                    122,
+                    "Hoàng Hà Nguyên Đầu",
+                ),
+                "Đến Hoàng Hà Nguyên Đầu gặp lão giả nghe chỉ dẫn vào Lưu Tiên Động tìm 5 chìa khóa."
+                    .into(),
+            ),
+        }
+    }
+
     /// Next step of the Thúy Yên quest in progress (task 6).
     fn cuiyan_objective(
         &self,
+        cur_world: i32,
         tier_lv: i32,
         npc_vn: &str,
         return_loc: &str,
@@ -900,7 +2766,7 @@ impl QuestGuideIndex {
         let step = stats.tasks.get(&6).copied().unwrap_or(0) - tier_lv * 256;
         let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
         let at = |label: &str, base: &str, rel: &str, fallback: &str| {
-            let place = self.format_script_targets(&format!("{base}{rel}"), 6);
+            let place = self.format_script_targets(cur_world, &format!("{base}{rel}"), 6);
             format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
         };
         let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
@@ -1086,6 +2952,7 @@ impl QuestGuideIndex {
     /// Next step of the Võ Đang quest in progress (task 5).
     fn wudang_objective(
         &self,
+        cur_world: i32,
         tier_lv: i32,
         npc_vn: &str,
         return_loc: &str,
@@ -1097,7 +2964,7 @@ impl QuestGuideIndex {
         let step = stats.tasks.get(&5).copied().unwrap_or(0) - tier_lv * 256;
         let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
         let at = |label: &str, base: &str, rel: &str, fallback: &str| {
-            let place = self.format_script_targets(&format!("{base}{rel}"), 6);
+            let place = self.format_script_targets(cur_world, &format!("{base}{rel}"), 6);
             format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
         };
         let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
@@ -1182,18 +3049,18 @@ impl QuestGuideIndex {
                 "Đem 1 vạn lượng tặng Đặng gia tẩu ở phía bắc thành Tương Dương.".into(),
             ),
             50 => back("báo đã đem bạc cho dân nghèo"),
-            _ => self.wudang_graduation(stats, master()),
+            _ => self.wudang_graduation(cur_world, stats, master()),
         }
     }
 
     /// The three chests of the Võ Đang graduation quest. Each one has its own errand,
     /// and its progress is one byte of task 17.
-    fn wudang_graduation(&self, stats: &CharacterStats, master: String) -> (String, String) {
+    fn wudang_graduation(&self, cur_world: i32, stats: &CharacterStats, master: String) -> (String, String) {
         const XIANGYANG: &str = r"\script\中原南区\襄阳";
         let task17 = stats.tasks.get(&17).copied().unwrap_or(0);
         let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
         let at = |label: &str, script: String, fallback: &str| {
-            let place = self.format_script_targets(&script, 6);
+            let place = self.format_script_targets(cur_world, &script, 6);
             format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
         };
         let chest = |n: usize| {
@@ -1299,7 +3166,7 @@ impl QuestGuideIndex {
                 push("active", title, qingfeng(), "Trả thùng gỗ cho Tiểu đạo sĩ Thanh Phong.");
             } else {
                 let foe = self
-                    .format_script_targets(r"\script\中原南区\武当派\井底迷宫\npc\wdenemy01\wdenemy01.lua", 6)
+                    .format_script_targets(cur_world, r"\script\中原南区\武当派\井底迷宫\npc\wdenemy01\wdenemy01.lua", 6)
                     .unwrap_or_else(|| "đáy giếng Ma Châm".into());
                 push("active", title, format!("Quái đáy giếng: {foe}"), "Nhảy xuống giếng Ma Châm cạnh Thanh Phong, đánh quái tìm thùng gỗ (0/1).");
             }
@@ -1390,7 +3257,7 @@ impl QuestGuideIndex {
         // 2. Nhập môn phái (cấp 10) hoặc Chuỗi nhiệm vụ môn phái 10x-60x
         if stats.faction.is_empty() {
             let candidates: &[(&str, &str)] = match (stats.series, stats.sex) {
-                (0, _) => &[("Thiếu Lâm / Thiên Vương", "少林"), ("Thiên Vương Bang", "天王")],
+                (0, _) => &[("Thiếu Lâm", "少林"), ("Thiên Vương Bang", "天王")],
                 (1, _) => &[("Đường Môn", "唐门"), ("Ngũ Độc Giáo", "五毒")],
                 (2, _) => &[("Nga Mi", "峨嵋"), ("Thúy Yên Môn", "翠烟")],
                 (3, _) => &[("Cái Bang", "丐帮"), ("Thiên Nhẫn Giáo", "天忍")],
@@ -1430,16 +3297,21 @@ impl QuestGuideIndex {
             });
         }
 
+        // Dã Tẩu (seasonnpc / tasklink)
+        self.push_datau_entry(cur_world, stats, &mut entries);
+
         // Hoàng Kim / Sơ nhập — Long Ngũ (đầy đủ từng bước Uworld1000 + mốc Uworld1001..1003)
         let u1000 = stats.tasks.get(&1000).copied().unwrap_or(0);
         let u1065 = stats.tasks.get(&1065).copied().unwrap_or(0);
         let u1001 = stats.tasks.get(&1001).copied().unwrap_or(0);
         let u1002 = stats.tasks.get(&1002).copied().unwrap_or(0);
         let u1003 = stats.tasks.get(&1003).copied().unwrap_or(0);
-        let long_wu_key = norm_script(r"\script\task\newtask\education\路人_龙五.lua");
         let long_wu_loc = self
-            .by_script
-            .get(&long_wu_key)
+            .find_preferred_npc_loc(
+                cur_world,
+                r"\script\task\newtask\education\路人_龙五.lua",
+                53,
+            )
             .map(|l| self.format_npc_location(cur_world, l, "Long Ngũ", Some(53)))
             .unwrap_or_else(|| format!("Long Ngũ — {} (202, 198)", self.world_label(53)));
         let wushi_loc = self
@@ -2071,6 +3943,7 @@ impl QuestGuideIndex {
                         .unwrap_or_else(|| format!("{} — {}", tier.npc_vn, self.world_label(line.hq_world)));
                     let (status, location, desc) = if in_progress {
                         let (loc, d) = self.active_sect_objective(
+                            cur_world,
                             line.id,
                             tier_lv,
                             tier.npc_vn,
@@ -2125,6 +3998,200 @@ impl QuestGuideIndex {
         out.push_str("quests_end\n");
         out
     }
+
+    /// Resolve a safe server-side teleport destination `(world_id, mps_x, mps_y)` for `quest_title`.
+    /// Never trusts client coordinates; always redirects indoor targets to an outdoor entrance.
+    pub fn resolve_teleport_target(
+        &self,
+        cur_world: i32,
+        stats: &CharacterStats,
+        quest_title: &str,
+    ) -> Option<(i32, i32, i32)> {
+        self.resolve_teleport_target_choice(cur_world, stats, quest_title, 0)
+    }
+
+    /// Resolve a specific `" · "`-separated destination option (`choice_idx`) for `quest_title`.
+    pub fn resolve_teleport_target_choice(
+        &self,
+        cur_world: i32,
+        stats: &CharacterStats,
+        quest_title: &str,
+        choice_idx: usize,
+    ) -> Option<(i32, i32, i32)> {
+        let entries = self.build_entries(cur_world, stats);
+        let entry = entries.iter().find(|e| {
+            e.title == quest_title
+                && e.status != "done"
+                && !(e.status == "locked"
+                    && e.title.starts_with("Nhiệm vụ ")
+                    && e.desc.starts_with("Cần đạt cấp "))
+        })?;
+
+        let segments: Vec<&str> = entry.location.split(" · ").collect();
+        let (segment, coord_idx) = if segments.len() >= 2 {
+            (
+                segments
+                    .get(choice_idx % segments.len())
+                    .copied()
+                    .unwrap_or(&entry.location),
+                0,
+            )
+        } else {
+            (
+                segments.first().copied().unwrap_or(&entry.location),
+                choice_idx,
+            )
+        };
+
+        let all_coords = self.parse_all_world_coords(segment);
+        if !all_coords.is_empty() {
+            let (matched_world, hx, hy) = all_coords[coord_idx % all_coords.len()];
+            if self.indoor_worlds.contains(&matched_world) && cur_world != matched_world {
+                let doors = self.incoming_doors.get(&matched_world)?;
+                let &(src_world, door_x, door_y, _, _) =
+                    doors.iter().find(|d| d.3).or_else(|| doors.first())?;
+                return Some((src_world, door_x, door_y));
+            }
+            return Some((matched_world, hx * 256 + 128, hy * 512 + 256));
+        }
+
+        let wid = self.parse_first_world_name(segment)?;
+        if self.indoor_worlds.contains(&wid) && cur_world != wid {
+            let doors = self.incoming_doors.get(&wid)?;
+            let &(src_world, door_x, door_y, _, _) =
+                doors.iter().find(|d| d.3).or_else(|| doors.first())?;
+            return Some((src_world, door_x, door_y));
+        }
+        let &(sx, sy) = self.world_spawns.get(&wid)?;
+        Some((wid, sx, sy))
+    }
+
+    fn parse_first_world_name(&self, location: &str) -> Option<i32> {
+        let loc_low = location.to_lowercase();
+        let mut names: Vec<(i32, String)> = self
+            .world_names
+            .iter()
+            .filter(|(_, n)| !n.trim().is_empty())
+            .map(|(&wid, n)| (wid, n.to_lowercase()))
+            .collect();
+        names.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+
+        let mut best: Option<(usize, usize, i32)> = None;
+        for (wid, name_low) in &names {
+            if let Some(start) = loc_low.find(name_low.as_str()) {
+                let cand = (start, name_low.len(), *wid);
+                let replace = match best {
+                    None => true,
+                    Some(prev) => cand.0 < prev.0 || (cand.0 == prev.0 && cand.1 > prev.1),
+                };
+                if replace {
+                    best = Some(cand);
+                }
+            }
+        }
+        best.map(|(_, _, wid)| wid)
+    }
+
+    fn parse_all_world_coords(&self, location: &str) -> Vec<(i32, i32, i32)> {
+        let loc_low = location.to_lowercase();
+        let mut names: Vec<(i32, String)> = self
+            .world_names
+            .iter()
+            .filter(|(_, n)| !n.trim().is_empty())
+            .map(|(&wid, n)| (wid, n.to_lowercase()))
+            .collect();
+        names.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+
+        let parse_pair = |inner: &str| -> Option<(i32, i32)> {
+            let mut parts = inner.split(['/', ',']);
+            if let (Some(xs), Some(ys), None) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(hx), Ok(hy)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) {
+                    if hx > 0 && hy > 0 {
+                        return Some((hx, hy));
+                    }
+                }
+            }
+            None
+        };
+
+        let mut best: Option<(usize, usize, i32, Vec<(i32, i32)>)> = None;
+        for (wid, name_low) in &names {
+            let mut from = 0;
+            while let Some(rel) = loc_low[from..].find(name_low.as_str()) {
+                let start = from + rel;
+                let end = start + name_low.len();
+                let mut cursor = &loc_low[end..];
+                let mut coords = Vec::new();
+                // Allow optional non-coord parenthesized map qualifier before the first coord.
+                loop {
+                    let skipped = cursor.trim_start_matches(|c: char| {
+                        c.is_whitespace() || c == ':' || c == '-' || c == '—' || c == '·'
+                    });
+                    let Some(rest) = skipped.strip_prefix('(') else {
+                        break;
+                    };
+                    let Some(close) = rest.find(')') else {
+                        break;
+                    };
+                    if let Some(pair) = parse_pair(&rest[..close]) {
+                        coords.push(pair);
+                        cursor = &rest[close + 1..];
+                        break;
+                    }
+                    cursor = &rest[close + 1..];
+                }
+                if !coords.is_empty() {
+                    // Collect subsequent consecutive `(x, y)` pairs separated by whitespace, `,`, or `;`.
+                    loop {
+                        let skipped = cursor.trim_start_matches(|c: char| {
+                            c.is_whitespace() || c == ',' || c == ';'
+                        });
+                        let Some(rest) = skipped.strip_prefix('(') else {
+                            break;
+                        };
+                        let Some(close) = rest.find(')') else {
+                            break;
+                        };
+                        let Some(pair) = parse_pair(&rest[..close]) else {
+                            break;
+                        };
+                        coords.push(pair);
+                        cursor = &rest[close + 1..];
+                    }
+                    let cand = (start, name_low.len(), *wid, coords);
+                    let replace = match &best {
+                        None => true,
+                        Some(prev) => cand.0 < prev.0 || (cand.0 == prev.0 && cand.1 > prev.1),
+                    };
+                    if replace {
+                        best = Some(cand);
+                    }
+                    break;
+                }
+                from = end;
+            }
+        }
+        best.map(|(_, _, wid, pts)| pts.into_iter().map(|(hx, hy)| (wid, hx, hy)).collect())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    fn parse_first_world_coord(&self, location: &str) -> Option<(i32, i32, i32)> {
+        self.parse_all_world_coords(location).into_iter().next()
+    }
+}
+
+/// Maps where Thần Hành Phù is forbidden, matching `data/server/script/item/ib/shenxingfu.lua`
+/// plus Tẩy Tủy Đảo (`242..=248`, matching `disabled_use_town_p`).
+pub fn is_shenxingfu_forbidden_world(world_id: i32) -> bool {
+    (375..=395).contains(&world_id)
+        || (416..=511).contains(&world_id)
+        || (208..=223).contains(&world_id)
+        || matches!(
+            world_id,
+            44 | 175 | 197 | 242..=248 | 336..=339 | 341 | 342 | 1009
+        )
 }
 
 #[cfg(test)]
@@ -3026,10 +5093,21 @@ mod tests {
 
         stats.tasks.insert(5, 40 * 256 + 20);
         stats.event_items.insert("163".into(), 1);
+        // In Kê Quán động (91), each of the 5 tigers has its own distinct indoor coordinate.
         let mut seen = std::collections::HashSet::new();
         for (bits, count) in [(0, 0), (1, 1), (3, 2), (7, 3), (15, 4)] {
             stats.task_temps.insert(16, bits);
-            let entries = idx.build_entries(81, &stats);
+            let q_out = idx
+                .build_entries(81, &stats)
+                .into_iter()
+                .find(|e| e.title.contains("cấp 40"))
+                .unwrap();
+            assert!(
+                q_out.location.contains("Cửa vào ") && q_out.location.contains("Kê Quán động"),
+                "expected outdoor doorway from world 81: {}",
+                q_out.location
+            );
+            let entries = idx.build_entries(91, &stats);
             let q = entries.iter().find(|e| e.title.contains("cấp 40")).unwrap();
             assert!(q.desc.contains(&format!("({count}/5)")), "{}", q.desc);
             seen.insert(q.location.clone());
@@ -3081,5 +5159,511 @@ mod tests {
         assert!(find_in(232, &stats, "Võ Đang cấp 90").unwrap().location.contains("Lôi Quyết"));
         stats.tasks.insert(129, 255);
         assert!(find(&stats, "Võ Đang cấp 90").is_none());
+    }
+
+    #[test]
+    fn shenxingfu_forbidden_world_matches_script_rules() {
+        for forbidden in [44, 175, 197, 210, 223, 242, 248, 336, 339, 341, 342, 375, 387, 395, 416, 511, 1009] {
+            assert!(is_shenxingfu_forbidden_world(forbidden), "expected forbidden: {forbidden}");
+        }
+        for allowed in [1, 11, 20, 37, 53, 78, 80, 81, 99, 100, 101, 103, 154, 162, 174, 176, 193] {
+            assert!(!is_shenxingfu_forbidden_world(allowed), "expected allowed: {allowed}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn resolve_teleport_target_parses_longest_world_name_and_redirects_indoor() {
+        let Some((_root, tables, mut idx)) = build_index_for_worlds(&[53, 81, 86]) else { return };
+        // Ensure longest-name tie-break works even when a prefix world name exists.
+        idx.world_names.insert(9001, "Đỉnh Thử Nghiệm".into());
+        idx.world_names.insert(9002, "Đỉnh Thử Nghiệm Tây".into());
+        assert_eq!(
+            idx.parse_first_world_coord("Đánh quái tại Đỉnh Thử Nghiệm Tây (244, 187)"),
+            Some((9002, 244, 187))
+        );
+        // Real MapList entry also resolves longest match over shorter prefix.
+        assert_eq!(
+            idx.parse_first_world_coord("Đánh quái tại Phục Ngưu Sơn Tây (244, 187)"),
+            Some((41, 244, 187))
+        );
+        assert_eq!(
+            idx.parse_first_world_coord("Gặp NPC — Ba Lăng Huyện (202 / 198)"),
+            Some((53, 202, 198))
+        );
+
+        // Synthetic indoor map redirects to its outdoor entrance.
+        idx.world_names.insert(9003, "Phòng Bí Mật".into());
+        idx.indoor_worlds.insert(9003);
+        idx.incoming_doors
+            .insert(9003, vec![(53, 51840, 101376, true, 12)]);
+        let mut indoor_only = QuestGuideIndex {
+            by_script: HashMap::new(),
+            all_by_script: HashMap::new(),
+            by_world_suffix: Vec::new(),
+            indoor_worlds: idx.indoor_worlds.clone(),
+            door_edges: idx.door_edges.clone(),
+            incoming_doors: idx.incoming_doors.clone(),
+            world_names: idx.world_names.clone(),
+            world_spawns: idx.world_spawns.clone(),
+            shop_npcs: HashMap::new(),
+            world_monster_spots: HashMap::new(),
+            datau_tables: DatauTables::default(),
+        };
+        indoor_only.by_script.insert(
+            norm_script(r"\script\task\newtask\education\路人_龙五.lua"),
+            NpcLoc {
+                world: 9003,
+                x: 1000,
+                y: 2000,
+                name: "Long Ngũ".into(),
+            },
+        );
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 1;
+        // Level-locked sect quest must be rejected by resolve_teleport_target.
+        stats.faction = "wudang".into();
+        stats.tasks.insert(5, 20 * 256);
+        assert_eq!(
+            idx.resolve_teleport_target(53, &stats, "Nhiệm vụ Võ Đang cấp 20"),
+            None
+        );
+        // Outdoor ready sect quest resolves to its map coords when level is met.
+        stats.level = 20;
+        let tp_wudang = idx.resolve_teleport_target(53, &stats, "Nhiệm vụ Võ Đang cấp 20");
+        assert!(tp_wudang.is_some(), "expected resolved coords for Võ Đang lv20");
+        // Done/non-existent quest title returns None.
+        assert_eq!(
+            idx.resolve_teleport_target(53, &stats, "Nhiệm vụ không tồn tại"),
+            None
+        );
+        // Indoor quest target redirects to outdoor entrance on map 53.
+        assert_eq!(
+            indoor_only.resolve_teleport_target(81, &stats, "Nhập môn phái (Cấp 10)"),
+            idx.resolve_teleport_target(81, &stats, "Nhập môn phái (Cấp 10)")
+        );
+        let indoor_dest = indoor_only.parse_first_world_coord("Phòng Bí Mật (10, 20)").unwrap();
+        assert_eq!(indoor_dest.0, 9003);
+        let redirected = indoor_only.incoming_doors.get(&9003).unwrap()[0];
+        assert_eq!((redirected.0, redirected.1, redirected.2), (53, 51840, 101376));
+
+        // When player is OUTSIDE indoor map 9003, resolve_teleport_target redirects to entrance on 53.
+        let mut indoor_quest = indoor_only;
+        indoor_quest.world_names.insert(9003, "Phòng Bí Mật".into());
+        indoor_quest.datau_tables = DatauTables {
+            findmaps: DatauTab::parse("TaskID\tMapID\tTaskInfo1\tNum\tMapType\n4001\t9003\tPhòng Bí Mật\t5\t1"),
+            ..Default::default()
+        };
+        let mut dt = CharacterStats::new_wood(&tables);
+        dt.tasks.insert(1028, 1);
+        dt.tasks.insert(1020, 3);
+        dt.tasks.insert(1021, 4);
+        dt.tasks.insert(1030, 2);
+        dt.tasks.insert(1031, 9003);
+        dt.tasks.insert(1032, (5 << 8) | 1);
+        dt.tasks.insert(1025, 1);
+        let outside_tp = indoor_quest.resolve_teleport_target(53, &dt, "Nhiệm vụ Dã Tẩu (Chuỗi 3)");
+        assert_eq!(outside_tp, Some((53, 202 * 256 + 128, 198 * 512 + 256)));
+        // When player is ALREADY INSIDE indoor map 9003, allow direct teleport inside 9003.
+        indoor_quest.world_spawns.insert(9003, (12800, 25600));
+        let inside_tp = indoor_quest.resolve_teleport_target(9003, &dt, "Nhiệm vụ Dã Tẩu (Chuỗi 3)");
+        assert_eq!(inside_tp, Some((9003, 12928, 25856)));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn datau_guide_covers_all_task_types_and_findmaps_teleport() {
+        let Some((root, tables, idx)) = build_index_for_worlds(&[1, 53, 78, 193]) else { return };
+        let catalog = crate::item::ItemCatalog::load(&root);
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        // Not started -> no Dã Tẩu entry
+        assert!(
+            idx.build_entries(53, &stats)
+                .iter()
+                .all(|e| !e.title.contains("Dã Tẩu"))
+        );
+
+        // Course 2 -> ready to claim reward at Dã Tẩu
+        stats.tasks.insert(1028, 2);
+        stats.tasks.insert(1020, (1 << 16) | (2 << 8) | 5); // 400 + 40 + 5 = 445
+        let ready = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title == "Nhiệm vụ Dã Tẩu (Chuỗi 445)")
+            .expect("datau ready entry");
+        assert_eq!(ready.status, "ready");
+        assert!(ready.location.contains("Dã Tẩu"));
+        assert!(idx.resolve_teleport_target(53, &stats, &ready.title).is_some());
+
+        // Type 1: buygoods (row 2 -> Tiệm Thợ rèn Tương Dương, Thanh Phong Kiếm (Kim))
+        stats.tasks.insert(1028, 1);
+        stats.tasks.insert(1021, 1);
+        stats.tasks.insert(1030, 2);
+        let t1 = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 1");
+        assert_eq!(t1.status, "active");
+        assert!(t1.location.contains("Tương Dương"), "t1 loc: {}", t1.location);
+        let smith = idx.shop_npcs.get(&(78, "smith")).expect("Tương Dương smith NPC indexed");
+        let (sx, sy) = vl1_coord(smith.x, smith.y);
+        assert!(
+            t1.location.contains(&format!("({sx}, {sy})")),
+            "expected live smith coords ({sx}, {sy}) in t1 loc: {}",
+            t1.location
+        );
+        assert_eq!(
+            idx.resolve_teleport_target(53, &stats, &t1.title),
+            Some((78, sx * 256 + 128, sy * 512 + 256))
+        );
+        // Once the matching item is in the bag, buygoods switches to ready (1/1) and routes to Dã Tẩu.
+        let mut sword = catalog
+            .make_lua_item(0, 0, 0, 3, 0, 901_001)
+            .expect("Thanh Phong Kiếm (0,0,0,lv3,Kim) must exist");
+        sword.level = 3;
+        sword.series = 0;
+        stats.bag.push(sword.clone());
+        let t1_ready = idx
+            .build_entries(78, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 1 ready");
+        assert_eq!(t1_ready.status, "ready");
+        assert!(t1_ready.desc.contains("(1/1)"), "t1 ready desc: {}", t1_ready.desc);
+        assert!(t1_ready.location.contains("Dã Tẩu"), "t1 ready loc: {}", t1_ready.location);
+        assert_eq!(
+            idx.resolve_teleport_target(78, &stats, &t1_ready.title).map(|t| t.0),
+            Some(78)
+        );
+        // From a map without Dã Tẩu (193 Vũ Di Sơn), routes to Ba Lăng Huyện (53).
+        assert_eq!(
+            idx.resolve_teleport_target(193, &stats, &t1_ready.title).map(|t| t.0),
+            Some(53)
+        );
+        stats.bag.clear();
+
+        // Type 2: findgoods
+        stats.tasks.insert(1021, 2);
+        stats.tasks.insert(1030, 2);
+        let t2 = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 2");
+        assert!(t2.desc.contains("Tìm vật phẩm:"), "t2 desc: {}", t2.desc);
+
+        // Type 3: showgoods
+        stats.tasks.insert(1021, 3);
+        stats.tasks.insert(1030, 2);
+        let t3 = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 3");
+        assert!(t3.desc.contains("tăng sinh lực"), "t3 desc: {}", t3.desc);
+        let mut hp_item = sword;
+        hp_item.magic.push(crate::item::MagicLine {
+            attr_id: 85,
+            val: 25,
+            param3: 0,
+        });
+        stats.bag.push(hp_item);
+        let t3_ready = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 3 ready");
+        assert_eq!(t3_ready.status, "ready");
+        assert!(t3_ready.desc.contains("(1/1)"), "t3 ready desc: {}", t3_ready.desc);
+        stats.bag.clear();
+
+        // Type 4: findmaps (hunting map 193 Vũ Di Sơn, 1/5 -> warp to 193; 5/5 -> return to Dã Tẩu)
+        stats.tasks.insert(1021, 4);
+        stats.tasks.insert(1030, 2);
+        stats.tasks.insert(1031, 193);
+        stats.tasks.insert(1032, (5 << 8) | 1);
+        stats.tasks.insert(1025, 1);
+        let t4_hunt = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 4 hunt");
+        assert_eq!(t4_hunt.status, "active");
+        assert!(t4_hunt.desc.contains("(1/5)"), "t4 desc: {}", t4_hunt.desc);
+        assert!(
+            t4_hunt.location.contains("Bãi quái — "),
+            "expected monster spot label in t4 loc: {}",
+            t4_hunt.location
+        );
+        let spot = *idx.world_monster_spots.get(&193).expect("world 193 monster spot");
+        let (mx, my) = vl1_coord(spot.0, spot.1);
+        let tp_hunt = idx
+            .resolve_teleport_target(53, &stats, &t4_hunt.title)
+            .expect("findmaps teleport to hunting map");
+        assert_eq!(tp_hunt, (193, mx * 256 + 128, my * 512 + 256));
+
+        stats.tasks.insert(1025, 5);
+        let t4_done = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 4 done");
+        assert_eq!(t4_done.status, "ready");
+        assert!(t4_done.location.contains("Dã Tẩu"), "t4 done loc: {}", t4_done.location);
+        let tp_ret = idx
+            .resolve_teleport_target(193, &stats, &t4_done.title)
+            .expect("findmaps return teleport");
+        assert_eq!(tp_ret.0, 53);
+
+        // Type 5: upground
+        stats.tasks.insert(1021, 5);
+        stats.tasks.insert(1030, 2);
+        stats.tasks.insert(1033, stats.level);
+        stats.tasks.insert(1034, (stats.exp % 100_000) as i32);
+        stats.tasks.insert(2574, (stats.exp / 100_000) as i32);
+        let t5 = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 5");
+        assert!(t5.desc.contains("Kinh nghiệm"), "t5 desc: {}", t5.desc);
+
+        // Type 6: worldmaps
+        stats.tasks.insert(1021, 6);
+        stats.tasks.insert(1030, 2);
+        stats.tasks.insert(1027, 0);
+        let t6 = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("Dã Tẩu"))
+            .expect("type 6");
+        assert!(t6.desc.contains("Sơn Hà Xã Tắc"), "t6 desc: {}", t6.desc);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn seven_sects_detailed_objectives_resolve_live_targets() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[
+            11, 13, 21, 25, 37, 45, 50, 53, 59, 60, 80, 103, 111, 115, 131, 183, 193,
+        ]) else {
+            return;
+        };
+
+        let cases: &[(&str, i32, i32, &str, &str)] = &[
+            ("tianwang", 3, 10, "Kê Huyết Thạch", "Thiên Vương Đảo Sơn Động"),
+            ("shaolin", 7, 10, "Kim Liên Hoa", "Mộc Nhân Hạng"),
+            ("tangmen", 2, 10, "Thục Tú", "Thành Đô"),
+            ("emei", 1, 10, "nửa gương đồng", "Nga Mi"),
+            ("gaibang", 8, 10, "4 loại rượu", "Dương Châu"),
+            ("tianren", 4, 10, "Thất Sát Lệnh Bài", "Thất Sát Động"),
+            ("kunlun", 9, 10, "vị thuốc", "Dược Vương Cốc"),
+        ];
+
+        for &(faction, task_id, tier, desc_kw, loc_kw) in cases {
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.level = tier;
+            stats.faction = faction.into();
+            stats.tasks.insert(task_id, tier * 256 + 10);
+            let entries = idx.build_entries(53, &stats);
+            let q = entries
+                .iter()
+                .find(|e| e.title.contains(&format!("cấp {tier}")) && e.status == "active")
+                .unwrap_or_else(|| panic!("missing active {faction} lv{tier}"));
+            assert!(
+                q.desc.contains(desc_kw),
+                "{faction} lv{tier} unexpected desc: {}",
+                q.desc
+            );
+            assert!(
+                q.location.contains(loc_kw),
+                "{faction} lv{tier} unexpected loc: {}",
+                q.location
+            );
+            assert!(
+                !q.desc.contains("Đang thực hiện nhiệm vụ cấp"),
+                "{faction} lv{tier} still using generic fallback: {}",
+                q.desc
+            );
+        }
+
+        // Verify live monster coord resolution & teleport on loaded maps (Mộc Nhân Hạng 111 / Thất Sát Động 50 / Dương Châu 80)
+        let mut sl = CharacterStats::new_wood(&tables);
+        sl.level = 10;
+        sl.faction = "shaolin".into();
+        sl.tasks.insert(7, 10 * 256 + 10);
+        let sl_q = idx
+            .build_entries(103, &sl)
+            .into_iter()
+            .find(|e| e.title.contains("Thiếu Lâm cấp 10"))
+            .expect("shaolin lv10");
+        assert!(sl_q.location.contains('('), "shaolin lv10 missing live coords: {}", sl_q.location);
+        assert!(
+            idx.resolve_teleport_target(103, &sl, &sl_q.title).is_some(),
+            "shaolin lv10 should resolve teleport target from {}",
+            sl_q.location
+        );
+
+        let mut gb = CharacterStats::new_wood(&tables);
+        gb.level = 10;
+        gb.faction = "gaibang".into();
+        gb.tasks.insert(8, 10 * 256 + 10);
+        let gb_q = idx
+            .build_entries(115, &gb)
+            .into_iter()
+            .find(|e| e.title.contains("Cái Bang cấp 10"))
+            .expect("gaibang lv10");
+        assert!(gb_q.location.contains("Dương Châu ("), "gaibang lv10 missing live coords: {}", gb_q.location);
+        assert_eq!(
+            idx.resolve_teleport_target(115, &gb, &gb_q.title).map(|t| t.0),
+            Some(80)
+        );
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn resolve_teleport_target_choice_distinguishes_metal_sects() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[53]) else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.series = 0; // Hệ Kim: Thiếu Lâm · Thiên Vương Bang
+        stats.level = 10;
+        stats.faction.clear();
+
+        let entry = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title == "Nhập môn phái (Cấp 10)")
+            .expect("join sect entry");
+        assert!(
+            entry.location.contains("Thiếu Lâm:") && entry.location.contains("Thiên Vương Bang:"),
+            "unexpected metal sect location: {}",
+            entry.location
+        );
+        assert!(
+            !entry.location.contains("Thiếu Lâm / Thiên Vương"),
+            "old combined label should be replaced: {}",
+            entry.location
+        );
+        let tp0 = idx
+            .resolve_teleport_target_choice(53, &stats, "Nhập môn phái (Cấp 10)", 0)
+            .expect("choice 0 (Thiếu Lâm)");
+        let tp1 = idx
+            .resolve_teleport_target_choice(53, &stats, "Nhập môn phái (Cấp 10)", 1)
+            .expect("choice 1 (Thiên Vương Bang)");
+        assert_ne!(tp0, tp1, "Thiếu Lâm and Thiên Vương Sứ giả must resolve to distinct coords");
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn resolve_teleport_target_choice_distinguishes_fire_sects() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[53]) else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.series = 3; // Hệ Hỏa: Cái Bang · Thiên Nhẫn Giáo
+        stats.level = 10;
+        stats.faction.clear();
+
+        let entry = idx
+            .build_entries(53, &stats)
+            .into_iter()
+            .find(|e| e.title == "Nhập môn phái (Cấp 10)")
+            .expect("join sect entry");
+        assert!(
+            entry.location.contains("Cái Bang:") && entry.location.contains("Thiên Nhẫn Giáo:"),
+            "unexpected fire sect location: {}",
+            entry.location
+        );
+        let tp0 = idx
+            .resolve_teleport_target_choice(53, &stats, "Nhập môn phái (Cấp 10)", 0)
+            .expect("choice 0 (Cái Bang)");
+        let tp1 = idx
+            .resolve_teleport_target_choice(53, &stats, "Nhập môn phái (Cấp 10)", 1)
+            .expect("choice 1 (Thiên Nhẫn Giáo)");
+        assert_eq!(tp0.0, 53);
+        assert_eq!(tp1.0, 53);
+        assert_ne!(tp0, tp1, "Cái Bang and Thiên Nhẫn Sứ giả must resolve to distinct coords");
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn indoor_monster_quest_shows_outdoor_doorway_outside_and_monster_coords_inside() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[59, 60, 65]) else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.series = 0;
+        stats.level = 10;
+        stats.faction = "tianwang".into();
+        stats.tasks.insert(3, 10 * 256 + 10);
+
+        let q_out = idx
+            .build_entries(59, &stats)
+            .into_iter()
+            .find(|e| e.title == "Nhiệm vụ Thiên Vương Bang cấp 10")
+            .expect("tianwang lv10 outside");
+        assert!(
+            q_out.location.contains("Cửa vào ") && q_out.location.contains("Thiên Vương Đảo ("),
+            "expected outdoor doorway when outside cave 65, got: {}",
+            q_out.location
+        );
+        assert_eq!(
+            idx.resolve_teleport_target(59, &stats, &q_out.title).map(|t| t.0),
+            Some(59)
+        );
+
+        let q_in = idx
+            .build_entries(65, &stats)
+            .into_iter()
+            .find(|e| e.title == "Nhiệm vụ Thiên Vương Bang cấp 10")
+            .expect("tianwang lv10 inside");
+        assert!(
+            !q_in.location.contains("Cửa vào ") && q_in.location.contains('('),
+            "expected indoor monster coords when inside cave 65, got: {}",
+            q_in.location
+        );
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn resolve_teleport_target_choice_cycles_multiple_coords_in_single_location() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[81, 90]) else { return };
+        let parsed = idx.parse_all_world_coords(
+            "Quái giữ Họa Mi thảo: Phục Ngưu Sơn Đông (202, 207), (217, 191), (217, 198)",
+        );
+        assert_eq!(
+            parsed,
+            vec![(90, 202, 207), (90, 217, 191), (90, 217, 198)]
+        );
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 30;
+        stats.faction = "wudang".into();
+        stats.tasks.insert(5, 30 * 256 + 10);
+
+        let entry = idx
+            .build_entries(90, &stats)
+            .into_iter()
+            .find(|e| e.title == "Nhiệm vụ Võ Đang cấp 30")
+            .expect("wudang lv30 entry");
+        let pts = idx.parse_all_world_coords(&entry.location);
+        assert!(
+            pts.len() >= 2,
+            "expected multiple coords for Võ Đang lv30, got: {}",
+            entry.location
+        );
+
+        let tp0 = idx
+            .resolve_teleport_target_choice(90, &stats, &entry.title, 0)
+            .expect("choice 0");
+        let tp1 = idx
+            .resolve_teleport_target_choice(90, &stats, &entry.title, 1)
+            .expect("choice 1");
+        let tp2 = idx
+            .resolve_teleport_target_choice(90, &stats, &entry.title, 2)
+            .expect("choice 2");
+        let tp_wrap = idx
+            .resolve_teleport_target_choice(90, &stats, &entry.title, pts.len())
+            .expect("wrapped choice");
+        assert_ne!(tp0, tp1);
+        assert_ne!(tp1, tp2);
+        assert_eq!(tp0, tp_wrap);
     }
 }

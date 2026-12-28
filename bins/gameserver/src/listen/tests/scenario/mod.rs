@@ -189,6 +189,8 @@ impl ScenarioWorld {
             root: Mutex::new(root),
             loaded_worlds: Default::default(),
             indoor_worlds: Default::default(),
+            real_regions: Default::default(),
+            playable_cache: Default::default(),
             revive_positions: Default::default(),
             default_revive: Default::default(),
             npcs: Default::default(),
@@ -282,6 +284,7 @@ impl ScenarioWorld {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: cfg.team_id,
             is_simbot: false,
         };

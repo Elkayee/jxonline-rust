@@ -3970,6 +3970,7 @@ mod tests {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         };
@@ -5121,6 +5122,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             }
@@ -5270,6 +5272,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             };
@@ -5804,6 +5807,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             }
@@ -5943,6 +5947,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         };
@@ -6107,6 +6112,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             };

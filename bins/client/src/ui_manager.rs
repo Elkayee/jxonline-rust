@@ -56,6 +56,7 @@ impl UiLayer {
 pub enum UiSurfaceKind {
     TopHud,
     Minimap,
+    QuestTracker,
     Chat,
     BottomHud,
     AutoBar,

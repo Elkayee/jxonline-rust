@@ -397,10 +397,10 @@ pub fn display_map_name_str(raw: &str) -> String {
         "正殿" => "Chính Điện".to_string(),
         "左偏殿" => "Tả Thiên Điện".to_string(),
         "百花厅" => "Bách Hoa Sảnh".to_string(),
-        "天忍教室内1" => "Thiên Nhẫn (Tầng 1)".to_string(),
-        "天忍教室内左2" => "Thiên Nhẫn (Tầng 2 Trái)".to_string(),
-        "天忍教室内右2" => "Thiên Nhẫn (Tầng 2 Phải)".to_string(),
-        "天忍教室内3" => "Thiên Nhẫn (Tầng 3)".to_string(),
+        "天忍教室内1" => "Thiên Nhẫn Giáo (Tầng 1)".to_string(),
+        "天忍教室内左2" => "Thiên Nhẫn Giáo (Tầng 2 Trái)".to_string(),
+        "天忍教室内右2" => "Thiên Nhẫn Giáo (Tầng 2 Phải)".to_string(),
+        "天忍教室内3" => "Thiên Nhẫn Giáo (Tầng 3)".to_string(),
         "紫霄大殿" => "Tử Tiêu Đại Điện".to_string(),
         "父母殿" => "Phụ Mẫu Điện".to_string(),
         "十方殿" => "Thập Phương Điện".to_string(),
@@ -411,7 +411,7 @@ pub fn display_map_name_str(raw: &str) -> String {
     }
 }
 
-fn display_map_name(dir: Option<&Path>) -> String {
+pub fn display_map_name(dir: Option<&Path>) -> String {
     let raw = dir
         .and_then(|d| d.file_name())
         .map(|n| n.to_string_lossy().to_string())

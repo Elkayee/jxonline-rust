@@ -814,7 +814,7 @@ fn main() {
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
                         (store_box_ui::update_store_box, enchase_ui::update_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>), trade_ui::update_trade, ktc_ui::update_ktc).chain(),
-                        quest_ui::update_quest_input,
+                        (quest_ui::update_quest_input, quest_ui::update_quest_tracker_input).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
@@ -863,6 +863,7 @@ fn main() {
                         dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
                         chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         quest_ui::sync_quest_ui,
+                        (quest_ui::sync_quest_tracker_ui, quest_ui::sync_quest_tracker_aux).chain(),
                         esc_menu::sync_esc_menu,
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
@@ -1829,54 +1830,7 @@ fn network(
             || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
         {
             audio.play_ui(audio::UiSound::PickPutItem);
-        } else if parts.len() >= 2
-            && matches!(
-                parts[..2],
-                ["ok", "addexp"]
-                    | ["ok", "addstat"]
-                    | ["ok", "stats"]
-                    | ["ok", "talk"]
-                    | ["ok", "choose"]
-                    | ["ok", "attack"]
-                    | ["ok", "inv"]
-                    | ["ok", "quests"]
-                    | ["ok", "ladder"]
-                    | ["ok", "equip"]
-                    | ["ok", "unequip"]
-                    | ["ok", "dropitem"]
-                    | ["ok", "revive"]
-                    | ["ok", "cast"]
-                    | ["ok", "box_open"]
-                    | ["ok", "box_close"]
-                    | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
-                    | ["ok", "box_put"]
-                    | ["ok", "box_take"]
-                    | ["ok", "box_move"]
-                    | ["ok", "box_equip"]
-                    | ["ok", "bag_move"]
-                    | ["ok", "bag_split"]
-                    | ["ok", "sell"]
-                    | ["ok", "sell_white"]
-                    | ["ok", "box_split"]
-                    | ["ok", "box_deposit"]
-                    | ["ok", "box_withdraw"]
-                    | ["ok", "shop_close"]
-                    | ["ok", "dialog_close"]
-                    | ["ok", "dlg_give"]
-                    | ["ok", "dlg_give_cancel"]
-                    | ["ok" | "fail", "dlg_number"]
-                    | ["ok", "ktc_open"]
-                    | ["ok", "use_portal"]
-                    | ["ok", "datau_open"]
-                    | ["ok", "datau_accept"]
-                    | ["ok", "datau_complete"]
-                    | ["ok", "datau_reward"]
-                    | ["ok", "datau_cancel"]
-                    | ["ok", "say"]
-                    | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
-                    | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
-            )
-        {
+        } else if is_handled_in_game_ok(&parts) {
             if parts[..2] == ["ok", "revive"] {
                 dialog.dead = false;
                 dialog.pending_revive = false;
@@ -1969,7 +1923,7 @@ fn network(
             }
             f.notice = Some(Notice::busy(format!("Đang vào trò chơi với nhân vật {role}...")));
             let _ = net.tx.send(format!("enter {role}"));
-        } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
+        } else if is_login_enter_ok(&parts, f.in_game) {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             f.handoff_in_flight = false;
             f.reauth_after_handoff_fail = false;
@@ -2135,6 +2089,7 @@ fn enter_game(
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
     quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
+    quest_ui::spawn_quest_tracker(&mut commands);
     rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     cave_map::spawn_cave_map_ui(&mut commands, &files, &mut images);
@@ -2245,6 +2200,61 @@ struct WarpQueries<'w, 's> {
     objs_q: Query<'w, 's, Entity, (With<MapObjRoot>, Without<NpcMark>, Without<GroundDropRoot>)>,
     player: Query<'w, 's, (&'static mut Player, &'static mut Transform), (Without<Camera2d>, Without<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
     cam: Query<'w, 's, &'static mut Transform, (With<virtual_res::WorldCamera>, Without<Player>, Without<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
+}
+
+fn is_handled_in_game_ok(parts: &[&str]) -> bool {
+    parts.len() >= 2
+        && matches!(
+            parts[..2],
+            ["ok", "addexp"]
+                | ["ok", "addstat"]
+                | ["ok", "stats"]
+                | ["ok", "talk"]
+                | ["ok", "choose"]
+                | ["ok", "attack"]
+                | ["ok", "inv"]
+                | ["ok", "quests"]
+                | ["ok", "quest_tp"]
+                | ["ok", "ladder"]
+                | ["ok", "equip"]
+                | ["ok", "unequip"]
+                | ["ok", "dropitem"]
+                | ["ok", "revive"]
+                | ["ok", "cast"]
+                | ["ok", "box_open"]
+                | ["ok", "box_close"]
+                | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
+                | ["ok", "box_put"]
+                | ["ok", "box_take"]
+                | ["ok", "box_move"]
+                | ["ok", "box_equip"]
+                | ["ok", "bag_move"]
+                | ["ok", "bag_split"]
+                | ["ok", "sell"]
+                | ["ok", "sell_white"]
+                | ["ok", "box_split"]
+                | ["ok", "box_deposit"]
+                | ["ok", "box_withdraw"]
+                | ["ok", "shop_close"]
+                | ["ok", "dialog_close"]
+                | ["ok", "dlg_give"]
+                | ["ok", "dlg_give_cancel"]
+                | ["ok" | "fail", "dlg_number"]
+                | ["ok", "ktc_open"]
+                | ["ok", "use_portal"]
+                | ["ok", "datau_open"]
+                | ["ok", "datau_accept"]
+                | ["ok", "datau_complete"]
+                | ["ok", "datau_reward"]
+                | ["ok", "datau_cancel"]
+                | ["ok", "say"]
+                | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
+                | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
+        )
+}
+
+fn is_login_enter_ok(parts: &[&str], in_game: bool) -> bool {
+    parts.first() == Some(&"ok") && parts.len() >= 5 && !in_game && !is_handled_in_game_ok(parts)
 }
 
 fn handle_warp(
@@ -2541,18 +2551,39 @@ struct NavParams<'w, 's> {
     skill_tip_cache: Local<'s, skill_tooltip::SkillLevelCache>,
 }
 
-fn resolve_hud_coord_target(
+fn resolve_hud_coord_targets(
     hx: i32,
     hy: i32,
+    start_pos: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
-) -> Vec2 {
+) -> (Vec2, Option<Vec2>) {
     let center = Vec2::new(hx as f32 * 256.0 + 128.0, hy as f32 * 512.0 + 256.0);
     let min_gx = (hx * 256).div_euclid(32);
     let max_gx = (hx * 256 + 255).div_euclid(32);
     let min_gy = (hy * 512).div_euclid(32);
     let max_gy = (hy * 512 + 511).div_euclid(32);
-    let mut best: Option<(f32, Vec2)> = None;
+
+    let walkable_neighbors = |gx: i32, gy: i32| -> usize {
+        let mut n = 0;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                if path_grid.map.is_walkable_cell(gx + dx, gy + dy, Some(&view.obstacles)) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    let mut best_open: Option<(f32, Vec2)> = None;
+    let mut best_any: Option<(f32, Vec2)> = None;
+    let mut near_open: Option<(f32, Vec2)> = None;
+    let mut near_any: Option<(f32, Vec2)> = None;
+
     for gx in min_gx..=max_gx {
         for gy in min_gy..=max_gy {
             if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
@@ -2564,13 +2595,67 @@ fn resolve_hud_coord_target(
             {
                 continue;
             }
-            let dist2 = pt.distance_squared(center);
-            if best.is_none_or(|(bd, _)| dist2 < bd) {
-                best = Some((dist2, pt));
+            let dist_center = pt.distance_squared(center);
+            let dist_start = pt.distance_squared(start_pos);
+            let is_open = walkable_neighbors(gx, gy) >= 4;
+            if is_open && best_open.is_none_or(|(bd, _)| dist_center < bd) {
+                best_open = Some((dist_center, pt));
+            }
+            if best_any.is_none_or(|(bd, _)| dist_center < bd) {
+                best_any = Some((dist_center, pt));
+            }
+            if is_open && near_open.is_none_or(|(bd, _)| dist_start < bd) {
+                near_open = Some((dist_start, pt));
+            }
+            if near_any.is_none_or(|(bd, _)| dist_start < bd) {
+                near_any = Some((dist_start, pt));
             }
         }
     }
-    best.map(|(_, pt)| pt).unwrap_or(center)
+
+    let primary = best_open
+        .or(best_any)
+        .map(|(_, pt)| pt)
+        .or_else(|| {
+            let cgx = (center.x / 32.0).floor() as i32;
+            let cgy = (center.y / 32.0).floor() as i32;
+            path_grid
+                .map
+                .nearest_walkable((cgx, cgy), 16, Some(&view.obstacles))
+                .map(|c| path_grid.map.cell_anchor(c, Some(&view.obstacles)))
+        })
+        .unwrap_or(center);
+
+    let fallback = near_open
+        .or(near_any)
+        .map(|(_, pt)| pt)
+        .filter(|pt| pt.distance_squared(primary) > 1.0)
+        .or_else(|| {
+            let cgx = (center.x / 32.0).floor() as i32;
+            let cgy = (center.y / 32.0).floor() as i32;
+            let mut best_ring: Option<(f32, Vec2)> = None;
+            for gx in (cgx - 16)..=(cgx + 16) {
+                for gy in (cgy - 16)..=(cgy + 16) {
+                    if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
+                        continue;
+                    }
+                    if walkable_neighbors(gx, gy) < 4 {
+                        continue;
+                    }
+                    let pt = path_grid.map.cell_anchor((gx, gy), Some(&view.obstacles));
+                    if pt.distance_squared(primary) <= 1.0 {
+                        continue;
+                    }
+                    let d = pt.distance_squared(start_pos);
+                    if best_ring.is_none_or(|(bd, _)| d < bd) {
+                        best_ring = Some((d, pt));
+                    }
+                }
+            }
+            best_ring.map(|(_, pt)| pt)
+        });
+
+    (primary, fallback)
 }
 
 fn apply_path_result(
@@ -2826,8 +2911,27 @@ fn walk(
     }
 
     if let Some((hx, hy)) = nav.minimap_state.pending_move_coord.take() {
-        let mt = resolve_hud_coord_target(hx, hy, &nav.path_grid, &view);
-        nav.minimap_state.pending_move_target = Some(mt);
+        let (mt, fallback) = resolve_hud_coord_targets(hx, hy, p.pos, &nav.path_grid, &view);
+        p.sitting = false;
+        p.attack_target = None;
+        p.talk_target = None;
+        p.pickup_target = None;
+        p.obj_target = None;
+        p.last_click_cell = None;
+        p.path_retries = 0;
+        if p.pos.distance(mt) > pathfind::LONG_PATH_DIST {
+            nav.path_grid
+                .spawn_long_path(p.pos, mt, view.obstacles.clone(), true);
+        } else {
+            nav.path_grid.cancel_path_task();
+            if !plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, false) {
+                if let Some(fb) = fallback {
+                    plan_path_to(&mut p, fb, &nav.path_grid, &view, &mut nav.chat, true);
+                } else {
+                    nav.chat.push_sys("Không tìm thấy đường đi tới vị trí này.");
+                }
+            }
+        }
     }
 
     if let Some(mt) = nav.minimap_state.pending_move_target.take() {
@@ -6679,5 +6783,47 @@ mod tests {
         assert!((quantize_melee_anim_frac(0.60, dur_325, true) - 0.50).abs() < 1e-4);
         // Ordinary attack (no melee blur) stays continuous
         assert!((quantize_melee_anim_frac(0.60, 1.0, false) - 0.60).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ok_quest_tp_is_handled_in_game_and_never_hits_enter_fallback() {
+        let parts = ["ok", "quest_tp", "20", "113536", "198912"];
+        assert!(is_handled_in_game_ok(&parts));
+        assert!(!is_login_enter_ok(&parts, true));
+        // Even with in_game == false, only non-handled ok >= 5 triggers enter fallback.
+        assert!(!is_login_enter_ok(&parts, false));
+        let enter_parts = ["ok", "MyRole", "53", "51840", "101376"];
+        assert!(!is_handled_in_game_ok(&enter_parts));
+        assert!(is_login_enter_ok(&enter_parts, false));
+        assert!(!is_login_enter_ok(&enter_parts, true));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn tianren_recruiter_hud_coord_resolves_walkable_path_in_ba_lang_huyen() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/client/maps/两湖区/巴陵县");
+        if !dir.is_dir() {
+            return;
+        }
+        let mut grid = pathfind::PathGrid::default();
+        grid.map = pathfind::ObstacleMap::load_dir(&dir);
+        let view = world::MapView::default();
+        // Start at Ba Lăng Huyện plaza (202, 198), target Thiên Nhẫn Tử Sĩ (202, 197).
+        let start = Vec2::new(202.0 * 256.0 + 128.0, 198.0 * 512.0 + 256.0);
+        let (primary, fallback) = resolve_hud_coord_targets(202, 197, start, &grid, &view);
+        let ok_primary = grid
+            .map
+            .find_path_with_options(start, primary, Some(&view.obstacles), pathfind::SHORT_PATH_BUDGET, 10, false)
+            .is_some();
+        let ok_fallback = fallback.is_some_and(|fb| {
+            grid.map
+                .find_path_with_options(start, fb, Some(&view.obstacles), pathfind::SHORT_PATH_BUDGET, 10, false)
+                .is_some()
+        });
+        assert!(
+            ok_primary || ok_fallback,
+            "expected walkable path to Thiên Nhẫn Tử Sĩ (202, 197) from plaza (202, 198); primary={primary:?}, fallback={fallback:?}"
+        );
     }
 }
