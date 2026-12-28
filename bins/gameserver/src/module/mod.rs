@@ -1,5 +1,6 @@
 //! Features that a pack can switch on and off. The engine knows them only through [`ServerModule`].
 
+mod enchase;
 pub(crate) mod ladder;
 pub(crate) mod trade;
 
@@ -83,7 +84,11 @@ const UNKNOWN: &str = "fail unknown\n";
 
 /// Every module of the server. This order is also the order in which they run.
 fn all() -> Vec<Box<dyn ServerModule>> {
-    vec![Box::new(ladder::LadderModule::default()), Box::new(trade::TradeModule::default())]
+    vec![
+        Box::new(ladder::LadderModule::default()),
+        Box::new(trade::TradeModule::default()),
+        Box::new(enchase::EnchaseModule),
+    ]
 }
 
 /// The modules that are on.

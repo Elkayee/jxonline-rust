@@ -10,7 +10,6 @@ mod boot;
 mod combat;
 #[cfg(test)]
 mod cuiyan_quest_tests;
-mod enchase;
 #[cfg(test)]
 mod fengling_ferry_data_tests;
 #[cfg(test)]
