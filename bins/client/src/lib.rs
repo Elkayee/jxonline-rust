@@ -774,7 +774,6 @@ pub fn run() {
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
         .insert_resource(PreGameEntities::default())
-        .insert_resource(quest_ui::QuestJournalState::default())
         .init_resource::<AfterimageQueue>()
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
@@ -847,7 +846,6 @@ pub fn run() {
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
                         (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
-                        quest_ui::update_quest_input,
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
@@ -900,7 +898,6 @@ pub fn run() {
                             minimap::sync_minimap_path_dots,
                             dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
                             chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
-                            quest_ui::sync_quest_ui,
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
                             team_ui::sync_team_panel,
@@ -1190,6 +1187,7 @@ struct NetExtras<'w> {
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     lines: ResMut<'w, module::ModuleLines>,
+    modules: Res<'w, module::ModulesOn>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
 }
 
@@ -1203,7 +1201,6 @@ fn network(
     mut loot: ResMut<GroundLoot>,
     mut map_objs: ResMut<MapObjs>,
     mut dialog: ResMut<dialog_ui::DialogState>,
-    mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
     mut chat: ResMut<chat_ui::ChatState>,
     mut p0: ResMut<p0_ui::P0State>,
@@ -1220,6 +1217,7 @@ fn network(
         mut sysmsg,
         mut pregame,
         mut lines,
+        modules,
         mut net_health,
     } = extras;
     let now_s = time.elapsed_secs_f64();
@@ -1276,23 +1274,6 @@ fn network(
                 dialog.give_item_uids = None;
                 dialog.options.clear();
                 dialog.hovered = None;
-            }
-            continue;
-        }
-        if let Some(rest) = msg.strip_prefix("quest ") {
-            quests.push_incoming_quest(rest);
-            continue;
-        }
-        if let Some(rest) = msg.strip_prefix("note ") {
-            quests.push_incoming_note(rest);
-            continue;
-        }
-        if msg == "quests_end" {
-            let prev_dirty = quests.dirty;
-            let prev_len = quests.entries.len();
-            quests.commit_incoming();
-            if stats.synced && quests.dirty && !prev_dirty && quests.entries.len() >= prev_len && !quests.entries.is_empty() {
-                sysmsg.push_mission_notice("Nhật ký nhiệm vụ (F12) có cập nhật mới!", now_s);
             }
             continue;
         }
@@ -2052,7 +2033,9 @@ fn network(
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
-            let _ = net.tx.send("quests".into());
+            if modules.has(quest_ui::ID) {
+                let _ = net.tx.send("quests".into());
+            }
         } else if f.in_game {
             let hint = match msg.as_str() {
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
@@ -2196,6 +2179,7 @@ fn enter_game(
         &f.role,
         open_panels,
         &mut ui_state,
+        &modules,
     );
     if open_inv {
         ui_state.status_open = true;
@@ -2209,7 +2193,6 @@ fn enter_game(
     item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
-    quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
     commands.run_schedule(module::EnterGame);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     cave_map::spawn_cave_map_ui(&mut commands, &files, &mut images);
@@ -2316,6 +2299,7 @@ fn enter_game(
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct WarpQueries<'w, 's> {
+    modules: Res<'w, module::ModulesOn>,
     vres: Res<'w, virtual_res::VirtualRes>,
     npcs_q: Query<'w, 's, Entity, (With<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
     drops_q: Query<'w, 's, Entity, (With<GroundDropRoot>, Without<NpcMark>, Without<MapObjRoot>)>,
@@ -2401,7 +2385,9 @@ fn handle_warp(
         let (win_w, win_h) = q.vres.view_size();
         world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
         audio.play_map_music(wid);
-        let _ = net.tx.send("quests".into());
+        if q.modules.has(quest_ui::ID) {
+            let _ = net.tx.send("quests".into());
+        }
     }
     sync.last_npcs_rx = 0;
     sync.since_report = 10.0;
@@ -5600,7 +5586,6 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(MapObjs::default());
     world.insert_resource(GroundLoot::default());
     world.insert_resource(dialog_ui::DialogState::default());
-    world.insert_resource(quest_ui::QuestJournalState::default());
     let _ = world.try_run_schedule(module::LeaveGame);
     world.insert_resource(jx_features::WorldMapState::default());
     world.insert_resource(jx_features::ShopState::default());
