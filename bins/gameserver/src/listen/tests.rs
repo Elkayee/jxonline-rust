@@ -7,6 +7,8 @@ mod emei;
 #[cfg(feature = "simbot")]
 mod replay;
 mod scenario;
+#[cfg(feature = "simbot")]
+mod session;
 mod six_sects;
 
 #[test]

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -1189,17 +1189,24 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
     now
 }
 
-pub fn serve(
+/// The login gateway of an online server, and the address that it gives to the players.
+struct Gateway {
+    addr: String,
+    public_host: String,
     port: u16,
+}
+
+/// The world in its first frame. It does not run yet.
+#[allow(clippy::too_many_arguments)]
+fn build_world(
     root: DataRoot,
     maps: &[LoadedMap],
     start: jx_data::Start,
     modules: Modules,
     player_tables: PlayerTables,
-    goddess_addr: Option<String>,
-    bishop_addr: Option<String>,
-    public_host: String,
-) -> std::io::Result<()> {
+    goddess: Option<GoddessClient>,
+    gateway: Option<Gateway>,
+) -> Arc<World> {
     let (spawn_world, spawn_x, spawn_y) = spawn_of(maps, start);
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
@@ -1235,9 +1242,9 @@ pub fn serve(
         safe_zones.len()
     );
 
-    let (goddess, save_tx) = if let Some(addr) = goddess_addr {
-        let owner_id = format!("gs-{port}-{}", std::process::id());
-        let client = Arc::new(GoddessClient::new(&addr, owner_id));
+    let (goddess, save_tx) = if let Some(client) = goddess {
+        let client = Arc::new(client);
+        let addr = client.addr();
         match client.ping() {
             Ok((roles, accts, locked)) => {
                 let _ = client.unlock_all();
@@ -1271,7 +1278,7 @@ pub fn serve(
 
     let tickets: Arc<Mutex<HashMap<String, PendingTicket>>> = Arc::new(Mutex::new(HashMap::new()));
     let online_count = Arc::new(AtomicU32::new(0));
-    let bishop_tx = bishop_addr.map(|addr| {
+    let bishop_tx = gateway.map(|Gateway { addr, public_host, port }| {
         let mut map_ids: Vec<i32> = loaded_worlds.keys().copied().collect();
         map_ids.sort_unstable();
         spawn_bishop_link(
@@ -1292,7 +1299,7 @@ pub fn serve(
     let mut root = root;
     let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
-    let world = Arc::new(World {
+    Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
         spawn_x,
@@ -1341,7 +1348,55 @@ pub fn serve(
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
-    });
+    })
+}
+
+/// Runs a world at 18 frames in a second.
+struct Clock {
+    started: Instant,
+    next_tick: Instant,
+    npc_fx: NpcFx,
+}
+
+impl Clock {
+    fn new() -> Self {
+        let started = Instant::now();
+        Self { started, next_tick: started, npc_fx: NpcFx::default() }
+    }
+
+    /// One frame, and then the wait for the next one.
+    fn frame(&mut self, world: &Arc<World>) {
+        let now = game_tick(world, &mut self.npc_fx);
+        if now % (18 * 30) == 0 {
+            println!("tick {}  up {}s", now, self.started.elapsed().as_secs());
+        }
+        self.next_tick += TICK;
+        let now_inst = Instant::now();
+        if self.next_tick > now_inst {
+            thread::sleep(self.next_tick - now_inst);
+        } else {
+            // Avoid burst catch-up if a tick stalled longer than one frame.
+            self.next_tick = now_inst;
+        }
+    }
+}
+
+/// The online server: it builds the world, takes the players from TCP, and runs until an error.
+#[allow(clippy::too_many_arguments)]
+pub fn serve(
+    port: u16,
+    root: DataRoot,
+    maps: &[LoadedMap],
+    start: jx_data::Start,
+    modules: Modules,
+    player_tables: PlayerTables,
+    goddess_addr: Option<String>,
+    bishop_addr: Option<String>,
+    public_host: String,
+) -> std::io::Result<()> {
+    let goddess = goddess_addr.map(|addr| GoddessClient::new(addr, format!("gs-{port}-{}", std::process::id())));
+    let gateway = bishop_addr.map(|addr| Gateway { addr, public_host, port });
+    let world = build_world(root, maps, start, modules, player_tables, goddess, gateway);
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -1349,7 +1404,7 @@ pub fn serve(
     listener.set_nonblocking(true)?;
     println!("listening {listen_host}:{port}");
     println!("entry:  token <handoff-token> (login via bishop gateway only)");
-    println!("spawn world {spawn_world} at {spawn_x},{spawn_y}");
+    println!("spawn world {} at {},{}", world.spawn_world, world.spawn_x, world.spawn_y);
 
     let max_conns: usize = std::env::var("JX_MAX_CONNS")
         .ok()
@@ -1357,9 +1412,7 @@ pub fn serve(
         .unwrap_or(512)
         .max(1);
     let active_conns = Arc::new(AtomicU32::new(0));
-    let started = Instant::now();
-    let mut next_tick = started;
-    let mut npc_fx = NpcFx::default();
+    let mut clock = Clock::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1370,7 +1423,7 @@ pub fn serve(
                     let world = Arc::clone(&world);
                     let guard = Arc::clone(&active_conns);
                     thread::spawn(move || {
-                        if let Err(err) = client(stream, world) {
+                        if let Err(err) = tcp_session(stream, world) {
                             eprintln!("client: {err}");
                         }
                         guard.fetch_sub(1, Ordering::Relaxed);
@@ -1380,20 +1433,7 @@ pub fn serve(
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(err) => return Err(err),
         }
-        {
-            let now = game_tick(&world, &mut npc_fx);
-            if now % (18 * 30) == 0 {
-                println!("tick {}  up {}s", now, started.elapsed().as_secs());
-            }
-        }
-        next_tick += TICK;
-        let now_inst = Instant::now();
-        if next_tick > now_inst {
-            thread::sleep(next_tick - now_inst);
-        } else {
-            // Avoid burst catch-up if a tick stalled longer than one frame.
-            next_tick = now_inst;
-        }
+        clock.frame(&world);
     }
 }
 
@@ -1547,14 +1587,19 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     }
 }
 
-fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
+fn tcp_session(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
     // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the nonblocking listener.
     stream.set_nonblocking(false)?;
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+    let writer = stream.try_clone()?;
+    session(stream, writer, world)
+}
+
+/// One player, from the first line to the last one. The lines can come from TCP or from memory.
+fn session(reader: impl Read, mut writer: impl Write + Send + 'static, world: Arc<World>) -> std::io::Result<()> {
     let session_id = world.next_session.fetch_add(1, Ordering::Relaxed);
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(reader);
     let (push_tx, push_rx) = mpsc::channel::<String>();
     world.push_txs.lock().expect("push_txs").insert(session_id, push_tx.clone());
     let writer_handle = thread::spawn(move || {
