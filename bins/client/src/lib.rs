@@ -58,7 +58,7 @@ mod world;
 
 use bitmap_font::{recolor, WorldText};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -87,6 +87,8 @@ struct Form {
     phase: char_ui::LoginPhase,
     /// Message plate shown instead of the current screen.
     notice: Option<Notice>,
+    /// A game for one player: no list of servers and no login screen.
+    local: bool,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -671,32 +673,70 @@ impl Sync {
     }
 }
 
-/// Opens the window of the game, and returns when the player closes it.
+/// Opens the window of the online game, and returns when the player closes it.
 pub fn run() {
     let (args, pack) = arguments(std::env::args().skip(1));
     let root = PathBuf::from(args.first().map(String::as_str).unwrap_or("data/client"));
     let addr = given_address().unwrap_or_else(|| "127.0.0.1:5622".into());
-
-    let (upper, modules) = match pack.map(jx_data::Pack::open) {
-        Some(Ok(pack)) => (pack.client, Some(pack.modules)),
-        Some(Err(err)) => {
+    let pack = pack.map(|dir| {
+        jx_data::Pack::open(dir).unwrap_or_else(|err| {
             eprintln!("client: {err}");
             std::process::exit(1);
-        }
+        })
+    });
+    open_window(root, pack, addr, None);
+}
+
+/// The servers of a game for one player. They are in the same program.
+pub struct LocalGame {
+    /// Address of the login gateway.
+    pub gateway: String,
+    pub connect: Connect,
+    /// Saves the game. It runs before the program ends, also when the system closes it.
+    pub leave: Box<dyn FnMut() + Send + std::marker::Sync>,
+}
+
+/// Opens the window of a game for one player at the choice of a character.
+pub fn run_local(data: PathBuf, pack: jx_data::Pack, local: LocalGame) {
+    let gateway = local.gateway.clone();
+    open_window(data, Some(pack), gateway, Some(local));
+}
+
+/// Bevy drops its resources on each way out of the program, but not each way returns from `App::run`.
+#[derive(Resource)]
+struct Leave(Box<dyn FnMut() + Send + std::marker::Sync>);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
+    let (upper, modules) = match pack {
+        Some(pack) => (pack.client, Some(pack.modules)),
         None => (Vec::new(), None),
+    };
+    let (connect, leave) = match local {
+        Some(local) => (local.connect, Some(Leave(local.leave))),
+        None => (Box::new(open_connection) as Connect, None),
     };
     let files = Files::scan_layers(&upper, &root);
     vi::load_dict(&files);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
     let thread_addr = addr.clone();
-    std::thread::spawn(move || net_thread(thread_addr, cmd_rx, rep_tx));
+    std::thread::spawn(move || net_thread(thread_addr, connect, cmd_rx, rep_tx));
 
     let mut form = Form {
         bishop_addr: addr,
+        local: leave.is_some(),
         ..default()
     };
-    if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
+    if form.local {
+        form.phase = char_ui::LoginPhase::Login;
+        form.auto_enter = auto_enter();
+    } else if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
         if let Some((a, p)) = v.split_once(':') {
             form.auto = Some((a.into(), p.into()));
             form.phase = char_ui::LoginPhase::Login;
@@ -944,6 +984,10 @@ pub fn run() {
         )
         .add_systems(module::ServerLine, network);
     module::add_modules(&mut app, modules.as_deref());
+    if let Some(leave) = leave {
+        app.insert_resource(leave)
+            .add_systems(Update, pregame_ui::open_local_game.in_set(ClientSet::Net).before(pregame_ui::update_input));
+    }
     app.run();
 }
 
@@ -999,7 +1043,24 @@ fn setup(
     commands.insert_resource(pregame_ui::PreGame::load(&files, &f.bishop_addr));
 }
 
-fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStream>)> {
+/// An open connection to a server.
+pub struct Link {
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    /// To close a TCP connection for the reader too.
+    tcp: Option<TcpStream>,
+}
+
+/// Opens a connection to an address.
+pub type Connect = Box<dyn FnMut(&str) -> std::io::Result<Link> + Send>;
+
+impl From<jx_role::net::Wire> for Link {
+    fn from(wire: jx_role::net::Wire) -> Self {
+        Self { reader: Box::new(wire.reader), writer: Box::new(wire.writer), tcp: None }
+    }
+}
+
+fn open_connection(addr: &str) -> std::io::Result<Link> {
     use std::net::ToSocketAddrs;
     // "localhost" may resolve to IPv6 first while the gateway listens on IPv4 only.
     let mut result = Err(std::io::ErrorKind::AddrNotAvailable.into());
@@ -1012,16 +1073,16 @@ fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStrea
     let s = result?;
     let _ = s.set_nodelay(true);
     s.set_read_timeout(None)?;
-    let r = s.try_clone()?;
-    Ok((s, BufReader::new(r)))
+    Ok(Link { reader: Box::new(s.try_clone()?), writer: Box::new(s.try_clone()?), tcp: Some(s) })
 }
 
 fn spawn_net_reader(
-    mut r: BufReader<TcpStream>,
+    r: Box<dyn Read + Send>,
     replies: Sender<String>,
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::spawn(move || {
+        let mut r = BufReader::new(r);
         loop {
             if !alive.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
@@ -1115,16 +1176,29 @@ fn spawn_net_reader(
     });
 }
 
-fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
+fn net_thread(addr: String, mut connect: Connect, cmds: Receiver<String>, replies: Sender<String>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let mut current_addr = addr;
-    let mut conn: Option<(TcpStream, Arc<AtomicBool>)> = None;
-    let close_conn = |c: &mut Option<(TcpStream, Arc<AtomicBool>)>| {
-        if let Some((s, alive)) = c.take() {
+    struct Conn {
+        writer: Box<dyn Write + Send>,
+        tcp: Option<TcpStream>,
+        alive: Arc<AtomicBool>,
+    }
+    let mut conn: Option<Conn> = None;
+    let close_conn = |c: &mut Option<Conn>| {
+        if let Some(Conn { tcp, alive, .. }) = c.take() {
             alive.store(false, Ordering::Relaxed);
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            if let Some(tcp) = tcp {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            }
         }
+    };
+    let mut open = |addr: &str| {
+        let Link { reader, writer, tcp } = connect(addr)?;
+        let alive = Arc::new(AtomicBool::new(true));
+        spawn_net_reader(reader, replies.clone(), Arc::clone(&alive));
+        std::io::Result::Ok(Conn { writer, tcp, alive })
     };
     while let Ok(cmd) = cmds.recv() {
         if let Some(mark) = cmd.strip_prefix("::echo ") {
@@ -1134,11 +1208,9 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         if let Some(new_addr) = cmd.strip_prefix("::connect ") {
             close_conn(&mut conn);
             current_addr = new_addr.trim().to_string();
-            match open_connection(&current_addr) {
-                Ok((s, r)) => {
-                    let alive = Arc::new(AtomicBool::new(true));
-                    spawn_net_reader(r, replies.clone(), Arc::clone(&alive));
-                    conn = Some((s, alive));
+            match open(&current_addr) {
+                Ok(opened) => {
+                    conn = Some(opened);
                     let _ = replies.send("::connected".into());
                 }
                 Err(e) => {
@@ -1149,24 +1221,20 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         }
         if conn
             .as_ref()
-            .is_some_and(|(_, alive)| !alive.load(Ordering::Relaxed))
+            .is_some_and(|conn| !conn.alive.load(Ordering::Relaxed))
         {
             close_conn(&mut conn);
         }
         if conn.is_none() {
-            match open_connection(&current_addr) {
-                Ok((s, r)) => {
-                    let alive = Arc::new(AtomicBool::new(true));
-                    spawn_net_reader(r, replies.clone(), Arc::clone(&alive));
-                    conn = Some((s, alive));
-                }
+            match open(&current_addr) {
+                Ok(opened) => conn = Some(opened),
                 Err(e) => {
                     let _ = replies.send(format!("fail connect {e}"));
                     continue;
                 }
             }
         }
-        let (s, _) = conn.as_mut().unwrap();
+        let s = &mut conn.as_mut().unwrap().writer;
         if writeln!(s, "{cmd}").and_then(|_| s.flush()).is_err() {
             close_conn(&mut conn);
             let _ = replies.send("fail connection lost".into());
@@ -1954,7 +2022,7 @@ fn network(
             char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
             char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
-            if std::env::var_os("JX_AUTOLOGIN").is_none() {
+            if !f.local && std::env::var_os("JX_AUTOLOGIN").is_none() {
                 pregame.save_choice(&f.account);
             }
             if reauth {
@@ -5628,14 +5696,19 @@ fn return_to_login(world: &mut World) {
     audio.play_title_music();
 }
 
+/// Goes into the game with the first character, for screenshots and tests by script.
+fn auto_enter() -> bool {
+    std::env::var("JX_PHASE").as_deref() != Ok("select")
+        && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some())
+}
+
 fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
     f.frame += 1;
     if f.frame == 30 {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
-            f.auto_enter = std::env::var("JX_PHASE").as_deref() != Ok("select")
-                && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some());
+            f.auto_enter = auto_enter();
             pregame_ui::submit(&mut f, &net);
         }
     }
@@ -5652,7 +5725,7 @@ fn shot(
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_PHASE").as_deref() == Ok("select") {
         f.phase == char_ui::LoginPhase::CharSelect || (f.frame > 200 && f.notice.is_some())
-    } else if std::env::var("JX_AUTOLOGIN").is_ok() {
+    } else if f.local || std::env::var("JX_AUTOLOGIN").is_ok() {
         f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
@@ -5667,7 +5740,8 @@ fn shot(
     if f.shot_at.is_some_and(|s| f.frame > s + 30) {
         exit.write(AppExit::Success);
     }
-    if f.frame > 1500 {
+    // A game for one player reads its world first.
+    if f.frame > if f.local { 100_000 } else { 1500 } {
         exit.write(AppExit::Success);
     }
 }

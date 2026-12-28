@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use jx_data::DataRoot;
-use jx_role::net::read_line_capped;
+use jx_role::net::{read_line_capped, wire, Wire};
 use jx_role::{
     ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, QuickPotionRef, RoleData,
     SkillData, SkillStateData, EQUIP_SLOTS, SCHEMA_VERSION,
@@ -1377,6 +1377,71 @@ impl Clock {
         } else {
             // Avoid burst catch-up if a tick stalled longer than one frame.
             self.next_tick = now_inst;
+        }
+    }
+}
+
+/// A world that runs in the background, for a player in the same program.
+pub struct Running {
+    world: Arc<World>,
+    stop: Arc<AtomicBool>,
+    clock: thread::JoinHandle<()>,
+}
+
+impl Running {
+    pub fn new(
+        root: DataRoot,
+        maps: &[LoadedMap],
+        start: jx_data::Start,
+        modules: Modules,
+        player_tables: PlayerTables,
+        store: GoddessClient,
+    ) -> Self {
+        Self::of(build_world(root, maps, start, modules, player_tables, Some(store), None))
+    }
+
+    fn of(world: Arc<World>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ticking, stopped) = (Arc::clone(&world), Arc::clone(&stop));
+        let run = move || {
+            let mut clock = Clock::new();
+            while !stopped.load(Ordering::Relaxed) {
+                clock.frame(&ticking);
+            }
+        };
+        let clock = thread::Builder::new().stack_size(crate::local::STACK).spawn(run).expect("thread of the clock");
+        Self { world, stop, clock }
+    }
+
+    /// Token, account and character of the players that may come in now.
+    pub fn add_tickets(&self, tickets: impl Iterator<Item = (String, (String, String))>) {
+        let expires_at = Instant::now() + Duration::from_secs(30);
+        let tickets = tickets.map(|(token, (account, role))| (token, PendingTicket { account, role, expires_at }));
+        self.world.tickets.lock().expect("tickets").extend(tickets);
+    }
+
+    /// The end of the player, and the thread of the session.
+    pub fn connect(&self) -> (Wire, thread::JoinHandle<()>) {
+        let (player, server) = wire();
+        let world = Arc::clone(&self.world);
+        let run = move || {
+            if let Err(err) = session(server.reader, server.writer, world) {
+                eprintln!("client: {err}");
+            }
+        };
+        (player, thread::spawn(run))
+    }
+
+    /// Stops the clock, then takes every player out of the world and saves the characters.
+    pub fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.clock.join();
+        let players: Vec<(String, u64)> = {
+            let accounts = self.world.accounts.lock().expect("accounts");
+            accounts.iter().filter_map(|(name, account)| Some((name.clone(), account.active_session?))).collect()
+        };
+        for (account, session_id) in players {
+            disconnect_session(&self.world, Some(&account), session_id);
         }
     }
 }
