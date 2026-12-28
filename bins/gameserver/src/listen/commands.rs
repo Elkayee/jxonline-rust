@@ -171,7 +171,7 @@ fn execute_magic_script_item(
             outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             &mut out,
@@ -259,7 +259,7 @@ pub(super) fn emit_script_outcome(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
-    quest_guide: &QuestGuideIndex,
+    modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
     out: &mut String,
@@ -269,7 +269,7 @@ pub(super) fn emit_script_outcome(
         outcome,
         role,
         tables,
-        quest_guide,
+        modules,
         item_catalog,
         next_uid,
         true,
@@ -283,7 +283,7 @@ fn emit_script_outcome_inner(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
-    quest_guide: &QuestGuideIndex,
+    modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
     close_dialog_if_none: bool,
@@ -465,7 +465,7 @@ fn emit_script_outcome_inner(
     if script.to_ascii_lowercase().contains("seasonnpc") {
         emit_datau_lines(role, false, out);
     }
-    out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
+    out.push_str(&modules.status_lines(role));
     if let Some((title, prompt, cb)) = &outcome.give_item_ui {
         role.dialog = Some(ActiveDialog::GiveItem {
             script: script.clone(),
@@ -576,7 +576,7 @@ pub(super) fn apply_other_script_players_locked(
             u.outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             false,
@@ -1108,7 +1108,7 @@ pub(super) fn run_mission_player_hook(
                 out.clone(),
                 role,
                 &world.player_tables,
-                &world.quest_guide,
+                &world.modules,
                 &world.item_catalog,
                 &world.next_uid,
                 false,
@@ -3663,7 +3663,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             wy = ry;
                         }
                         out.push_str(&format!("warp {w} {wx} {wy}\n"));
-                        out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                        out.push_str(&world.modules.status_lines(role));
                     }
                 }
                 let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
@@ -3740,19 +3740,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "fail enter first\n".to_string();
             };
             format!("{}ok skills\n", role.stats.skill_lines(&world.player_tables))
-        }
-        "quests" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
-                return "fail enter first\n".to_string();
-            };
-            format!(
-                "{}ok quests\n",
-                world.quest_guide.protocol_lines(role.world, &role.stats)
-            )
         }
         "addstat" => {
             let Some(name) = account.clone() else {
@@ -3925,7 +3912,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 format!(
                     "{}{}ok addexp {levels}\n",
                     role.stats.stat_line(&world.player_tables),
-                    world.quest_guide.protocol_lines(role.world, &role.stats)
+                    world.modules.status_lines(role)
                 )
             };
             save_account_snapshot(world, &name);
@@ -4084,7 +4071,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
@@ -4150,7 +4137,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
@@ -4278,7 +4265,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
@@ -6004,7 +5991,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
                             out.push_str(&role.stats.stat_line(&world.player_tables));
                             role.stat_dirty = false;
-                            out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                            out.push_str(&world.modules.status_lines(role));
                         } else {
                             let iname = item.name.clone();
                             match role.stats.add_to_bag(item) {
@@ -6761,7 +6748,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,

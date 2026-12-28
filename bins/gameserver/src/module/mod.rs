@@ -2,22 +2,36 @@
 
 mod enchase;
 pub(crate) mod ladder;
+mod quest_guide;
 pub(crate) mod trade;
 
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use jx_data::DataRoot;
 use jx_role::GoddessClient;
 
+use crate::combat::NpcInstance;
 use crate::item::ItemInstance;
-use crate::listen::{Account, World};
+use crate::listen::{Account, Role, World};
+use crate::map_names::MapNames;
+use crate::region::LoadedMap;
 
 /// A command of a player who is logged in.
 pub(crate) struct Call<'a> {
     pub account: &'a str,
     pub name: &'a str,
     pub args: &'a [&'a str],
+}
+
+/// What the server read before the world starts.
+pub(crate) struct WorldData<'a> {
+    pub root: &'a DataRoot,
+    pub maps: &'a [LoadedMap],
+    pub npcs: &'a [NpcInstance],
+    pub trap_scripts: &'a HashMap<u32, String>,
+    pub map_names: &'a MapNames,
 }
 
 /// The parts of the engine that a module can use. A module writes only the functions that it needs.
@@ -40,6 +54,9 @@ pub(crate) trait ServerModule: Any + Send + Sync {
     /// Called once when the server starts with Goddess.
     fn start(&self, _goddess: &Arc<GoddessClient>) {}
 
+    /// Called once before the world starts.
+    fn load(&self, _data: &WorldData) {}
+
     fn tick(&self, _world: &World, _now: u64) {}
 
     /// Called in each tick when the deaths of the tick are known. The caller holds `accounts`.
@@ -57,6 +74,11 @@ pub(crate) trait ServerModule: Any + Send + Sync {
     /// A busy player cannot use, move, sell or drop items. The caller can hold `accounts`.
     fn is_busy(&self, _account: &str) -> bool {
         false
+    }
+
+    /// Lines that go with the answer when a quest, a kill or a script changed the player.
+    fn status_lines(&self, _role: &Role) -> String {
+        String::new()
     }
 
     /// Items of the player that are not in the bag now. They are saved with the bag.
@@ -88,6 +110,7 @@ fn all() -> Vec<Box<dyn ServerModule>> {
         Box::new(ladder::LadderModule::default()),
         Box::new(trade::TradeModule::default()),
         Box::new(enchase::EnchaseModule),
+        Box::new(quest_guide::QuestGuideModule::default()),
     ]
 }
 
@@ -120,6 +143,16 @@ impl Modules {
         for module in &self.0 {
             module.start(goddess);
         }
+    }
+
+    pub fn load(&self, data: &WorldData) {
+        for module in &self.0 {
+            module.load(data);
+        }
+    }
+
+    pub fn status_lines(&self, role: &Role) -> String {
+        self.0.iter().map(|module| module.status_lines(role)).collect()
     }
 
     pub fn tick(&self, world: &World, now: u64) {
@@ -190,9 +223,17 @@ impl Modules {
 
     /// The modules of the pack `jx`.
     #[cfg(test)]
-    pub fn of_jx() -> Self {
+    pub fn of_jx(root: &DataRoot) -> Self {
         let pack = jx_data::Pack::open(jx_data::original_pack_dir()).expect("packs/jx");
-        Self::of_pack(&pack.modules).expect("modules of packs/jx")
+        let modules = Self::of_pack(&pack.modules).expect("modules of packs/jx");
+        modules.load(&WorldData {
+            root,
+            maps: &[],
+            npcs: &[],
+            trap_scripts: &HashMap::new(),
+            map_names: &MapNames::of_jx(root, &[]),
+        });
+        modules
     }
 
     #[cfg(test)]
@@ -239,6 +280,6 @@ mod tests {
     #[test]
     fn the_pack_of_the_original_game_switches_on_every_module() {
         let ids = |modules: &[Box<dyn ServerModule>]| modules.iter().map(|module| module.id()).collect::<Vec<_>>();
-        assert_eq!(ids(&Modules::of_jx().0), ids(&all()));
+        assert_eq!(ids(&Modules::of_jx(&DataRoot::open(env!("CARGO_MANIFEST_DIR")).unwrap()).0), ids(&all()));
     }
 }

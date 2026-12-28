@@ -25,11 +25,11 @@ use crate::item::{
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::map_rules::MapRules;
-use crate::module::Modules;
+use crate::module::{Modules, WorldData};
 use crate::player::{
     AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
-use crate::quest_guide::QuestGuideIndex;
+use crate::map_names::MapNames;
 use crate::region::LoadedMap;
 
 const TICK: Duration = Duration::from_micros(1_000_000 / 18);
@@ -263,7 +263,7 @@ pub(crate) fn broadcast_script_ops(world: &World, broadcasts: &[crate::lua_vm::B
 }
 
 pub(crate) fn boss_spawn_news_msg(world: &World, world_id: i32, boss_name: &str) -> String {
-    let map_name = world.quest_guide.world_label(world_id);
+    let map_name = world.map_names.label(world_id);
     format!("Boss {boss_name} đã xuất hiện tại {map_name}!")
 }
 
@@ -273,7 +273,7 @@ pub(crate) fn boss_death_news_msg(
     killer_name: &str,
     boss_name: &str,
 ) -> String {
-    let map_name = world.quest_guide.world_label(world_id);
+    let map_name = world.map_names.label(world_id);
     format!("Đại hiệp {killer_name} tại {map_name} đã tiêu diệt thành công {boss_name}!")
 }
 
@@ -962,7 +962,7 @@ pub(crate) struct World {
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
-    quest_guide: QuestGuideIndex,
+    map_names: MapNames,
     /// Optional simbot addon host (`--features simbot`, runtime toggle via config).
     #[cfg(feature = "simbot")]
     pub(crate) simbot: Mutex<Option<crate::simbot::SimbotHost>>,
@@ -1028,7 +1028,8 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
     .expect("data/server");
     let player_tables = PlayerTables::load(&root);
     let missions = crate::mission::MissionManager::load(&mut root);
-    let quest_guide = QuestGuideIndex::build(&root, &[], &[], &HashMap::new());
+    let map_names = MapNames::of_jx(&root, &[]);
+    let modules = Modules::of_jx(&root);
     World {
         accounts: Mutex::new(HashMap::new()),
         admin_card_accounts: ["gm".to_string()].into_iter().collect(),
@@ -1040,7 +1041,7 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        modules: Modules::of_jx(),
+        modules,
         save_tx: None,
         tickets: Arc::new(Mutex::new(HashMap::new())),
         online_count: Arc::new(AtomicU32::new(0)),
@@ -1073,7 +1074,7 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         map_rules: MapRules::of_jx(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
-        quest_guide,
+        map_names,
         simbot: Mutex::new(Some(host)),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
@@ -1329,7 +1330,14 @@ pub fn serve(
     let trap_scripts = index_trap_scripts(&root);
     let map_rules = MapRules::load(&root);
     let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts, &map_rules);
-    let quest_guide = QuestGuideIndex::build(&root, maps, &npc_instances, &trap_scripts);
+    let map_names = MapNames::load(&root, maps);
+    modules.load(&WorldData {
+        root: &root,
+        maps,
+        npcs: &npc_instances,
+        trap_scripts: &trap_scripts,
+        map_names: &map_names,
+    });
     let traps: HashMap<(i32, i32, i32), u32> = maps
         .iter()
         .flat_map(|m| m.traps.iter().map(move |(&(gx, gy), &tid)| ((m.id, gx, gy), tid)))
@@ -1433,7 +1441,7 @@ pub fn serve(
         map_rules,
         safe_zones,
         toggle_gate_tids,
-        quest_guide,
+        map_names,
         npcs: Mutex::new(npc_instances),
         map_objs,
         gold_templates,
