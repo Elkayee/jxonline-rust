@@ -481,12 +481,12 @@ impl PreGame {
     pub fn load(files: &Files, launch: &str) -> Self {
         let mut inis = HashMap::new();
         for (name, cn_name) in [
-            ("UiInit", "开始"),
-            ("UiSelServer", "选服务器"),
-            ("UiLogin", "登陆"),
-            ("UiConnectInfo", "登陆过程提示"),
-            ("UiSelPlayer", "选游戏存档人物"),
-            ("UiLoginBg", "登陆过程背景窗口"),
+            ("UiInit", "khai_thuy"),
+            ("UiSelServer", "tuyen_phuc_vu_khi"),
+            ("UiLogin", "dang_luc"),
+            ("UiConnectInfo", "dang_luc_qua_trinh_de_thi"),
+            ("UiSelPlayer", "tuyen_du_hy_ton_dang_nhan_vat"),
+            ("UiLoginBg", "dang_luc_qua_trinh_boi_canh_song_khau"),
         ] {
             match files
                 .text(&format!(r"\Ui\ui3\{name}.ini"))
@@ -1499,8 +1499,8 @@ fn role_clip<'a>(
 
 /// `KUiSelPlayer::GetRoleImageName`.
 fn role_sprite(prefix: &str, series: u8, sex: i32, pose: u8) -> String {
-    let series = ["金", "木", "水", "火", "土"][series.min(4) as usize];
-    let sex = if sex != 0 { "女" } else { "男" };
+    let series = ["kim", "moc", "thuy", "hoa", "tho"][series.min(4) as usize];
+    let sex = if sex != 0 { "nu" } else { "nam" };
     format!("{prefix}_{series}_{sex}_{pose}.spr")
 }
 
@@ -1538,7 +1538,7 @@ mod tests {
         let files = files();
         let layouts = [
             "UiInit", "UiLoginBg", "UiLogin", "UiSelServer", "UiSelPlayer", "UiConnectInfo", "UiPlayerBar",
-            "UiHeaderControlBar", "UiToolsControlBar", "UiSkillTree", "弹出说明文字", "UiPubLicSetting",
+            "UiHeaderControlBar", "UiToolsControlBar", "UiSkillTree", "dan_xuat_thuyet_minh_van_tu", "UiPubLicSetting",
         ];
         let mut seen = 0;
         for name in layouts {
@@ -1560,7 +1560,7 @@ mod tests {
             for sex in 0..2 {
                 let (series, sex) = normalize_series_sex(series, sex);
                 for pose in 0..3 {
-                    let path = role_sprite(r"\Spr\Ui3\登入界面\选存档人物\角色", series, sex, pose);
+                    let path = role_sprite(r"\Spr\Ui3\dang_nhap_gioi_dien\tuyen_ton_dang_nhan_vat\giac_sac", series, sex, pose);
                     assert!(files.spr(&path).is_some(), "{path}");
                 }
             }

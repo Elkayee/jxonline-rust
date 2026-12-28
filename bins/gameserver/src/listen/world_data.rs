@@ -170,7 +170,7 @@ pub(super) fn index_trap_scripts(root: &DataRoot) -> HashMap<u32, String> {
             continue;
         }
         let vpath = format!("\\{}", rel.trim_start_matches('/').replace('/', "\\"));
-        let gbk = jx_data::encode_gbk(&vpath);
+        let gbk = jx_data::encode_gbk(&jx_data::ten_file::to_original(&vpath));
         let id = jx_pak::file_name_to_id(&gbk);
         map.entry(id).or_insert(vpath);
     }
