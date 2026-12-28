@@ -627,7 +627,7 @@ pub enum HoverTarget {
     QuickSlot(u8),
     Shop(i32, usize),
     Skill(SkillPlace, u16),
-    ChatItem(u32),
+    ChatItem(Entity),
 }
 
 /// Where the mouse finds a skill.
@@ -687,11 +687,12 @@ pub struct HoverSources<'w, 's> {
     shop: Res<'w, ShopState>,
     catalog: Res<'w, ShopCatalog>,
     pointer: Res<'w, UiPointerState>,
+    chat: Res<'w, crate::chat_ui::ChatState>,
     potions: Res<'w, PotionCatalog>,
     magics: Res<'w, MagicItemCatalog>,
     stories: Res<'w, ItemStories>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
-    chat_items: Query<'w, 's, (&'static crate::chat_ui::ChatItemLink, &'static ComputedNode, &'static UiGlobalTransform)>,
+    chat_items: Query<'w, 's, (Entity, &'static crate::chat_ui::ChatItemLink, &'static ComputedNode, &'static UiGlobalTransform)>,
     skill: SkillHover<'w>,
 }
 
@@ -745,6 +746,12 @@ impl HoverSources<'_, '_> {
         Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
     }
 
+    fn describe_chat_link(&self, link: &crate::chat_emotes::ChatLinkedItem) -> Tip {
+        let item = &link.item;
+        let lines = item_lines(item, self.stories.of(item), link.worn, &self.stats, false);
+        Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
+    }
+
     fn current(&mut self) -> Option<(HoverTarget, Tip)> {
         self.current_skill().or_else(|| self.current_item())
     }
@@ -753,15 +760,12 @@ impl HoverSources<'_, '_> {
         if !self.f.in_game {
             return None;
         }
-        if self.pointer.allows(UiSurfaceKind::Chat) {
+        if self.pointer.allows(UiSurfaceKind::Chat) && !self.chat.link_popup_open() {
             let cursor = self.pointer.cursor_phys?;
-            if let Some((link, _, _)) = self.chat_items.iter().find(|(_, node, transform)|
+            if let Some((entity, link, _, _)) = self.chat_items.iter().find(|(_, _, node, transform)|
                 node.size.x > 0.0 && node.contains_point(**transform, cursor))
             {
-                let item = &link.0.item;
-                let lines = item_lines(item, self.stories.of(item), link.0.worn, &self.stats, false);
-                let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
-                return Some((HoverTarget::ChatItem(item.uid), tip));
+                return Some((HoverTarget::ChatItem(entity), self.describe_chat_link(&link.0)));
             }
         }
         let of_item = |it: &ClientItem| Some((HoverTarget::Item(it.uid), self.describe(it, None)));
@@ -1372,6 +1376,7 @@ mod tests {
             world.init_resource::<ShopState>();
             world.init_resource::<ShopCatalog>();
             world.init_resource::<UiPointerState>();
+            world.init_resource::<crate::chat_ui::ChatState>();
             world.init_resource::<UiLayoutMetrics>();
             world.init_resource::<PotionCatalog>();
         world.init_resource::<MagicItemCatalog>();

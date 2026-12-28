@@ -290,6 +290,10 @@ impl ChatState {
     }
 
     /// Closes open chat popups (emote picker, channel menu). Returns `true` if any was open.
+    pub fn link_popup_open(&self) -> bool {
+        self.menu || self.face_picker
+    }
+
     pub fn close_popups(&mut self) -> bool {
         let was_open = self.face_picker || self.menu;
         self.face_picker = false;
@@ -1057,9 +1061,10 @@ pub fn update_chat_ui(
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
     remote: Res<crate::RemotePlayers>,
-    inv: Res<crate::inv_ui::InventoryState>,
+    mut inv: ResMut<crate::inv_ui::InventoryState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
+    let pending_link = inv.pending_chat_link.take();
     let ChatUiRes { layout, metrics, windows, keys } = res;
     let notches: f32 =
         wheel.read().map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 }).sum();
@@ -1206,15 +1211,8 @@ pub fn update_chat_ui(
             }
         }
     }
-    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-        && mouse.just_released(MouseButton::Left) && inv.held.is_none()
-    {
-        let item = match inv.hovered {
-            Some(crate::inv_ui::InvSlotRef::Bag(i)) => inv.bag.get(i),
-            Some(crate::inv_ui::InvSlotRef::Equip(i)) => inv.equipped_in_slot(i),
-            None => None,
-        };
-        if let Some(item) = item { chat.insert_item(item); }
+    if let Some(item) = pending_link {
+        chat.insert_item(&item);
     }
     let alt_held = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     for ev in kb.read().filter(|ev| ev.state.is_pressed()) {
@@ -1826,6 +1824,17 @@ mod nearby_menu_tests {
 #[cfg(test)]
 mod item_link_draft_tests {
     use super::*;
+
+    #[test]
+    fn chat_popups_suppress_link_hover() {
+        let mut chat = ChatState::default();
+        assert!(!chat.link_popup_open());
+        chat.menu = true;
+        assert!(chat.link_popup_open());
+        chat.menu = false;
+        chat.face_picker = true;
+        assert!(chat.link_popup_open());
+    }
 
     #[test]
     fn rejected_link_restores_original_item_mapping() {
