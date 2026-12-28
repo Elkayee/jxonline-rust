@@ -277,30 +277,15 @@ pub(super) fn emit_script_outcome(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_script_outcome_inner(
-    script: String,
-    outcome: ScriptOutcome,
+/// Puts the items that a script gave into the bag. `out` gets a message for each one without a place.
+/// True when the bag changed.
+pub(super) fn give_script_items(
+    outcome: &ScriptOutcome,
     role: &mut Role,
-    tables: &PlayerTables,
-    modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
-    close_dialog_if_none: bool,
     out: &mut String,
-) {
-    for m in &outcome.messages {
-        out.push_str(&format!("msg {}\n", clean_line(m)));
-    }
-    if !outcome.ladder_boards.is_empty() {
-        let ids = outcome
-            .ladder_boards
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        out.push_str(&format!("ladder_open {ids}\n"));
-    }
+) -> bool {
     let mut inv_changed = false;
     for &gold_id in &outcome.gold_items {
         if gold_id <= 0 {
@@ -406,6 +391,34 @@ fn emit_script_outcome_inner(
             ));
         }
     }
+    inv_changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_script_outcome_inner(
+    script: String,
+    outcome: ScriptOutcome,
+    role: &mut Role,
+    tables: &PlayerTables,
+    modules: &crate::module::Modules,
+    item_catalog: &ItemCatalog,
+    next_uid: &AtomicU32,
+    close_dialog_if_none: bool,
+    out: &mut String,
+) {
+    for m in &outcome.messages {
+        out.push_str(&format!("msg {}\n", clean_line(m)));
+    }
+    if !outcome.ladder_boards.is_empty() {
+        let ids = outcome
+            .ladder_boards
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!("ladder_open {ids}\n"));
+    }
+    let mut inv_changed = give_script_items(&outcome, role, item_catalog, next_uid, out);
     for &(uid, dur) in &outcome.durability_updates {
         if let Some(it) = role.stats.bag.iter_mut().find(|it| it.uid == uid as u32) {
             it.durability = dur;
@@ -1767,8 +1780,8 @@ pub(super) struct RoleSnapshot {
 }
 
 pub(super) fn compute_jump_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    traps: &HashMap<(i32, i32, i32), u32>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    traps: &impl Lookup<CellKey, u32>,
     toggle_gate_tids: &HashSet<u32>,
     world_id: i32,
     x0: i32,
@@ -1820,8 +1833,8 @@ pub(super) fn compute_jump_pos(
 /// Unlike `compute_jump_pos`, run-attack obeys ground collision: any non-null obstacle (including
 /// `OBSTACLE_JUMP` and `OBSTACLE_JUMP_FLY`) and closed traps stop the character.
 pub(super) fn compute_run_attack_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    traps: &HashMap<(i32, i32, i32), u32>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    traps: &impl Lookup<CellKey, u32>,
     toggle_gate_tids: &HashSet<u32>,
     world_id: i32,
     x0: i32,
@@ -1848,8 +1861,8 @@ pub(super) fn compute_run_attack_pos(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_run_attack_pos_with_margin(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    traps: &HashMap<(i32, i32, i32), u32>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    traps: &impl Lookup<CellKey, u32>,
     toggle_gate_tids: &HashSet<u32>,
     world_id: i32,
     x0: i32,
@@ -1943,7 +1956,7 @@ pub(super) fn compute_run_attack_ground_aim(
 }
 
 pub(super) fn is_walkable_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -1959,7 +1972,7 @@ pub(super) const MIN_OUTDOOR_OPEN_CELLS: usize = 64;
 /// Checks that `(x, y)` is walkable and connected to at least `min_cells` walkable cells
 /// so isolated obstacle pockets (such as `.wor` midpoint pockets) are rejected.
 pub(super) fn is_open_walkable_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -1996,7 +2009,7 @@ pub(super) fn is_open_walkable_pos(
 }
 
 pub(super) fn find_nearest_open_walkable(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -2026,7 +2039,7 @@ pub(super) fn find_nearest_open_walkable(
 }
 
 pub(super) fn resolve_starter_spawn(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     loaded_worlds: &HashMap<i32, (i32, i32)>,
     revive_positions: &HashMap<(i32, i32), (i32, i32)>,
     default_revive: &HashMap<i32, (i32, i32)>,
@@ -2167,6 +2180,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             role.pending_events.push(line);
         }
         drop(accounts);
+        run_enter_script(world, acct_name);
         return reply;
     }
     if let Some(old_data) = old_role_data {
@@ -2544,7 +2558,66 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             online: true,
         });
     }
+    run_enter_script(world, acct_name);
     reply
+}
+
+/// The script of a pack for a character that comes into the game. The original server runs
+/// `\script\global\login.lua` here (`KPlayer::LaunchPlayer`), which is full of later events.
+const ENTER_SCRIPT: &str = r"\script\enter_game.lua";
+
+/// Runs `main` of [`ENTER_SCRIPT`], if the data has it. The caller holds no lock. The player gets
+/// the result after the answer to the login.
+fn run_enter_script(world: &World, acct_name: &str) {
+    if !world.root.lock().expect("root").exists(ENTER_SCRIPT) {
+        return;
+    }
+    let is_player = world
+        .accounts
+        .lock()
+        .expect("accounts")
+        .get(acct_name)
+        .and_then(|a| a.role.as_ref())
+        .is_some_and(|role| !role.is_simbot);
+    if !is_player {
+        return;
+    }
+    let (outcome, snap) = match run_role_script(world, acct_name, ENTER_SCRIPT, "main") {
+        Ok(ran) => ran,
+        Err(err) => {
+            eprintln!("{ENTER_SCRIPT}: {err}");
+            return;
+        }
+    };
+    let other_deliveries = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) else {
+            return;
+        };
+        let (prev_world, prev_fight) = (role.world, role.stats.fight_state);
+        (role.world, role.x, role.y) = (snap.world, snap.x, snap.y);
+        role.stats = snap.stats;
+        let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        let changed_map = prev_world != role.world;
+        let mut out = String::new();
+        emit_script_outcome(
+            ENTER_SCRIPT.to_string(),
+            outcome,
+            role,
+            &world.player_tables,
+            &world.modules,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        role.pending_events.extend(out.lines().map(str::to_string));
+        if changed_map {
+            world.modules.on_map_change(world, &mut accounts, acct_name);
+        }
+        apply_other_script_players_locked(world, &mut accounts, ENTER_SCRIPT, snap.others)
+    };
+    deliver_other_script_players(world, other_deliveries);
+    save_account_snapshot(world, acct_name);
 }
 
 /// 1-based quick slot number from a command argument.
@@ -4092,7 +4165,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                let Some(obj) = world.map_objs.iter().find(|o| o.id == obj_id && o.world == role.world) else {
+                let Some(obj) = world.objs_of(role.world).find(|o| o.id == obj_id) else {
                     return "fail no_obj\n".to_string();
                 };
                 if scene_dist(obj.x, obj.y, role.x, role.y) > 400.0 {
@@ -5612,6 +5685,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            people_late_maps(world);
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -5681,8 +5755,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             out.push_str("drops_end\n");
-            for obj in &world.map_objs {
-                if obj.world == role_world && in_sync_region(obj.x, obj.y, cx, cy) {
+            for obj in world.objs_of(role_world) {
+                if in_sync_region(obj.x, obj.y, cx, cy) {
                     out.push_str(&format!(
                         "mapobj {} {} {} {} {} {}\n",
                         obj.id,

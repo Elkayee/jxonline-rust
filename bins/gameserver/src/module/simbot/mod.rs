@@ -70,6 +70,10 @@ impl ServerModule for SimbotModule {
         &["admin-card"]
     }
 
+    fn needs_all_maps(&self) -> bool {
+        true
+    }
+
     fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {
         self.set_host(Some(SimbotHost::load_default()));
     }

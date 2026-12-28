@@ -149,7 +149,7 @@ fn wall(sc: &mut ScenarioWorld, x0: i32, x1: i32, y0: i32, y1: i32) {
     for gx in x0..=x1 {
         for gy in y0..=y1 {
             let ((rx, ry), cell) = jx_data::locate(gx * 32 + 16, gy * 32 + 16);
-            sc.world.obstacles.get_mut(&(53, rx, ry)).expect("region")[cell] = 1;
+            sc.world.obstacles.ready.get_mut(&(53, rx, ry)).expect("region")[cell] = 1;
         }
     }
 }
@@ -208,7 +208,7 @@ fn unreachable_goal_gives_path_not_found_and_never_blocks() {
     // A large open map, so that the search is long.
     for rx in 0..30 {
         for ry in 0..12 {
-            sc.world.obstacles.insert((53, rx, ry), Box::new([0u8; 512]));
+            sc.world.obstacles.ready.insert((53, rx, ry), Box::new([0u8; 512]));
         }
     }
     room(&mut sc, 300, 200);
@@ -307,7 +307,7 @@ fn hunting_bot_leaves_a_locked_monster_and_walks_round_a_wall() {
 /// Load real maps with their obstacles, exits and talking NPCs. The test region at (1000, 1000) goes away.
 fn load_real_maps(sc: &mut ScenarioWorld, ids: &[i32]) {
     let w = &mut sc.world;
-    w.obstacles.clear();
+    w.obstacles.ready.clear();
     let root = w.root.get_mut().unwrap();
     let slots = crate::world::load_worlds(root);
     let maps: Vec<_> = ids
@@ -321,8 +321,8 @@ fn load_real_maps(sc: &mut ScenarioWorld, ids: &[i32]) {
     (w.revive_positions, w.default_revive) = load_revive_positions(root);
     *w.npcs.get_mut().unwrap() = npcs;
     for m in &maps {
-        w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
-        w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
+        w.traps.ready.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        w.obstacles.ready.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
         w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
     }
     (w.spawn_x, w.spawn_y) = w.revive_positions[&(53, 19)];
