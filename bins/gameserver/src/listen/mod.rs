@@ -921,7 +921,7 @@ pub(crate) struct World {
     pub(crate) default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
-    map_objs: Vec<MapObjInstance>,
+    pub(crate) map_objs: Vec<MapObjInstance>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
     pub(crate) npc_templates: NpcTemplateTable,
     pub(crate) item_catalog: ItemCatalog,

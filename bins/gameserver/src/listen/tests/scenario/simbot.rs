@@ -563,3 +563,97 @@ fn bot_saved_outside_the_map_starts_in_the_village() {
     assert_eq!(place_of(&sc, "simbot:2"), (78, tx, ty));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg(feature = "simbot")]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_simbot_tianwang_route_669() {
+    use crate::simbot::{life::Scene, quest::Step, sect};
+    use crate::lua_vm::{run_script, ScriptPlayerView};
+    use jx_simbot::{sect::tianwang, SimbotConfig};
+    use std::collections::HashMap;
+
+    let Some(mut sc) = ScenarioWorld::from_server_data(11) else { return };
+    sc.spawn_player(PlayerCfg { level: 40, faction: "", series: 0, camp: 0,
+        ..PlayerCfg::new("simbot:669", "Bot") });
+    sc.with_role_mut("simbot:669", |r| r.stats.cash = 1000);
+    for map in [11, 53, 59, 60, 61, 65, 71, 73, 77] {
+        sc.world.loaded_worlds.insert(map, (1000, 1000));
+    }
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../../../scripts/tianwang_data_manifest.json")).unwrap();
+    let paths: Vec<String> = manifest["scripts"].as_array().unwrap().iter()
+        .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let maps = [
+        ("天王接引弟子.lua", 11), ("twnpc02.lua", 60), ("twnpc03.lua", 59),
+        ("twnpc04.lua", 59), ("twnpc05.lua", 61), ("twnpc06.lua", 59),
+        ("twnpc07.lua", 59), ("twnpc08.lua", 59),
+        ("巴陵县_药店老板对话.lua", 53), ("巴陵县_杂货店老板对话.lua", 53),
+    ];
+    for (i, (name, map)) in maps.iter().enumerate() {
+        let path = paths.iter().find(|p| p.ends_with(name)).unwrap();
+        let mut npc = test_npc(*map, 9000 + i as u32, 1000, 1000, name);
+        npc.kind = 3;
+        npc.script = format!("\\\\{}", path.replace('/', "\\"));
+        sc.world.npcs.lock().unwrap().push(npc);
+    }
+    let plan = tianwang().unwrap();
+    let cfg = SimbotConfig::default();
+    let teams = HashMap::new();
+    let mut commands = 0;
+    let mut kills = 0;
+    let mut done = false;
+    for turn in 0..500 {
+        let step = {
+            let accounts = sc.world.accounts.lock().unwrap();
+            let role = accounts["simbot:669"].role.as_ref().unwrap();
+            let npcs = sc.world.npcs.lock().unwrap();
+            let scene = Scene { world: &sc.world, now: turn, cfg: &cfg, bands: &[], teams: &teams, npcs: &npcs, ground: &[] };
+            sect::next(&plan, &scene, role)
+        };
+        match step {
+            Step::Visit(npcs) => {
+                let npc = npcs.first().expect("NPC của tuyến phải tồn tại");
+                sc.with_role_mut("simbot:669", |r| {
+                    (r.world, r.x, r.y) = npc.place;
+                });
+                let reply = sc.exec("simbot:669", &format!("talk {}", npc.id));
+                assert!(!reply.contains("fail "), "{reply}");
+                commands += 1;
+            }
+            Step::Cmd(cmd) => {
+                let reply = sc.exec("simbot:669", &cmd);
+                assert!(!reply.contains("fail "), "{cmd}: {reply}");
+                commands += 1;
+            }
+            Step::HuntNamed(map, scripts) => {
+                // Travel and combat are simulated here. Each death runs the real Lua OnDeath.
+                for script in scripts {
+                    let path = paths.iter().find(|p| p.ends_with(&script)).unwrap();
+                    let path = format!("\\\\{}", path.replace('/', "\\"));
+                    let mut accounts = sc.world.accounts.lock().unwrap();
+                    let role = accounts.get_mut("simbot:669").unwrap().role.as_mut().unwrap();
+                    role.dialog = None;
+                    role.world = map;
+                    let mut view = ScriptPlayerView { name: role.name.clone(), team: Default::default(),
+                        world: map, x: role.x, y: role.y, stats: role.stats.clone() };
+                    let root = sc.world.root.lock().unwrap();
+                    crate::lua_vm::TEST_RANDOM_SEED.set(Some(turn as i64 + 1));
+                    run_script(&root, &sc.world.player_tables, &HashMap::new(), &path, "OnDeath", &mut view)
+                        .unwrap_or_else(|e| panic!("{path}: {e}"));
+                    crate::lua_vm::TEST_RANDOM_SEED.set(None);
+                    role.stats = view.stats;
+                    kills += 1;
+                }
+            }
+            Step::Done => { done = true; break; }
+            other => panic!("Bước không thực hiện được ở lượt {turn}: {other:?}"),
+        }
+    }
+    let accounts = sc.world.accounts.lock().unwrap();
+    let role = accounts["simbot:669"].role.as_ref().unwrap();
+    println!("Lệnh đối thoại={commands}, lần OnDeath={kills}, task3={:?}, task14={:?}, hoàn tất={done}",
+        role.stats.tasks.get(&3), role.stats.tasks.get(&14));
+    assert!(done);
+    assert_eq!(role.stats.faction, "tianwang");
+    assert_eq!(role.stats.tasks.get(&3), Some(&(50 * 256)));
+}

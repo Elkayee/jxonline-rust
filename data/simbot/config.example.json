@@ -15,6 +15,7 @@
   "quests": {
     "enabled": true,
     "max_concurrent": 30,
+    "factionless_count": 10,
     "stuck_minutes": 10,
     "wait_hours": 6,
     "offline_minutes": 60,
