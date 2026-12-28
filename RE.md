@@ -1817,3 +1817,9 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 
 
 
+
+## Lua kết nghĩa và cừu địch (#728)
+
+Theo kết quả đối chiếu gốc đã ghi trong issue #728, `LuaSwearBrother` (0x08142690) kiểm tra tổ đội và quan hệ phu thê trước khi gọi `KPlayerChat::MakeBrother` (0x081e0580). Lua `MakeEnemy` (0x081153e0) trả 0 và không thay đổi danh sách. Hàm C++ `KPlayerChat::MakeEnemy` (0x081de8e0) vẫn được dùng riêng khi xử lý chết trong PK.
+
+Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng bộ danh sách cho người chơi và từ chối cả nhóm nếu có cặp phu thê.
