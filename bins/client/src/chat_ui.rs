@@ -743,7 +743,7 @@ pub struct ChatLineView {
 }
 
 #[derive(Component, Clone)]
-pub struct ChatItemLink(pub crate::inv_ui::ClientItem);
+pub struct ChatItemLink(pub crate::chat_emotes::ChatLinkedItem);
 
 /// Dynamically spawned inline emote icon inside a chat line (animated in `sync_chat_ui`).
 #[derive(Component, Clone, Copy)]
@@ -1322,10 +1322,10 @@ pub fn sync_chat_ui(
                                         ));
                                     }
                                     ChatSegment::Item(item) => {
-                                        let color = crate::item_hover::chat_item_color(item);
+                                        let color = crate::item_hover::chat_item_color(&item.item);
                                         commands.spawn((
                                             Node { flex_shrink: 0.0, ..default() },
-                                            BitmapText { text: format!("[{}]", item.name), size: FONT, color, border: border_color, ..default() },
+                                            BitmapText { text: format!("[{}]", item.item.name), size: FONT, color, border: border_color, ..default() },
                                             ChatItemLink(item.clone()),
                                             ChildOf(entity),
                                         ));

@@ -28,7 +28,13 @@ pub struct EmoteDef {
 pub enum ChatSegment {
     Text(String),
     Emote(usize),
-    Item(crate::inv_ui::ClientItem),
+    Item(ChatLinkedItem),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLinkedItem {
+    pub item: crate::inv_ui::ClientItem,
+    pub worn: Option<usize>,
 }
 
 /// One wrapped line of player chat containing plain text and inline emote indices.
@@ -200,10 +206,12 @@ impl ChatEmoteCatalog {
             if i % 2 == 0 {
                 atoms.extend(self.tokenize_body(&decoded));
             } else {
-                let fields: Vec<_> = decoded.split_whitespace().collect();
+                let (worn, fields) = jx_data::chat_link::parse_item_snapshot(&decoded)?;
+                if worn.is_some_and(|slot| slot >= crate::inv_ui::EQUIP_SLOT_COUNT) { return None; }
+                let fields: Vec<_> = fields.split_whitespace().collect();
                 let item = crate::inv_ui::ClientItem::parse_fields(&fields)?;
                 atoms.push(ChatAtom::Item(items.len(), text_columns(&format!("[{}]", item.name))));
-                items.push(item);
+                items.push(ChatLinkedItem { item, worn });
             }
         }
         Some(wrap_atoms(&atoms, columns, &items))
@@ -221,7 +229,7 @@ fn atom_width(atom: ChatAtom) -> usize {
     }
 }
 
-fn finish_atoms(mut atoms: Vec<ChatAtom>, items: &[crate::inv_ui::ClientItem]) -> ChatLine {
+fn finish_atoms(mut atoms: Vec<ChatAtom>, items: &[ChatLinkedItem]) -> ChatLine {
     while atoms.last() == Some(&ChatAtom::Char(' ')) {
         atoms.pop();
     }
@@ -242,7 +250,7 @@ fn finish_atoms(mut atoms: Vec<ChatAtom>, items: &[crate::inv_ui::ClientItem]) -
     ChatLine { segments }
 }
 
-fn wrap_atoms(atoms: &[ChatAtom], columns: usize, items: &[crate::inv_ui::ClientItem]) -> Vec<ChatLine> {
+fn wrap_atoms(atoms: &[ChatAtom], columns: usize, items: &[ChatLinkedItem]) -> Vec<ChatLine> {
     let columns = columns.max(EMOTE_COLS);
     let mut lines = Vec::new();
     for paragraph in atoms.split(|a| *a == ChatAtom::Char('\n')) {
@@ -764,9 +772,9 @@ mod linked_tests {
         let catalog = ChatEmoteCatalog::default();
         let fields = "42 2 3 0 1 1 0 1 1 0 0 36 100 85:20 a.spr g0:1:10:20:1:3:0:0 Kiếm";
         let payload = format!("{}.{}.{}", jx_data::chat_link::hex_encode("[giả] "),
-            jx_data::chat_link::hex_encode(fields), jx_data::chat_link::hex_encode(" xong"));
+            jx_data::chat_link::hex_encode(&jx_data::chat_link::item_snapshot(fields, Some(2))), jx_data::chat_link::hex_encode(" xong"));
         let lines = catalog.wrap_linked_message("", &payload, 100).unwrap();
-        assert!(lines.iter().flat_map(|l| &l.segments).any(|s| matches!(s, ChatSegment::Item(i) if i.uid == 42)));
+        assert!(lines.iter().flat_map(|l| &l.segments).any(|s| matches!(s, ChatSegment::Item(i) if i.item.uid == 42 && i.worn == Some(2))));
         assert!(lines.iter().flat_map(|l| &l.segments).any(|s| matches!(s, ChatSegment::Text(t) if t.contains("[giả]"))));
         assert!(catalog.wrap_linked_message("", "00.bad.00", 100).is_none());
     }

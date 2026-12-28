@@ -758,7 +758,10 @@ impl HoverSources<'_, '_> {
             if let Some((link, _, _)) = self.chat_items.iter().find(|(_, node, transform)|
                 node.size.x > 0.0 && node.contains_point(**transform, cursor))
             {
-                return Some((HoverTarget::ChatItem(link.0.uid), self.describe(&link.0, None)));
+                let item = &link.0.item;
+                let lines = item_lines(item, self.stories.of(item), link.0.worn, &self.stats, false);
+                let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
+                return Some((HoverTarget::ChatItem(item.uid), tip));
             }
         }
         let of_item = |it: &ClientItem| Some((HoverTarget::Item(it.uid), self.describe(it, None)));

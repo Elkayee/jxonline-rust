@@ -19,6 +19,18 @@ pub fn hex_decode(s: &str) -> Option<String> {
     String::from_utf8(bytes?).ok()
 }
 
+/// Attach the server-observed equipment slot to an item snapshot.
+pub fn item_snapshot(fields: &str, worn: Option<usize>) -> String {
+    let slot = worn.map_or_else(|| "bag".to_string(), |n| n.to_string());
+    format!("{slot}|{fields}")
+}
+
+pub fn parse_item_snapshot(snapshot: &str) -> Option<(Option<usize>, &str)> {
+    let (slot, fields) = snapshot.split_once('|')?;
+    let worn = if slot == "bag" { None } else { Some(slot.parse().ok()?) };
+    (!fields.is_empty()).then_some((worn, fields))
+}
+
 /// Decode alternating UTF-8 text and item IDs. Item details are never accepted from clients.
 pub fn split_draft(s: &str) -> Option<Vec<(String, Option<u32>)>> {
     let chunks: Vec<_> = s.split('.').collect();
@@ -46,6 +58,9 @@ mod tests {
         assert_eq!(hex_decode(&hex_encode(s)).as_deref(), Some(s));
         assert!(hex_decode("ff").is_none());
         assert!(hex_decode("0").is_none());
+        assert_eq!(parse_item_snapshot(&item_snapshot("fields", Some(3))), Some((Some(3), "fields")));
+        assert_eq!(parse_item_snapshot(&item_snapshot("fields", None)), Some((None, "fields")));
+        assert!(parse_item_snapshot("invalid|fields").is_none());
         assert!(split_draft("~{bad}~").is_none());
         assert!(split_draft("0a.42.").is_none());
         assert_eq!(

@@ -6897,15 +6897,16 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     bot_text.push_str(&text);
                     encoded.push(jx_data::chat_link::hex_encode(&text));
                     if let Some(uid) = uid {
-                        let item = stats.bag.iter().find(|i| i.uid == uid).map(|i| (i, 0))
+                        let item = stats.bag.iter().find(|i| i.uid == uid).map(|i| (i, 0, None))
                             .or_else(|| stats.equipped.iter().enumerate().find_map(|(slot, i)|
-                                i.as_ref().filter(|i| i.uid == uid).map(|i| (i, stats.equip_active_count(slot)))));
-                        let Some((item, active)) = item else {
+                                i.as_ref().filter(|i| i.uid == uid).map(|i| (i, stats.equip_active_count(slot), Some(slot)))));
+                        let Some((item, active, worn)) = item else {
                             return "msg Vật phẩm không còn thuộc hành trang hoặc trang bị.\nfail invalid_item_link\n".to_string();
                         };
                         display_len += item.name.len() + 2;
                         bot_text.push_str(&format!("[{}]", item.name));
-                        encoded.push(jx_data::chat_link::hex_encode(&item.protocol_fields(active)));
+                        let snapshot = jx_data::chat_link::item_snapshot(&item.protocol_fields(active), worn);
+                        encoded.push(jx_data::chat_link::hex_encode(&snapshot));
                     }
                 }
                 if display_len > MAX_CHAT_LEN_BYTES {

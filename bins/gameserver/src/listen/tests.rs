@@ -6840,6 +6840,8 @@ fn chat_item_links_validate_ownership_and_channel_699() {
         let event = accounts["listener"].role.as_ref().unwrap().pending_events.last().unwrap();
         let payload = event.splitn(4, ' ').last().unwrap();
         let fields = jx_data::chat_link::hex_decode(payload.split('.').nth(1).unwrap()).unwrap();
+        let (worn, fields) = jx_data::chat_link::parse_item_snapshot(&fields).unwrap();
+        assert_eq!(worn, None);
         assert_eq!(fields, item.protocol_fields(0));
     }
     assert!(command(&draft, &mut sender, 1, &world).contains("fail chat_cooldown"));
@@ -6850,4 +6852,18 @@ fn chat_item_links_validate_ownership_and_channel_699() {
     let plain = command("say near [item:70001]", &mut sender, 1, &world);
     assert!(plain.contains("[item:70001]"));
     assert!(!plain.contains("chatlink"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let stats = &mut accounts.get_mut("sender").unwrap().role.as_mut().unwrap().stats;
+        stats.bag.retain(|i| i.uid != item.uid);
+        stats.equipped[2] = Some(item.clone());
+    }
+    world.frames.store(140, Ordering::Relaxed);
+    let response = command(&draft, &mut sender, 1, &world);
+    let payload = response.lines().find(|l| l.starts_with("chatlink ")).unwrap().splitn(4, ' ').last().unwrap();
+    let snapshot = jx_data::chat_link::hex_decode(payload.split('.').nth(1).unwrap()).unwrap();
+    let (slot, fields) = jx_data::chat_link::parse_item_snapshot(&snapshot).unwrap();
+    assert_eq!(slot, Some(2));
+    let active = world.accounts.lock().unwrap()["sender"].role.as_ref().unwrap().stats.equip_active_count(2);
+    assert_eq!(fields, item.protocol_fields(active));
 }
