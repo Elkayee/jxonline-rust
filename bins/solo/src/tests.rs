@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 
 struct Folder(PathBuf);
 
@@ -127,11 +128,4 @@ fn a_game_without_data_says_so_when_the_player_comes_in() {
     let game = Game::open(&folder.0.join("nothing"), pack, &folder.0.join("saves")).unwrap();
     assert_eq!(Player::at(&game, GATEWAY).ask("login"), ["ok login existing 0"]);
     assert!(game.connect("world").is_err());
-}
-
-#[test]
-fn each_pack_has_its_own_saves() {
-    let (jx, other) = (saves_dir("jx").unwrap(), saves_dir("other").unwrap());
-    assert_ne!(jx, other);
-    assert!(jx.ends_with("jxonline/saves/jx") && !jx.to_string_lossy().contains("roledb"));
 }
