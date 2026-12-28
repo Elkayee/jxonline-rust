@@ -1291,15 +1291,16 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["whisper", "tong"] {
-        assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
-        assert!(readers().is_empty(), "{closed}");
-    }
+    assert!(say("say tong bí mật").ends_with("fail channel_closed\n"));
+    assert!(readers().is_empty(), "tong");
+    assert!(say("say whisper mate bí mật").ends_with("ok say\n"));
+    assert_eq!(readers(), ["mate"]);
     assert!(say("say team a").ends_with("fail no_team\n"));
     assert!(say("say faction a").ends_with("fail no_faction\n"));
     assert!(readers().is_empty());
 
     world.accounts.lock().unwrap().get_mut("me").unwrap().role.as_mut().unwrap().stats.faction = "少林派".into();
+    world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say faction a").starts_with("chat faction Tester a\n"));
     assert_eq!(readers(), ["kin"]);
     world.teams.lock().unwrap().make_for_test("me", &["mate"]);
@@ -4469,6 +4470,117 @@ fn chat_filter_mute_unmute_and_system_never_close_382() {
         let accounts = world.accounts.lock().unwrap();
         assert!(accounts["listener"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("unmuted_msg")));
     }
+}
+
+#[test]
+fn whisper_channel_filter_and_chat_forbidden_persistence_726() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_whisper_726_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let world = world_with_role_from_root("acct_a", DataRoot::open(&dir).unwrap());
+    add_role(&world, "acct_b", "少林派");
+    add_role(&world, "acct_c", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().name = "Alice".into();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().name = "Bob".into();
+        accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().name = "Charlie".into();
+    }
+    let mut alice = Some("acct_a".to_string());
+    let mut bob = Some("acct_b".to_string());
+
+    // 1) Whisper routes only to Bob, never to Charlie (even on same map/coords).
+    world.frames.store(100, Ordering::Relaxed);
+    let reply = command("say whisper Bob Xin chao Bob", &mut alice, 1, &world);
+    assert!(reply.contains("chat whisper ->Bob Xin chao Bob"), "reply={reply}");
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let bob_ev = std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events);
+        let charlie_ev = std::mem::take(&mut accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev, vec!["chat whisper Alice Xin chao Bob".to_string()]);
+        assert!(charlie_ev.is_empty(), "Charlie must not see Alice->Bob whisper: {charlie_ev:?}");
+    }
+
+    // 2) Cooldown (20 ticks) enforced; offline target & self-whisper fail cleanly.
+    world.frames.store(110, Ordering::Relaxed);
+    let cd = command("say whisper Bob Qua nhanh", &mut alice, 1, &world);
+    assert!(cd.contains("fail chat_cooldown"), "cd={cd}");
+
+    world.frames.store(120, Ordering::Relaxed);
+    let self_err = command("say whisper Alice Tu noi", &mut alice, 1, &world);
+    assert!(self_err.contains("fail whisper_self"), "self_err={self_err}");
+
+    let off_err = command("say whisper Ghost Khong online", &mut alice, 1, &world);
+    assert!(off_err.contains("fail target_offline"), "off_err={off_err}");
+
+    // Failed whisper to offline target must not burn Alice's cooldown.
+    let ok_after_off = command("say whisper Bob Sau offline", &mut alice, 1, &world);
+    assert!(ok_after_off.contains("ok say"), "ok_after_off={ok_after_off}");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events.clear();
+    }
+
+    // 3) Length cap (>255 bytes).
+    world.frames.store(150, Ordering::Relaxed);
+    let too_long = format!("say whisper Bob {}", "a".repeat(256));
+    let len_err = command(&too_long, &mut alice, 1, &world);
+    assert!(len_err.contains("fail msg_too_long"), "len_err={len_err}");
+
+    // 4) `chat_filter whisper 0` mutes incoming whispers; `1` re-enables.
+    assert!(command("chat_filter whisper 0", &mut bob, 1, &world).contains("ok chat_filter whisper 0"));
+    world.frames.store(160, Ordering::Relaxed);
+    assert!(command("say whisper Bob Bi chan", &mut alice, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_b"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+    assert!(command("chat_filter whisper 1", &mut bob, 1, &world).contains("ok chat_filter whisper 1"));
+    world.frames.store(180, Ordering::Relaxed);
+    assert!(command("say whisper Bob Mo lai", &mut alice, 1, &world).contains("ok say"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let bob_ev = std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev, vec!["chat whisper Alice Mo lai".to_string()]);
+    }
+
+    // 5) `chat_forbidden` (`SetChatFlag(1)`) persists across `to_role_data` -> `from_role_data` and blocks chat.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap();
+        role.stats.chat_forbidden = true;
+        let saved = role.to_role_data("acct_a");
+        assert!(saved.chat_forbidden);
+        let reloaded = Role::from_role_data(
+            &saved,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        assert!(reloaded.stats.chat_forbidden);
+        accounts.get_mut("acct_a").unwrap().role = Some(reloaded);
+    }
+    world.frames.store(220, Ordering::Relaxed);
+    assert!(command("say whisper Bob Cam chat", &mut alice, 1, &world).contains("fail chat_forbidden"));
+    assert!(command("say near Cam chat", &mut alice, 1, &world).contains("fail chat_forbidden"));
+    assert!(command("say world Cam chat", &mut alice, 1, &world).contains("fail chat_forbidden"));
+
+    // Clearing flag allows chatting again.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().stats.chat_forbidden = false;
+    }
+    world.frames.store(240, Ordering::Relaxed);
+    assert!(command("say whisper Bob Het cam", &mut alice, 1, &world).contains("ok say"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

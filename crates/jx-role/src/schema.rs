@@ -346,6 +346,9 @@ pub struct RoleData {
     /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
     #[serde(default)]
     pub mate_name: String,
+    /// Chat forbidden flag (`KPlayer + 0x20394` bit `0x1`, Lua `SetChatFlag`).
+    #[serde(default)]
+    pub chat_forbidden: bool,
     /// Guild name the character belongs to (empty when not in a guild).
     #[serde(default)]
     pub tong_name: String,
@@ -517,6 +520,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         timer_rest_frames: 0,
         world_stat: 0,
         mate_name: String::new(),
+        chat_forbidden: false,
         tong_name: String::new(),
         tong_figure: None,
         tong_joined_at_unix: 0,

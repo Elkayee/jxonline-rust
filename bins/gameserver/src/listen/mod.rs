@@ -576,6 +576,7 @@ impl Role {
             rank: self.stats.rank,
             world_stat: self.stats.world_stat,
             mate_name: self.stats.mate_name.clone(),
+            chat_forbidden: self.stats.chat_forbidden,
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
             pk_mode: self.stats.pk_mode,
@@ -729,6 +730,7 @@ impl Role {
         stats.stations = data.stations.clone();
         stats.waypoints = data.waypoints.clone();
         stats.set_mate_name(&data.mate_name);
+        stats.chat_forbidden = data.chat_forbidden;
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {

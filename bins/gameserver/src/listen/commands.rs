@@ -6861,7 +6861,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 "tong" => 1u32 << 5,
                 _ => 0,
             };
-            let text: String = parts.collect::<Vec<_>>().join(" ");
+            let (whisper_target, text) = if channel == "whisper" {
+                let Some(target) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return "msg Hãy nhập tên người nhận mật ngữ!\nfail whisper_usage\n".to_string();
+                };
+                (Some(target.to_string()), parts.collect::<Vec<_>>().join(" "))
+            } else {
+                (None, parts.collect::<Vec<_>>().join(" "))
+            };
             if text.trim().is_empty() {
                 return "ok say\n".to_string();
             }
@@ -6871,14 +6878,30 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
-            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick)) = accounts
+            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick, chat_forbidden)) = accounts
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| (r.name.clone(), r.stats.faction.clone(), r.world, r.x, r.y, r.last_chat_tick))
+                .map(|r| {
+                    (
+                        r.name.clone(),
+                        r.stats.faction.clone(),
+                        r.world,
+                        r.x,
+                        r.y,
+                        r.last_chat_tick,
+                        r.stats.chat_forbidden,
+                    )
+                })
             else {
                 return "fail enter first\n".to_string();
             };
+            // `KServerCore::PayForSpeech` (`0x0804e920`, check at `0x0804e960`):
+            // bit `0x1` at `KPlayer + 0x20394` (`SetChatFlag`) forbids speaking on all channels.
+            if chat_forbidden {
+                return "msg Bạn đang bị cấm trò chuyện!\nfail chat_forbidden\n".to_string();
+            }
             // Only the people of a channel may read it.
+            let mut whisper_target_acct: Option<String> = None;
             let team = match channel {
                 "team" => {
                     let teams = world.teams.lock().expect("teams");
@@ -6890,7 +6913,25 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 "faction" if faction.is_empty() => {
                     return "msg Bạn chưa gia nhập môn phái!\nfail no_faction\n".to_string();
                 }
-                "whisper" | "tong" => {
+                "whisper" => {
+                    let target_name = whisper_target.as_deref().unwrap_or("");
+                    if target_name == role_name {
+                        return "msg Không thể gửi mật ngữ cho chính mình!\nfail whisper_self\n".to_string();
+                    }
+                    let found = accounts.iter().find_map(|(acct_name, acct)| {
+                        let r = acct.role.as_ref()?;
+                        (!r.is_simbot && acct_name != &name && r.name == target_name)
+                            .then(|| acct_name.clone())
+                    });
+                    let Some(target_acct) = found else {
+                        return format!(
+                            "msg Người chơi {target_name} hiện không trực tuyến hoặc không tồn tại!\nfail target_offline\n"
+                        );
+                    };
+                    whisper_target_acct = Some(target_acct);
+                    Vec::new()
+                }
+                "tong" => {
                     return "msg Kênh trò chuyện này chưa mở!\nfail channel_closed\n".to_string();
                 }
                 _ => Vec::new(),
@@ -6904,18 +6945,31 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     );
                 }
             }
-            // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction share a 20-tick counter.
-            if matches!(channel, "near" | "team" | "faction")
+            // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction/whisper share a 20-tick counter.
+            if matches!(channel, "near" | "team" | "faction" | "whisper")
                 && last_chat_tick.is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS)
             {
                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
             }
             if channel == "world" {
                 crate::listen::record_world_chat_tick(world, &name, now);
-            } else if matches!(channel, "near" | "team" | "faction") {
+            } else if matches!(channel, "near" | "team" | "faction" | "whisper") {
                 if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     me.last_chat_tick = Some(now);
                 }
+            }
+            if channel == "whisper" {
+                let target_name = whisper_target.as_deref().unwrap_or("");
+                let recv_line = format!("chat whisper {role_name} {clean}");
+                let echo_line = format!("chat whisper ->{target_name} {clean}");
+                if let Some(target_acct) = whisper_target_acct.as_deref() {
+                    if let Some(target) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
+                        if (target.muted_channels & channel_bit) == 0 {
+                            target.pending_events.push(recv_line);
+                        }
+                    }
+                }
+                return format!("{echo_line}\nok say\n");
             }
             let line = format!("chat {channel} {role_name} {clean}");
             for (acct_name, acct) in accounts.iter_mut() {
