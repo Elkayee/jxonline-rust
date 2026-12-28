@@ -1807,6 +1807,13 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 | `6` | `MsgIcon_6` — `帮会.spr` | Cờ bang hội | `14` (xin vào bang), `15` (liên minh bang) |
 | `7` | `MsgIcon_7` — `交易.spr` *(có sẵn trong `系统消息.ini`)* | Túi tiền giao dịch | `12` (`"%s hy vọng cùng với Bạn giao dịch"`) |
 
+### 30.3 Thanh xác nhận 1 dòng ở góc phải dưới (`KUiInformation3`, `提示3.ini`)
+
+- **Gọi từ `KUiSysMsgCentre::PopupMsg`:** `0x440f47` gọi `0x433240` → `KUiInformation3::Show` (`0x4334f0..0x4337fc`, singleton `0x005505c8`), nạp `Ui/ui3/提示3.ini` (`0x0053969c`, chiết xuất từ `~/SHXT 2006/data/update01.pak`).
+- **Bố cục 1 dòng ngang duy nhất (`Height=18` trong `提示3.ini`):** đặt nối tiếp trên cùng một hàng ngang: `[Info]` (`Font=14`, `Color=202,230,171`) → `[FirstBtn]` (`Đồng ý`) → `[SecondBtn]` (`Cự tuyệt`) → `[BtnClose]` (`Xem nhẹ`), mỗi nút rộng `56`, `Font=14`, `Color=255,252,178`, rê chuột `OverColor=255,253,122` + viền đỏ `OverBorderColor=255,0,0`.
+- **Vị trí động (`0x433796..0x4337dd`):** gọi `Wnd_GetCursorPos` (`0x40da80`) rồi đặt `x = max(0, cursor_x - width)`, `y = max(0, cursor_y - height)` — tức thanh xác nhận hiện **ngay góc phải dưới phía trên biểu tượng thông báo**, không bao giờ bật bảng lớn giữa màn hình.
+
+
 
 
 

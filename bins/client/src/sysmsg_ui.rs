@@ -32,16 +32,21 @@ const CONTAINER_W: f32 = 280.0;
 const CONTAINER_H: f32 = 54.0;
 const CONTAINER_RIGHT: f32 = 12.0;
 pub const CONTAINER_BOTTOM: f32 = BOTTOM_HUD_H + 8.0;
+/// `KUiInformation3` (`提示3.ini`, `0x4337a0`): slim single-row confirm bar anchored directly above the bottom-right icon.
+pub const CONFIRM_BAR_BOTTOM: f32 = CONTAINER_BOTTOM + ICON_SIZE_PX + 6.0;
 const ICON_LAYER: i32 = UiLayer::HUD_QUICKBAR + 2;
 
 const COLOR_MSG_TEXT: Color = Color::srgb_u8(0, 255, 0);
-const COLOR_DIALOG_TEXT: Color = Color::srgb_u8(255, 253, 122);
-const COLOR_BTN_TEXT: Color = Color::srgb_u8(218, 255, 165);
-const COLOR_BTN_OVER: Color = Color::srgb_u8(255, 247, 112);
-const PANEL_BG: Color = Color::srgba(0.07, 0.07, 0.06, 0.96);
-const BORDER_GOLD: Color = Color::srgba(0.86, 0.70, 0.36, 0.90);
-const BTN_BG: Color = Color::srgba(0.16, 0.14, 0.10, 0.95);
-const BTN_HOVER_BG: Color = Color::srgba(0.32, 0.26, 0.16, 0.98);
+/// Exact `提示3.ini` `[Info]` color (`202, 230, 171`).
+const COLOR_DIALOG_TEXT: Color = Color::srgb_u8(202, 230, 171);
+/// Exact `提示3.ini` `[FirstBtn]`/`[SecondBtn]`/`[BtnClose]` normal & hover colors.
+const COLOR_BTN_TEXT: Color = Color::srgb_u8(255, 252, 178);
+const COLOR_BTN_OVER: Color = Color::srgb_u8(255, 253, 122);
+const COLOR_BTN_OVER_BORDER: Color = Color::srgb_u8(255, 0, 0);
+const PANEL_BG: Color = Color::srgba(0.05, 0.05, 0.04, 0.88);
+const BORDER_GOLD: Color = Color::srgba(0.72, 0.60, 0.34, 0.82);
+const BTN_BG: Color = Color::NONE;
+const BTN_HOVER_BG: Color = Color::srgba(0.55, 0.47, 0.39, 0.40);
 const HOVER_TEXT_BG: Color = Color::srgba(0.04, 0.04, 0.04, 0.80);
 
 /// Authentic SHXT 2006 `SYS_MESSAGE_TYPE` icon slots from `Ui/ui3/系统消息.ini`.
@@ -531,22 +536,21 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             });
         });
 
-    // 2. 3-button confirmation dialog (`Đồng ý` / `Cự tuyệt` / `Xem nhẹ`), opened ONLY on icon left-click.
+    // 2. Authentic SHXT `KUiInformation3` (`提示3.ini`, `0x4334f0..0x4337dd`):
+    //    slim single-row horizontal bar anchored at the bottom-right right above the blinking icon,
+    //    with inline text + `Đồng ý` / `Cự tuyệt` / `Xem nhẹ` links (never a center-screen modal).
     commands
         .spawn((
             Node {
                 display: Display::None,
                 position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Px(180.0),
-                margin: UiRect::left(Val::Px(-175.0)),
-                width: Val::Px(350.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                flex_direction: FlexDirection::Column,
+                right: Val::Px(CONTAINER_RIGHT),
+                bottom: Val::Px(CONFIRM_BAR_BOTTOM),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(10.0),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
+                column_gap: Val::Px(10.0),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
             BackgroundColor(PANEL_BG),
@@ -556,57 +560,40 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             UiSurface::new(UiSurfaceKind::SysMsgConfirm, UiLayer::POPUP),
             SysMsgConfirmRoot,
         ))
-        .with_children(|box_| {
-            box_.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    ..default()
-                },
+        .with_children(|bar| {
+            bar.spawn((
                 BitmapText {
                     text: String::new(),
                     size: 14,
                     color: COLOR_DIALOG_TEXT,
-                    align: Align::Center,
+                    align: Align::Left,
                     ..default()
-                }
-                .wrapped(320.0),
+                },
                 SysMsgConfirmText,
             ));
-            box_.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceAround,
-                column_gap: Val::Px(10.0),
-                ..default()
-            })
-            .with_children(|row| {
-                for btn in [
-                    SysMsgConfirmBtn::Accept,
-                    SysMsgConfirmBtn::Refuse,
-                    SysMsgConfirmBtn::Ignore,
-                ] {
-                    row.spawn((
-                        Node {
-                            min_width: Val::Px(88.0),
-                            padding: UiRect::axes(Val::Px(12.0), Val::Px(5.0)),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(3.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BTN_BG),
-                        BorderColor::all(BORDER_GOLD),
-                        BitmapText {
-                            text: btn.label().into(),
-                            size: 13,
-                            color: COLOR_BTN_TEXT,
-                            align: Align::Center,
-                            ..default()
-                        },
-                        btn,
-                    ));
-                }
-            });
+            for btn in [
+                SysMsgConfirmBtn::Accept,
+                SysMsgConfirmBtn::Refuse,
+                SysMsgConfirmBtn::Ignore,
+            ] {
+                bar.spawn((
+                    Node {
+                        padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(BTN_BG),
+                    BitmapText {
+                        text: btn.label().into(),
+                        size: 14,
+                        color: COLOR_BTN_TEXT,
+                        align: Align::Center,
+                        ..default()
+                    },
+                    btn,
+                ));
+            }
         });
 }
 
@@ -833,7 +820,7 @@ pub fn sync_sysmsg_ui(
         }
     }
 
-    let show_hover = state.hovered_icon && top.is_some();
+    let show_hover = state.hovered_icon && top.is_some() && state.active_confirm.is_none();
     for mut node in &mut hover_box_q {
         node.display = if show_hover {
             Display::Flex
@@ -871,6 +858,7 @@ pub fn sync_sysmsg_ui(
             let hot = state.hovered_btn == Some(*btn);
             bg.0 = if hot { BTN_HOVER_BG } else { BTN_BG };
             txt.color = if hot { COLOR_BTN_OVER } else { COLOR_BTN_TEXT };
+            txt.border = if hot { COLOR_BTN_OVER_BORDER } else { Color::BLACK };
         }
     }
 }
@@ -1007,10 +995,15 @@ mod tests {
         );
         assert_eq!(tr.confirm_command(SysMsgConfirmBtn::Ignore), None);
 
-        // Placement must sit strictly above the bottom HUD bar.
+        // Placement must sit strictly above the bottom HUD bar, and the confirmation bar
+        // (`KUiInformation3` / `提示3.ini`) must anchor directly above the bottom-right icon.
         assert!(
             CONTAINER_BOTTOM >= BOTTOM_HUD_H,
             "SysMsg icon must sit above BOTTOM_HUD_H ({BOTTOM_HUD_H})"
+        );
+        assert!(
+            CONFIRM_BAR_BOTTOM >= CONTAINER_BOTTOM + ICON_SIZE_PX,
+            "KUiInformation3 confirm bar must sit directly above the bottom-right icon"
         );
         assert_eq!((24.0 * ICON_SCALE).round(), ICON_SIZE_PX);
     }
