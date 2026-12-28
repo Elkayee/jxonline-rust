@@ -37,7 +37,7 @@ pub fn build_role(world: &World, profile: &BotProfile, arch: Option<&ArchetypeCo
             role.stats.set_level(i32::from(profile.level.max(1)), &world.player_tables);
             role.stats.exp = profile.exp.min(role.stats.next_exp.max(1) as u64 - 1) as i32;
             role.stats.cash = profile.cash.max(0);
-            if let Some(fid) = fid.filter(|_| role.stats.level >= FACTION_LEVEL) {
+            if let Some(fid) = fid.filter(|_| !profile.start_factionless && role.stats.level >= FACTION_LEVEL) {
                 crate::admin_card::join_faction(&mut role, world, fid);
             }
             // Skills of a version 1 save. They were paid with points, so they do not come on top.

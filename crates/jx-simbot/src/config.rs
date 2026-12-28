@@ -175,6 +175,8 @@ pub struct QuestsConfig {
     pub enabled: bool,
     /// Bots with a quest at the same time.
     pub max_concurrent: usize,
+    /// New bots that start without a faction and can join Thiên Vương.
+    pub factionless_count: usize,
     /// A bot without progress for this time is stuck.
     pub stuck_minutes: u64,
     /// A stuck bot leaves the quest alone for this time.
@@ -186,7 +188,7 @@ pub struct QuestsConfig {
 
 impl Default for QuestsConfig {
     fn default() -> Self {
-        Self { enabled: true, max_concurrent: 30, stuck_minutes: 10, wait_hours: 6, offline_minutes: 60, da_tau: DaTauConfig::default() }
+        Self { enabled: true, max_concurrent: 30, factionless_count: 10, stuck_minutes: 10, wait_hours: 6, offline_minutes: 60, da_tau: DaTauConfig::default() }
     }
 }
 

@@ -11,7 +11,8 @@ mod da_tau;
 pub mod gear;
 pub mod life;
 pub mod observe;
-mod quest;
+pub(crate) mod quest;
+pub(crate) mod sect;
 mod shop;
 pub mod social;
 pub mod stall;
@@ -224,6 +225,7 @@ impl SimbotHost {
                 kinds.push(("default".into(), faction.into()));
             }
         }
+        let mut factionless = self.snapshot.bots.iter().filter(|b| b.start_factionless).count();
         while self.snapshot.bots.len() < target {
             let idx = self.snapshot.bots.len();
             let bot_id = (idx + 1) as u32;
@@ -247,6 +249,18 @@ impl SimbotHost {
                 profile.world = map;
                 (profile.x, profile.y) = free_place(world, map, (x, y), bot_id as usize);
             } else {
+                profile.world = world.spawn_world;
+                (profile.x, profile.y) = spread_spawn_pos(world.spawn_x, world.spawn_y, idx);
+            }
+            if self.config.quests.enabled && factionless < self.config.quests.factionless_count {
+                factionless += 1;
+                profile.start_factionless = true;
+                profile.faction = "tianwang".into();
+                profile.archetype = self.config.archetypes.iter()
+                    .find(|a| jx_role::faction_id_from_str(&a.faction) == Some(1))
+                    .map_or_else(|| "default".into(), |a| a.id.clone());
+                profile.level = 1;
+                profile.exp = 0;
                 profile.world = world.spawn_world;
                 (profile.x, profile.y) = spread_spawn_pos(world.spawn_x, world.spawn_y, idx);
             }
