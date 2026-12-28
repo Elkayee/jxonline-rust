@@ -1837,7 +1837,7 @@ fn a_ladder_query_returns_the_lines_of_one_board() {
 fn a_command_of_a_module_that_is_off_does_not_exist() {
     let Some(mut world) = world_with_role("acc") else { return };
     world.modules = Modules::default();
-    for line in ["ladder 2", "trade 5", "trade_confirm", "no_such_command"] {
+    for line in ["ladder 2", "trade 5", "trade_confirm", "enchase 1 5", "no_such_command"] {
         assert_eq!(command(line, &mut Some("acc".to_string()), 1, &world), "fail unknown\n", "{line}");
         assert_eq!(command(line, &mut None, 1, &world), "fail unknown\n", "{line}");
     }

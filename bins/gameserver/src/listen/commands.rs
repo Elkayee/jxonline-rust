@@ -6112,26 +6112,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             reply
         }
-        "enchase" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let reply = crate::enchase::request(world, &name, parts);
-            save_account_snapshot(world, &name);
-            reply
-        }
-        "enchase_preview" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            crate::enchase::preview(world, &name, parts)
-        }
-        "itemdesc" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            crate::enchase::describe(world, &name, parts.next())
-        }
         "dropitem" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
