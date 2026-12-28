@@ -281,7 +281,7 @@ mod tests {
             return;
         }
         let ini = Ini::load(&files, LAYOUT);
-        assert_eq!(ini.find("CaveMap").and_then(|s| s.str("Image")), Some(DEFAULT_IMAGE));
+        assert_eq!(jx_data::ten_file::to_new(&image_path(&ini, "CaveMap", "")), DEFAULT_IMAGE);
         let r = ini.rect("CaveMap");
         assert_eq!((r.w, r.h), (754.0, 578.0));
         assert!(files.spr(DEFAULT_IMAGE).is_some());
