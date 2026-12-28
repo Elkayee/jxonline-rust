@@ -175,7 +175,10 @@ impl ServerModule for TradeModule {
         &["trades"]
     }
 
-    fn admin(&self, _command: &str) -> String {
+    fn admin(&self, _world: &World, line: &str) -> Option<String> {
+        if line != "trades" {
+            return None;
+        }
         let trades = self.trades.lock().expect("trades");
         let mut out = format!(
             "ok trades completed={} failed={} active={}\n",
@@ -187,7 +190,7 @@ impl ServerModule for TradeModule {
             out.push_str(line);
             out.push('\n');
         }
-        out
+        Some(out)
     }
 }
 

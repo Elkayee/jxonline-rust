@@ -2090,9 +2090,6 @@ pub(super) fn rebuild_vip_skillbook(stats: &mut CharacterStats, faction: &str) {
 }
 
 pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
-    // Read before `accounts` is locked: the lock order is `simbot` -> `accounts`.
-    #[cfg(feature = "simbot")]
-    let simbot_on = crate::simbot::is_enabled(world);
     let mut cached_reply: Option<(String, bool)> = None;
     // Switching to another role of this account leaves the party (spec R5).
     let switching = world
@@ -2146,13 +2143,9 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     relocated = true;
                 }
                 let issued = world.modules.on_enter(world, existing, acct_name);
-                #[cfg(feature = "simbot")]
-                let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world, acct_name, simbot_on);
-                #[cfg(not(feature = "simbot"))]
-                let bot_issued = false;
                 cached_reply = Some((
                     format!("ok {} {} {} {}\n", existing.name, existing.world, existing.x, existing.y),
-                    relocated || issued || bot_issued,
+                    relocated || issued,
                 ));
                 None
             } else {
@@ -2493,8 +2486,6 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
     };
 
     let issued = world.modules.on_enter(world, &mut loaded_role, acct_name);
-    #[cfg(feature = "simbot")]
-    let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
     let (reply, role_out, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
@@ -4171,12 +4162,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 match role.dialog.take() {
                     None | Some(ActiveDialog::GiveItem { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
-                    }
-                    #[cfg(feature = "simbot")]
-                    Some(ActiveDialog::Select { script, .. }) if script == "simbot_card" => {
-                        drop(accounts);
-                        let resp = crate::simbot::bot_card::handle_bot_card_action(world, &name, idx);
-                        return format!("dlg_close\nmsg {resp}\nok dlg\n");
                     }
                     Some(ActiveDialog::Module(dialog)) => {
                         drop(accounts);
@@ -6104,13 +6089,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                #[cfg(feature = "simbot")]
                 if role
                     .stats
                     .bag
                     .iter()
                     .find(|i| i.uid == uid)
-                    .is_some_and(crate::simbot::bot_card::is_bot_bound_instance)
+                    .is_some_and(|item| world.modules.is_bound(item))
                 {
                     return "msg Vật phẩm cố định không thể vứt bỏ!\nfail bound_item\n".to_string();
                 }
@@ -7482,11 +7466,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             if channel == "near" {
-                #[cfg(feature = "simbot")]
-                {
-                    drop(accounts);
-                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
-                }
+                drop(accounts);
+                world.modules.on_near_chat(world, &name, &clean);
             }
             format!("{line}\nok say\n")
         }
@@ -7645,14 +7626,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let item = role.stats.bag[idx].clone();
                 if let Some(reply) = world.modules.use_item(world, role, &name, &item, active) {
                     return reply;
-                }
-                #[cfg(feature = "simbot")]
-                if crate::simbot::bot_card::is_bot_card(&role.stats.bag[idx]) {
-                    return if active && crate::simbot::is_gm_account(world, &name) {
-                        crate::simbot::bot_card::open_dialog_reply(role)
-                    } else {
-                        "fail bot_card_denied\n".into()
-                    };
                 }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {
@@ -7892,8 +7865,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "msg Vật phẩm không còn trong hành trang.\nok sell fail\n".to_string();
                 };
-                #[cfg(feature = "simbot")]
-                if crate::simbot::bot_card::is_bot_bound_instance(&role.stats.bag[idx]) {
+                if world.modules.is_bound(&role.stats.bag[idx]) {
                     return "msg Vật phẩm cố định không thể bán!\nok sell fail\n".to_string();
                 }
                 if !role.stats.bag[idx].is_sellable() {

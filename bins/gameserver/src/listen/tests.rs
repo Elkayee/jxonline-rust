@@ -61,8 +61,6 @@ fn admin_card_redeems_rewards_through_game_commands() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
     crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
@@ -312,8 +310,6 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
     };
@@ -1197,8 +1193,6 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         map_rules: MapRules::of_jx(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     }
 }
 
@@ -5049,8 +5043,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let (tx_caller, rx_caller) = std::sync::mpsc::channel();
@@ -5182,8 +5174,6 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
     let role_name = "TempTaskTester";
     let acct = "temptask";
@@ -5765,8 +5755,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let acct = "rev305";
@@ -6026,8 +6014,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let acct = "fac277";
@@ -6434,8 +6420,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let (tx1, rx1) = std::sync::mpsc::channel();
@@ -6688,8 +6672,6 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let (tx1, _rx1) = std::sync::mpsc::channel();
@@ -6860,8 +6842,6 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
     let (tx1, _rx1) = std::sync::mpsc::channel();
     let (tx2, _rx2) = std::sync::mpsc::channel();

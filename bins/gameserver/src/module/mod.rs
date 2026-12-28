@@ -4,6 +4,8 @@ pub(crate) mod admin_card;
 mod enchase;
 pub(crate) mod ladder;
 mod quest_guide;
+#[cfg(feature = "simbot")]
+pub(crate) mod simbot;
 pub(crate) mod trade;
 
 use std::any::Any;
@@ -68,8 +70,13 @@ pub(crate) trait ServerModule: Any + Send + Sync {
         UNKNOWN.to_string()
     }
 
-    /// Called once when the server starts with Goddess.
-    fn start(&self, _goddess: &Arc<GoddessClient>) {}
+    /// The modules that must be on too.
+    fn requires(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Called once when the server starts. Without Goddess the characters live only in memory.
+    fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {}
 
     /// Called once before the world starts.
     fn load(&self, _data: &WorldData) {}
@@ -97,6 +104,17 @@ pub(crate) trait ServerModule: Any + Send + Sync {
     }
 
     fn tick(&self, _world: &World, _now: u64) {}
+
+    /// Called when the engine finished a tick, with its teams, timers and missions.
+    fn after_tick(&self, _world: &World, _now: u64) {}
+
+    /// The player said something to the people near. The caller holds no lock.
+    fn on_near_chat(&self, _world: &World, _account: &str, _text: &str) {}
+
+    /// A bound item cannot be sold or thrown away.
+    fn is_bound(&self, _item: &ItemInstance) -> bool {
+        false
+    }
 
     /// Called in each tick when the deaths of the tick are known. The caller holds `accounts`.
     fn after_deaths(&self, _world: &World, _accounts: &mut HashMap<String, Account>) {}
@@ -130,13 +148,14 @@ pub(crate) trait ServerModule: Any + Send + Sync {
         String::new()
     }
 
-    /// Commands of the admin socket that this module answers with `admin`.
+    /// The commands of the admin socket that this module answers, for `help`.
     fn admin_commands(&self) -> &'static [&'static str] {
         &[]
     }
 
-    fn admin(&self, _command: &str) -> String {
-        UNKNOWN.to_string()
+    /// The answer to a line of the admin socket, or `None` when it is not for this module.
+    fn admin(&self, _world: &World, _line: &str) -> Option<String> {
+        None
     }
 }
 
@@ -151,6 +170,8 @@ fn all() -> Vec<Box<dyn ServerModule>> {
         Box::new(enchase::EnchaseModule),
         Box::new(quest_guide::QuestGuideModule::default()),
         Box::new(admin_card::AdminCardModule::default()),
+        #[cfg(feature = "simbot")]
+        Box::new(simbot::SimbotModule::default()),
     ]
 }
 
@@ -161,6 +182,9 @@ pub(crate) struct Modules(Vec<Box<dyn ServerModule>>);
 impl Modules {
     /// Switches on the modules that a pack names.
     pub fn of_pack(ids: &[String]) -> Result<Self, String> {
+        // A server that is built without the bots can still open a pack that names them.
+        #[cfg(not(feature = "simbot"))]
+        let ids = &ids.iter().filter(|id| *id != "simbot").cloned().collect::<Vec<_>>();
         Self::pick(all(), ids)
     }
 
@@ -170,6 +194,9 @@ impl Modules {
         }
         let on: Vec<_> = all.into_iter().filter(|module| ids.iter().any(|id| id == module.id())).collect();
         for (i, module) in on.iter().enumerate() {
+            if let Some(id) = module.requires().iter().find(|id| on.iter().all(|other| other.id() != **id)) {
+                return Err(format!("modules: {} needs {id}", module.id()));
+            }
             for name in module.commands() {
                 if let Some(other) = on[..i].iter().find(|other| other.commands().contains(name)) {
                     return Err(format!("modules: {} and {} both have the command {name}", other.id(), module.id()));
@@ -179,7 +206,7 @@ impl Modules {
         Ok(Self(on))
     }
 
-    pub fn start(&self, goddess: &Arc<GoddessClient>) {
+    pub fn start(&self, goddess: Option<&Arc<GoddessClient>>) {
         for module in &self.0 {
             module.start(goddess);
         }
@@ -233,6 +260,22 @@ impl Modules {
         }
     }
 
+    pub fn after_tick(&self, world: &World, now: u64) {
+        for module in &self.0 {
+            module.after_tick(world, now);
+        }
+    }
+
+    pub fn on_near_chat(&self, world: &World, account: &str, text: &str) {
+        for module in &self.0 {
+            module.on_near_chat(world, account, text);
+        }
+    }
+
+    pub fn is_bound(&self, item: &ItemInstance) -> bool {
+        self.0.iter().any(|module| module.is_bound(item))
+    }
+
     pub fn on_death(&self, world: &World, accounts: &mut HashMap<String, Account>, account: &str) {
         for module in &self.0 {
             module.on_death(world, accounts, account);
@@ -271,9 +314,8 @@ impl Modules {
     }
 
     #[cfg(unix)]
-    pub fn admin(&self, command: &str) -> Option<String> {
-        let module = self.0.iter().find(|module| module.admin_commands().contains(&command))?;
-        Some(module.admin(command))
+    pub fn admin(&self, world: &World, line: &str) -> Option<String> {
+        self.0.iter().find_map(|module| module.admin(world, line))
     }
 
     /// Answers a line that is not a command of the engine.
@@ -312,7 +354,7 @@ impl Modules {
 mod tests {
     use super::*;
 
-    struct Fake(&'static str, &'static [&'static str]);
+    struct Fake(&'static str, &'static [&'static str], &'static [&'static str]);
 
     impl ServerModule for Fake {
         fn id(&self) -> &'static str {
@@ -322,11 +364,20 @@ mod tests {
         fn commands(&self) -> &'static [&'static str] {
             self.1
         }
+
+        fn requires(&self) -> &'static [&'static str] {
+            self.2
+        }
     }
 
     fn choose(ids: &[&str]) -> Result<Vec<&'static str>, String> {
         let all: Vec<Box<dyn ServerModule>> =
-            vec![Box::new(Fake("a", &["go"])), Box::new(Fake("b", &["stop"])), Box::new(Fake("c", &["go"]))];
+            vec![
+                Box::new(Fake("a", &["go"], &[])),
+                Box::new(Fake("b", &["stop"], &[])),
+                Box::new(Fake("c", &["go"], &[])),
+                Box::new(Fake("d", &[], &["b"])),
+            ];
         let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
         Modules::pick(all, &ids).map(|on| on.0.iter().map(|module| module.id()).collect())
     }
@@ -341,11 +392,50 @@ mod tests {
     fn a_wrong_choice_of_modules_is_an_error() {
         assert_eq!(choose(&["a", "x"]).unwrap_err(), "modules: there is no module x");
         assert_eq!(choose(&["a", "c"]).unwrap_err(), "modules: a and c both have the command go");
+        assert_eq!(choose(&["a", "d"]).unwrap_err(), "modules: d needs b");
+        assert_eq!(choose(&["d", "b"]).unwrap(), ["b", "d"]);
     }
 
     #[test]
     fn the_pack_of_the_original_game_switches_on_every_module() {
         let ids = |modules: &[Box<dyn ServerModule>]| modules.iter().map(|module| module.id()).collect::<Vec<_>>();
         assert_eq!(ids(&Modules::of_jx(&DataRoot::open(env!("CARGO_MANIFEST_DIR")).unwrap()).0), ids(&all()));
+    }
+
+    /// Only the list in this file knows the modules. The engine calls them through the hooks.
+    #[test]
+    fn the_engine_does_not_name_a_module() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut engine, mut modules) = (Vec::new(), Vec::new());
+        files(&src, &mut engine);
+        for entry in std::fs::read_dir(src.join("module")).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+            if name != "mod" && !name.ends_with("_tests") {
+                modules.push(name);
+            }
+        }
+        assert_eq!(modules.len(), all().len() + usize::from(cfg!(not(feature = "simbot"))));
+        for path in engine {
+            let name = path.strip_prefix(&src).unwrap().to_str().unwrap();
+            if name.starts_with("module") || name.contains("test") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for module in &modules {
+                assert!(!code.contains(&format!("module::{module}")), "{name} names the module {module}");
+            }
+        }
     }
 }

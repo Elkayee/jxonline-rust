@@ -852,6 +852,10 @@ mod world_data;
 use combat_tick::*;
 pub(crate) use combat_tick::hit_deadly_pct;
 use commands::*;
+#[cfg(all(test, feature = "simbot"))]
+mod test_world;
+#[cfg(all(test, feature = "simbot"))]
+pub(crate) use test_world::*;
 use world_data::*;
 #[cfg(feature = "simbot")]
 pub(crate) use world_data::sync_zone_fight_state;
@@ -961,124 +965,7 @@ pub(crate) struct World {
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
     map_names: MapNames,
-    /// Optional simbot addon host (`--features simbot`, runtime toggle via config).
-    #[cfg(feature = "simbot")]
-    pub(crate) simbot: Mutex<Option<crate::simbot::SimbotHost>>,
 }
-
-/// A test world with the real data of some maps: obstacles, monsters, NPCs, exits and safe zones.
-#[cfg(all(test, feature = "simbot"))]
-pub(crate) fn new_real_test_world(host: crate::simbot::SimbotHost, map_ids: &[i32]) -> World {
-    let mut w = new_simbot_test_world(host);
-    let root = w.root.get_mut().unwrap();
-    let slots = crate::world::load_worlds(root);
-    let maps: Vec<LoadedMap> = map_ids
-        .iter()
-        .map(|id| crate::region::load_map(root, slots.iter().find(|s| s.id == *id).expect("slot")).expect("map"))
-        .collect();
-    w.npc_templates = NpcTemplateTable::load(root);
-    w.gold_templates = NpcGoldTemplateTable::load(root);
-    w.item_catalog = ItemCatalog::load(root);
-    w.repair_params = crate::item::RepairParams::load(root);
-    let mut npcs = build_npcs(root, &maps, &w.npc_templates);
-    for npc in &mut npcs {
-        crate::combat::apply_npc_passive_skill(npc, root, &w.player_tables);
-    }
-    w.map_objs = build_map_objs(root, &maps);
-    w.trap_scripts = index_trap_scripts(root);
-    (w.revive_positions, w.default_revive) = load_revive_positions(root);
-    (w.safe_zones, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts, &w.map_rules);
-    *w.npcs.get_mut().unwrap() = npcs;
-    for m in &maps {
-        w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
-        w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
-        w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
-    }
-    (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps, jx_data::Start { map: 53, at: None });
-    w
-}
-
-/// Receives what the server would save in `goddess`.
-#[cfg(all(test, feature = "simbot"))]
-pub(crate) struct TestSaves(mpsc::Receiver<SaveJob>);
-
-#[cfg(all(test, feature = "simbot"))]
-impl TestSaves {
-    pub(crate) fn names(&self) -> Vec<String> {
-        self.0.try_iter().map(|j| j.data.name).collect()
-    }
-}
-
-#[cfg(all(test, feature = "simbot"))]
-impl World {
-    pub(crate) fn watch_saves(&mut self) -> TestSaves {
-        let (tx, rx) = mpsc::channel();
-        self.save_tx = Some(tx);
-        TestSaves(rx)
-    }
-}
-
-#[cfg(all(test, feature = "simbot"))]
-pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
-    let mut root = DataRoot::open(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
-    )
-    .expect("data/server");
-    let player_tables = PlayerTables::load(&root);
-    let missions = crate::mission::MissionManager::load(&mut root);
-    let map_names = MapNames::of_jx(&root, &[]);
-    let modules = Modules::of_jx(&root);
-    crate::module::admin_card::set_admins(&modules, &["gm"]);
-    World {
-        accounts: Mutex::new(HashMap::new()),
-        spawn_world: 53,
-        spawn_x: 1600,
-        spawn_y: 3200,
-        frames: AtomicU64::new(0),
-        next_session: AtomicU64::new(1),
-        push_txs: Mutex::new(HashMap::new()),
-            world_chat_last_tick: Mutex::new(HashMap::new()),
-        goddess: None,
-        modules,
-        save_tx: None,
-        tickets: Arc::new(Mutex::new(HashMap::new())),
-        online_count: Arc::new(AtomicU32::new(0)),
-        bishop_tx: None,
-        root: Mutex::new(root),
-        player_tables,
-        loaded_worlds: HashMap::new(),
-        indoor_worlds: HashSet::new(),
-        revive_positions: HashMap::new(),
-        default_revive: HashMap::new(),
-        npcs: Mutex::new(Vec::new()),
-        npc_script_params: Default::default(),
-        map_objs: Vec::new(),
-        gold_templates: NpcGoldTemplateTable::default(),
-        npc_templates: NpcTemplateTable::default(),
-        item_catalog: ItemCatalog::default(),
-        repair_params: crate::item::RepairParams::default(),
-        ground_items: Mutex::new(Vec::new()),
-        next_uid: AtomicU32::new(1),
-        obstacles: HashMap::new(),
-        teams: Mutex::new(crate::team::TeamManager::default()),
-        missions: Mutex::new(missions),
-        projectiles: Mutex::new(Vec::new()),
-        missiles: Mutex::new(Vec::new()),
-        pending_melee: Mutex::new(Vec::new()),
-        pending_casts: Mutex::new(Vec::new()),
-        laid_traps: Default::default(),
-        traps: HashMap::new(),
-        trap_scripts: HashMap::new(),
-        map_rules: MapRules::of_jx(),
-        safe_zones: HashMap::new(),
-        toggle_gate_tids: HashSet::new(),
-        map_names,
-        simbot: Mutex::new(Some(host)),
-        pending_dismiss_mates: Default::default(),
-        social: Default::default(),
-    }
-}
-
 
 /// Attacks of monsters that are under way between two ticks.
 #[derive(Default)]
@@ -1285,8 +1172,7 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
     world.modules.tick(world, now);
     crate::team::tick(world, now);
     tick_player_timers_and_missions(world, now);
-    #[cfg(feature = "simbot")]
-    crate::simbot::tick(world, now);
+    world.modules.after_tick(world, now);
     for data in autosave_batch {
         queue_save_data(world, data);
     }
@@ -1381,9 +1267,7 @@ pub fn serve(
         (None, None)
     };
 
-    if let Some(client) = &goddess {
-        modules.start(client);
-    }
+    modules.start(goddess.as_ref());
 
     let tickets: Arc<Mutex<HashMap<String, PendingTicket>>> = Arc::new(Mutex::new(HashMap::new()));
     let online_count = Arc::new(AtomicU32::new(0));
@@ -1455,8 +1339,6 @@ pub fn serve(
         pending_melee: Mutex::new(Vec::new()),
         pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Mutex::new(Some(crate::simbot::SimbotHost::load_default())),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
     });
