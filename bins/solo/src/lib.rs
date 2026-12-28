@@ -85,6 +85,7 @@ pub fn run(data: PathBuf, pack_dir: PathBuf) -> Result<(), Box<dyn Error>> {
     let closing = Arc::clone(&game);
     let local = LocalGame {
         gateway: GATEWAY.into(),
+        account: ACCOUNT.into(),
         connect: Box::new(move |address| game.connect(address).map(Link::from)),
         leave: Box::new(move || closing.close()),
     };

@@ -87,8 +87,8 @@ struct Form {
     phase: char_ui::LoginPhase,
     /// Message plate shown instead of the current screen.
     notice: Option<Notice>,
-    /// A game for one player: no list of servers and no login screen.
-    local: bool,
+    /// The only account of a game for one player, which has no list of servers and no login screen.
+    local: Option<String>,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -691,6 +691,8 @@ pub fn run() {
 pub struct LocalGame {
     /// Address of the login gateway.
     pub gateway: String,
+    /// The only account. The world makes the id of the player from it.
+    pub account: String,
     pub connect: Connect,
     /// Saves the game. It runs before the program ends, also when the system closes it.
     pub leave: Box<dyn FnMut() + Send + std::marker::Sync>,
@@ -717,9 +719,9 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         Some(pack) => (pack.client, Some(pack.modules)),
         None => (Vec::new(), None),
     };
-    let (connect, leave) = match local {
-        Some(local) => (local.connect, Some(Leave(local.leave))),
-        None => (Box::new(open_connection) as Connect, None),
+    let (connect, account, leave) = match local {
+        Some(local) => (local.connect, Some(local.account), Some(Leave(local.leave))),
+        None => (Box::new(open_connection) as Connect, None, None),
     };
     let files = Files::scan_layers(&upper, &root);
     vi::load_dict(&files);
@@ -730,10 +732,10 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
 
     let mut form = Form {
         bishop_addr: addr,
-        local: leave.is_some(),
+        local: account,
         ..default()
     };
-    if form.local {
+    if form.local.is_some() {
         form.phase = char_ui::LoginPhase::Login;
         form.auto_enter = auto_enter();
     } else if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
@@ -2022,7 +2024,7 @@ fn network(
             char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
             char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
-            if !f.local && std::env::var_os("JX_AUTOLOGIN").is_none() {
+            if f.local.is_none() && std::env::var_os("JX_AUTOLOGIN").is_none() {
                 pregame.save_choice(&f.account);
             }
             if reauth {
@@ -5730,7 +5732,7 @@ fn shot(
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_PHASE").as_deref() == Ok("select") {
         f.phase == char_ui::LoginPhase::CharSelect || (f.frame > 200 && f.notice.is_some())
-    } else if f.local || std::env::var("JX_AUTOLOGIN").is_ok() {
+    } else if f.local.is_some() || std::env::var("JX_AUTOLOGIN").is_ok() {
         f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
@@ -5746,7 +5748,7 @@ fn shot(
         exit.write(AppExit::Success);
     }
     // A game for one player reads its world first.
-    if f.frame > if f.local { 100_000 } else { 1500 } {
+    if f.frame > if f.local.is_some() { 100_000 } else { 1500 } {
         exit.write(AppExit::Success);
     }
 }
