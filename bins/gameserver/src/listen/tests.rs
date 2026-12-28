@@ -53,6 +53,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -311,6 +312,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         #[cfg(feature = "simbot")]
         simbot: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     world.push_txs.lock().unwrap().insert(1, tx);
@@ -1158,6 +1160,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
@@ -4472,6 +4475,139 @@ fn chat_filter_mute_unmute_and_system_never_close_382() {
 }
 
 #[test]
+fn social_friends_groups_blacklist_enemy_presence_relog_727() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_social_727_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let world = world_with_role_from_root("acct_a", DataRoot::open(&dir).unwrap());
+    add_role(&world, "acct_b", "少林派");
+    add_role(&world, "acct_c", "唐门");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().name = "Alice".into();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().name = "Bob".into();
+        accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().name = "Charlie".into();
+    }
+    let mut alice = Some("acct_a".to_string());
+    let mut bob = Some("acct_b".to_string());
+    let mut charlie = Some("acct_c".to_string());
+
+    // 1) Invite -> Refuse: not added and inviter notified.
+    assert!(command("friend_invite Bob", &mut alice, 1, &world).contains("ok friend_invite"));
+    assert!(command("friend_refuse Alice", &mut bob, 2, &world).contains("ok friend_refuse"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_a"].role.as_ref().unwrap().stats.social.friends.is_empty());
+        assert!(accounts["acct_b"].role.as_ref().unwrap().stats.social.friends.is_empty());
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.iter().any(|e| e == "friend_refused Bob"), "a_ev={a_ev:?}");
+    }
+
+    // 2) Invite -> Accept: mutual friendship + custom group operations.
+    assert!(command("friend_invite Bob", &mut alice, 1, &world).contains("ok friend_invite"));
+    let acc = command("friend_accept Alice", &mut bob, 2, &world);
+    assert!(acc.contains("ok friend_accept"), "acc={acc}");
+    assert!(command("friend_group_add HuynhDe", &mut alice, 1, &world).contains("ok friend_group_add"));
+    assert!(command("friend_move Bob HuynhDe", &mut alice, 1, &world).contains("ok friend_move"));
+    assert!(command("friend_group_rename HuynhDe ChiCot", &mut alice, 1, &world).contains("ok friend_group_rename"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let a_f = &accounts["acct_a"].role.as_ref().unwrap().stats.social.friends;
+        let b_f = &accounts["acct_b"].role.as_ref().unwrap().stats.social.friends;
+        assert_eq!(a_f.len(), 1);
+        assert_eq!(a_f[0].name, "Bob");
+        assert_eq!(a_f[0].group, "ChiCot");
+        assert_eq!(b_f.len(), 1);
+        assert_eq!(b_f[0].name, "Alice");
+    }
+    assert!(command("friend_group_delete ChiCot", &mut alice, 1, &world).contains("ok friend_group_delete"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert_eq!(
+            accounts["acct_a"].role.as_ref().unwrap().stats.social.friends[0].group,
+            jx_role::DEFAULT_FRIEND_GROUP
+        );
+    }
+
+    // 3) Blacklist blocks BOTH whisper and friend_invite; removing restores.
+    assert!(command("blacklist_add Charlie", &mut bob, 2, &world).contains("ok blacklist_add"));
+    assert!(command("friend_invite Bob", &mut charlie, 3, &world).contains("fail blacklisted"));
+    assert!(command("say whisper Bob Xin chao", &mut charlie, 3, &world).contains("fail blacklisted"));
+    assert!(command("blacklist_remove Charlie", &mut bob, 2, &world).contains("ok blacklist_remove"));
+    assert!(command("friend_invite Bob", &mut charlie, 3, &world).contains("ok friend_invite"));
+
+    // 4) PK death (`settle_death`) automatically records killer in victim's enemy list; `enemy_delete` removes.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        crate::pk::settle_death(&world, &mut accounts, "acct_b", "acct_c", 500);
+        let enemies = &accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies;
+        assert_eq!(enemies, &vec!["Charlie".to_string()]);
+    }
+    assert!(command("enemy_delete Charlie", &mut bob, 2, &world).contains("ok enemy_delete"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies.is_empty());
+    }
+
+    // 5) Presence notifications + invisible mode + RoleData round-trip persistence.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events.clear();
+    }
+    assert!(command("friend_invisible 1", &mut bob, 2, &world).contains("ok friend_invisible 1"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.iter().any(|e| e == "friend_offline Bob"), "invisible must push offline: {a_ev:?}");
+    }
+    // Disconnecting while invisible must NOT push another offline alert, and re-enabling visible pushes online.
+    let saved_bob = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts["acct_b"].role.as_ref().unwrap().to_role_data("acct_b")
+    };
+    assert!(saved_bob.social.invisible);
+    assert_eq!(saved_bob.social.friends.len(), 1);
+    disconnect_session(&world, Some("acct_b"), 9);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.is_empty(), "invisible disconnect must not emit extra offline: {a_ev:?}");
+    }
+    // Reload Bob from RoleData with invisible=false and verify online notification + delete_friend.
+    {
+        let mut restored = Role::from_role_data(
+            &saved_bob,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        assert!(restored.stats.social.invisible);
+        assert_eq!(restored.stats.social.friends[0].name, "Alice");
+        restored.stats.social.invisible = false;
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role = Some(restored);
+        accounts.get_mut("acct_b").unwrap().active_session = Some(10);
+        crate::social::notify_presence_change(&mut accounts, "acct_b", "Bob", true);
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.iter().any(|e| e == "friend_online Bob"), "a_ev={a_ev:?}");
+    }
+    assert!(command("friend_delete Bob", &mut alice, 1, &world).contains("ok friend_delete"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_a"].role.as_ref().unwrap().stats.social.friends.is_empty());
+        assert!(accounts["acct_b"].role.as_ref().unwrap().stats.social.friends.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
     use crate::player::{PlayerSkill, SkillDef};
     if std::env::var_os("JX_LUA_LIB").is_none() {
@@ -4783,6 +4919,7 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -4916,6 +5053,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -5499,6 +5637,7 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -5760,6 +5899,7 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -6168,6 +6308,7 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -6422,6 +6563,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -6594,6 +6736,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),

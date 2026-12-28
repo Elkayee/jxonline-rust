@@ -2224,6 +2224,8 @@ pub struct CharacterStats {
     pub logout_rv: bool,
     /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
     pub mate_name: String,
+    /// Persistent social relations (`KPlayerChat`, `CChatFriendTeam`, `PR_Brother`, `PR_Enemy`, blacklist).
+    pub social: jx_role::SocialData,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
     /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
@@ -2445,6 +2447,7 @@ impl CharacterStats {
             timer_rest_frames: 0,
             logout_rv: false,
             mate_name: String::new(),
+            social: jx_role::SocialData::default(),
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,
