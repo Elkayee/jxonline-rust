@@ -56,4 +56,24 @@ Mỗi dòng của `placed_npcs.txt` là một người hoặc một con quái:
 - `Say(câu hỏi, số lựa chọn, "chữ/hàm", ...)` cho chọn, `Talk(số trang, hàm sau cùng, "trang 1", ...)` chỉ nói.
 - `Earn(bạc)` và `AddOwnExp(kinh nghiệm)` để thưởng, `Msg2Player(chữ)` để báo tin.
 
+### Thêm hình
+
+Khi game cần `ten.spr`, gói có thể đưa `ten.png` cùng `ten.ron` ở đúng thư mục đó, trong lớp `client`. PNG chứa mọi khung hình xếp thành lưới, từ trái sang phải rồi xuống dòng. RON mô tả lưới:
+
+```ron
+(
+    frame: (128, 192),  // cỡ một khung, tính bằng pixel của PNG
+    columns: 8,         // số khung trên một dòng
+    frames: 64,         // tổng số khung của mọi hướng, hết hướng này tới hướng kia
+    directions: 8,
+    frame_ms: 90,       // thời gian của một khung
+    anchor: (64, 180),  // điểm chân, đặt đúng vị trí của nhân vật hay vật
+    scale: 0.5,         // cỡ trên màn hình của một pixel
+)
+```
+
+- Chỉ `frame` là bắt buộc. Không ghi thì `columns`, `frames`, `directions` và `scale` là 1, `frame_ms` là 0, `anchor` là góc trên bên trái.
+- `scale: 0.5` cho hình nét trên màn hình Retina: hình có gấp đôi chi tiết nhưng chiếm cùng chỗ.
+- File `.spr` vẫn dùng được như trước. Nếu một lớp có cả hai thì PNG được dùng, còn `.spr` của lớp trên thắng PNG của lớp dưới.
+
 Tên file và thư mục mới dùng tiếng Việt không dấu, chữ thường, dạng `snake_case`.
