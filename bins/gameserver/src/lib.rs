@@ -31,6 +31,7 @@ mod mission_lua_tests;
 mod item;
 mod listen;
 mod lua_vm;
+mod map_names;
 mod map_rules;
 mod map_spawns;
 mod mission;
@@ -38,7 +39,6 @@ mod module;
 mod pak_overlay;
 mod pk;
 mod player;
-mod quest_guide;
 #[cfg(test)]
 mod quest_walk;
 mod replenish;
