@@ -1702,9 +1702,9 @@ pub fn spawn_quest_tracker(commands: &mut Commands) {
         },
         BackgroundColor(TRK_HEADER_BG),
         BorderColor::all(TRK_DIVIDER),
-        GlobalZIndex(UiLayer::HUD_MINIMAP),
+        GlobalZIndex(UiLayer::POPUP),
         UiBlocker,
-        UiSurface::new(UiSurfaceKind::QuestTracker, UiLayer::HUD_MINIMAP),
+        UiSurface::new(UiSurfaceKind::QuestTracker, UiLayer::POPUP),
         QuestTpPopup,
     ));
 }

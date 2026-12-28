@@ -85,6 +85,11 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    FriendPanel,
+    FriendPopup,
+    WhisperWindow,
+    SysMsgIcon,
+    SysMsgConfirm,
     NearbyPanel,
     RankPanel,
 }
@@ -608,6 +613,7 @@ pub struct EscapeParams<'w> {
     minimap: ResMut<'w, MinimapState>,
     p0: ResMut<'w, P0State>,
     quest: ResMut<'w, QuestJournalState>,
+    friend: ResMut<'w, crate::friend_ui::FriendState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
     rank: ResMut<'w, crate::rank_ui::RankState>,
 }
@@ -628,6 +634,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.wm.open
         || p.minimap.expanded
         || p.quest.open
+        || p.friend.open
         || p.team.panel_open
         || p.team.nearby_open
         || p.rank.open;
@@ -662,6 +669,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.wm.open = false;
     p.minimap.expanded = false;
     p.quest.open = false;
+    p.friend.open = false;
+    p.friend.context_menu = None;
     p.team.panel_open = false;
     p.team.nearby_open = false;
     p.rank.open = false;
@@ -672,7 +681,10 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
 /// key first; then one Esc closes all windows, and the system menu opens only when none was
 /// open. Other systems must not close a window on Esc: this one runs after them in the same
 /// frame, so it would then open the menu at once.
-pub fn handle_escape_key(mut p: EscapeParams) {
+pub fn handle_escape_key(
+    mut p: EscapeParams,
+    sysmsg: Res<crate::sysmsg_ui::SysMsgState>,
+) {
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
     }
@@ -710,6 +722,15 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
+    if p.quest.tp_popup.take().is_some() {
+        p.quest.tracker_aux_dirty = true;
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    if p.friend.close_overlays() {
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
     // Only the focus goes; the draft stays for the next Enter (original `KUiPlayerBar`).
     if p.chat.typing {
         p.chat.typing = false;
@@ -725,7 +746,12 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     }
     // Both need an answer, and the original gives them the keyboard and ignores Esc
     // (`KUiMsgSel` for the NPC dialog, `KUiInformation` for the invite).
-    if p.dialog.open || p.team.invite.is_some() || p.team.trade_invite.is_some() {
+    if p.dialog.open
+        || p.team.invite.is_some()
+        || p.team.trade_invite.is_some()
+        || !p.friend.pending_invites.is_empty()
+        || sysmsg.active_confirm.is_some()
+    {
         return;
     }
     if !close_windows_in_game(&mut p) {
@@ -946,6 +972,8 @@ mod tests {
         world.init_resource::<P0State>();
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
+        world.init_resource::<crate::friend_ui::FriendState>();
+        world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
@@ -1364,5 +1392,35 @@ mod tests {
             assert!(tip.x >= 8.0 && tip.x + 268.0 <= layout.win_w - 8.0);
             assert!(tip.y >= 36.0 && tip.y + 200.0 <= layout.win_h - BOTTOM_HUD_H);
         }
+    }
+
+    #[test]
+    fn escape_closes_quest_tp_popup_before_esc_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        {
+            let mut q = world.resource_mut::<QuestJournalState>();
+            q.tracker_aux_dirty = false;
+            q.tp_popup = Some(crate::quest_ui::TeleportChoicePopup {
+                quest_title: "Nhập môn phái (Cấp 10)".into(),
+                use_teleport: true,
+                choices: vec![],
+            });
+        }
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+
+        press_esc(&mut world, &mut schedule);
+        let q = world.resource::<QuestJournalState>();
+        assert!(q.tp_popup.is_none(), "Esc must close QuestTpPopup first");
+        assert!(q.tracker_aux_dirty, "closing QuestTpPopup must mark aux dirty");
+        assert!(
+            world.resource::<InGameUiState>().inventory_open,
+            "Esc must not close inventory behind QuestTpPopup"
+        );
+        assert!(!menu_open(&world), "Esc must not open Esc menu");
+
+        // Verify POPUP z-order sits above docks and minimap.
+        assert!(UiLayer::POPUP > UiLayer::HUD_MINIMAP);
+        assert!(UiLayer::POPUP > UiLayer::DOCK_LEFT);
+        assert!(UiLayer::POPUP > UiLayer::DOCK_RIGHT);
     }
 }
