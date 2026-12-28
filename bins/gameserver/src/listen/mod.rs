@@ -1634,7 +1634,10 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
         };
         if let Some(ref d) = data {
             if !is_simbot {
-                world.social.lock().expect("social").clear_for_disconnect(&d.name);
+                let mut social = world.social.lock().expect("social");
+                social.record_known_role(&d.name, &d.social.blacklist);
+                social.clear_for_disconnect(&d.name);
+                drop(social);
                 if !d.social.invisible {
                     crate::social::notify_presence_change(&mut accounts, acct_name, &d.name, false);
                 }

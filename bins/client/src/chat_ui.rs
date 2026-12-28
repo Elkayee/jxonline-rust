@@ -102,11 +102,26 @@ pub const CHANNELS: [Channel; 6] = [
     Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "城市", open: false },
 ];
 
+/// Color tone for private (`whisper`) lines in `[MSNRoom]` (`KUiMsgCentrePad::MSNMessageArrival`,
+/// `0x4363b0..0x436488` in `game_y_unpacked.exe`):
+/// - `SelfSent`: outgoing whisper (`TextColorSelf` yellow `(255,226,168)`, border `(204,88,0)`).
+/// - `FriendRecv`: incoming whisper from a friend (`TextColorFriend` pink `(255,202,255)`, border `(167,0,146)`).
+/// - `StrangerRecv`: incoming whisper from a non-friend (`TextColorUnknown` magenta-pink `(252,151,255)`, border `(80,17,117)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhisperTone {
+    #[default]
+    None,
+    SelfSent,
+    FriendRecv,
+    StrangerRecv,
+}
+
 /// One wrapped row of player chat with optional clickable sender name for quick `/<name> ` whisper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ChatRow {
     sender: Option<String>,
     prefix_cols: usize,
+    whisper_tone: WhisperTone,
     line: ChatLine,
 }
 
@@ -363,23 +378,38 @@ impl ChatState {
 
     /// What a player said. Colour tags in their text do nothing; SHXT emote shortcuts become icons.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
+        self.push_with_friend(key, sender, body, false);
+    }
+
+    /// Like [`Self::push`], additionally tagging incoming whispers with whether `sender` is a friend
+    /// so `[MSNRoom]` applies authentic SHXT 2006 colors (`SelfSent` yellow, `FriendRecv` / `StrangerRecv` pink).
+    pub fn push_with_friend(&mut self, key: &str, sender: &str, body: &str, is_friend: bool) {
         let key = if key == "all" { "world" } else { key };
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
         if !self.enabled_channels[channel] {
             return;
         }
         let tag = format!("[{}] ", CHANNELS[channel].label);
-        let (prefix, click_sender) = if channel == 4 {
+        let (prefix, click_sender, whisper_tone) = if channel == 4 {
             if let Some(peer) = sender.strip_prefix("->") {
                 let peer_disp = peer.replace('_', " ");
-                (format!("{tag}Gửi tới {peer_disp}: "), (!peer.is_empty()).then(|| peer.to_string()))
+                (
+                    format!("{tag}Gửi tới {peer_disp}: "),
+                    (!peer.is_empty()).then(|| peer.to_string()),
+                    WhisperTone::SelfSent,
+                )
             } else {
                 let disp = sender.replace('_', " ");
-                (format!("{tag}{disp}: "), (!sender.is_empty()).then(|| sender.to_string()))
+                let tone = if is_friend {
+                    WhisperTone::FriendRecv
+                } else {
+                    WhisperTone::StrangerRecv
+                };
+                (format!("{tag}{disp}: "), (!sender.is_empty()).then(|| sender.to_string()), tone)
             }
         } else {
             let disp = sender.replace('_', " ");
-            (format!("{tag}{disp}: "), (!sender.is_empty()).then(|| sender.to_string()))
+            (format!("{tag}{disp}: "), (!sender.is_empty()).then(|| sender.to_string()), WhisperTone::None)
         };
         let prefix_cols = text_columns(&prefix);
         let lines = self.emotes.wrap_player_message(&prefix, body, LIST_COLUMNS);
@@ -389,6 +419,7 @@ impl ChatState {
             .map(|(idx, line)| ChatRow {
                 sender: (idx == 0).then(|| click_sender.clone()).flatten(),
                 prefix_cols: if idx == 0 { prefix_cols } else { 0 },
+                whisper_tone,
                 line,
             })
             .collect();
@@ -447,6 +478,11 @@ pub struct ChatLayout {
     input_color: Color,
     focus_color: Color,
     channel_colors: Vec<(Color, Color)>,
+    /// Authentic SHXT 2006 `[MSNRoom]` colors from `消息集合面板_左.ini` (`0x4363b0..0x436488`):
+    /// self-sent (yellow), incoming friend (pink), incoming stranger (magenta-pink).
+    msn_self_color: (Color, Color),
+    msn_friend_color: (Color, Color),
+    msn_unknown_color: (Color, Color),
     picker: FacePickerConfig,
     emotes: ChatEmoteCatalog,
     emote_frames: Vec<Vec<Handle<Image>>>,
@@ -482,6 +518,30 @@ impl ChatLayout {
         if face_btn.w <= 0.0 || face_btn.h <= 0.0 {
             face_btn = Rect4 { x: 281.0, y: 520.0, w: 20.0, h: 20.0 };
         }
+        let msn_color = |key: &str, border_key: &str, fb_fg: Color, fb_bg: Color| -> (Color, Color) {
+            let sec = pad.find("MSNRoom");
+            let fg = sec.and_then(|s| s.color(key)).unwrap_or(fb_fg);
+            let bg = sec.and_then(|s| s.color(border_key)).unwrap_or(fb_bg);
+            (fg, bg)
+        };
+        let msn_self_color = msn_color(
+            "TextColorSelf",
+            "TextBorderColorSelf",
+            Color::srgb_u8(255, 226, 168),
+            Color::srgb_u8(204, 88, 0),
+        );
+        let msn_friend_color = msn_color(
+            "TextColorFriend",
+            "TextBorderColorFriend",
+            Color::srgb_u8(255, 202, 255),
+            Color::srgb_u8(167, 0, 146),
+        );
+        let msn_unknown_color = msn_color(
+            "TextColorUnknown",
+            "TextBorderColorUnknown",
+            Color::srgb_u8(252, 151, 255),
+            Color::srgb_u8(80, 17, 117),
+        );
         Self {
             main,
             list: Rect4 { x: room.x, ..pad.rect("ChatRoom_List") },
@@ -507,25 +567,32 @@ impl ChatLayout {
                 .iter()
                 .map(|c| {
                     if c.key == "whisper" {
-                        // Authentic SHXT 2006 `[Main] TextColorFriend` / `TextBorderColorFriend` in `消息集合面板_左.ini`.
-                        let fg = pad
-                            .find("Main")
-                            .and_then(|s| s.color("TextColorFriend"))
-                            .unwrap_or(Color::srgb_u8(255, 202, 255));
-                        let bg = pad
-                            .find("Main")
-                            .and_then(|s| s.color("TextBorderColorFriend"))
-                            .unwrap_or(Color::srgb_u8(167, 0, 146));
-                        (fg, bg)
+                        msn_friend_color
                     } else {
                         (pad.color(c.ini, "TextColor"), pad.color(c.ini, "TextBorderColor"))
                     }
                 })
                 .collect(),
+            msn_self_color,
+            msn_friend_color,
+            msn_unknown_color,
             picker: FacePickerConfig::load(files),
             emotes: ChatEmoteCatalog::load(files),
             emote_frames: Vec::new(),
             phrases: load_quick_phrases(files),
+        }
+    }
+
+    fn row_colors(&self, channel: usize, tone: WhisperTone) -> (Color, Color) {
+        match tone {
+            WhisperTone::SelfSent => self.msn_self_color,
+            WhisperTone::FriendRecv => self.msn_friend_color,
+            WhisperTone::StrangerRecv => self.msn_unknown_color,
+            WhisperTone::None => self
+                .channel_colors
+                .get(channel)
+                .copied()
+                .unwrap_or((Color::WHITE, Color::BLACK)),
         }
     }
 
@@ -1300,11 +1367,8 @@ pub fn sync_chat_ui(
                         }
                         view.shown = line.cloned();
                         if let Some((channel, chat_row)) = line {
-                            let (body_color, border_color) = layout
-                                .channel_colors
-                                .get(*channel)
-                                .copied()
-                                .unwrap_or((Color::WHITE, Color::BLACK));
+                            let (body_color, border_color) =
+                                layout.row_colors(*channel, chat_row.whisper_tone);
                             for seg in &chat_row.line.segments {
                                 match seg {
                                     ChatSegment::Text(s) => {
@@ -1833,6 +1897,33 @@ mod tests {
         let state = ChatState { draft: "một hai ba".into(), ..default() };
         assert_eq!(state.draft_tail(6), "hai ba");
         assert_eq!(state.draft_tail(50), "một hai ba");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn whisper_msnroom_colors_distinguish_self_yellow_and_peer_pink_754() {
+        let l = layout();
+        // Exact SHXT 2006 `[MSNRoom]` values in `消息集合面板_左.ini` (`0x4363b0..0x436488`).
+        assert_eq!(
+            l.row_colors(4, WhisperTone::SelfSent),
+            (Color::srgb_u8(255, 226, 168), Color::srgb_u8(204, 88, 0))
+        );
+        assert_eq!(
+            l.row_colors(4, WhisperTone::FriendRecv),
+            (Color::srgb_u8(255, 202, 255), Color::srgb_u8(167, 0, 146))
+        );
+        assert_eq!(
+            l.row_colors(4, WhisperTone::StrangerRecv),
+            (Color::srgb_u8(252, 151, 255), Color::srgb_u8(80, 17, 117))
+        );
+
+        let mut chat = ChatState::default();
+        chat.push_with_friend("whisper", "->Bob", "Chao Bob", true);
+        chat.push_with_friend("whisper", "Bob", "Chao lai", true);
+        chat.push_with_friend("whisper", "NguoiLa", "Alo", false);
+        assert_eq!(chat.chat.lines[0].1.whisper_tone, WhisperTone::SelfSent);
+        assert_eq!(chat.chat.lines[1].1.whisper_tone, WhisperTone::FriendRecv);
+        assert_eq!(chat.chat.lines[2].1.whisper_tone, WhisperTone::StrangerRecv);
     }
 }
 

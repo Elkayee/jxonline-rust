@@ -2498,7 +2498,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
     let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
     #[cfg(feature = "simbot")]
     let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
-    let (reply, role_out, online) = {
+    let (reply, role_out, online, drained_persisted_whispers) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
             .entry(acct_name.to_string())
@@ -2514,15 +2514,21 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         let role_out = loaded_role.name.clone();
         let is_bot = loaded_role.is_simbot;
         let invisible = loaded_role.stats.social.invisible;
+        let mut offline_whispers: Vec<jx_role::OfflineWhisper> = Vec::new();
+        let mut drained_persisted_whispers = false;
         if !is_bot {
-            let deleted_offline = world
-                .social
-                .lock()
-                .expect("social")
-                .apply_pending_deletes(&role_out, &mut loaded_role.stats.social);
+            let mut social_rt = world.social.lock().expect("social");
+            let deleted_offline = social_rt.apply_pending_deletes(&role_out, &mut loaded_role.stats.social);
             if deleted_offline {
                 loaded_role.stat_dirty = true;
             }
+            if !loaded_role.stats.social.offline_whispers.is_empty() {
+                offline_whispers.extend(std::mem::take(&mut loaded_role.stats.social.offline_whispers));
+                drained_persisted_whispers = true;
+                loaded_role.stat_dirty = true;
+            }
+            offline_whispers.extend(social_rt.take_offline_whispers(&role_out));
+            social_rt.record_known_role(&role_out, &loaded_role.stats.social.blacklist);
         }
         let reply = format!(
             "ok {} {} {} {}\n",
@@ -2537,15 +2543,26 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 .unwrap_or_default();
             if let Some(r) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
                 r.pending_events.extend(sync_lines);
+                // Deliver queued offline whispers AFTER `friend_sync_*` so the client already knows
+                // whether each sender is a friend (pink `TextColorFriend` vs `TextColorUnknown`).
+                let whisper_muted = (r.muted_channels & (1u32 << 4)) != 0;
+                if !whisper_muted {
+                    for w in offline_whispers {
+                        if !crate::social::blocks_communication(&r.stats.social, &w.from) {
+                            let from_tok = crate::social::wire_token(&w.from);
+                            r.pending_events.push(format!("chat whisper {from_tok} {}", w.text));
+                        }
+                    }
+                }
             }
             if !invisible {
                 crate::social::notify_presence_change(&mut accounts, acct_name, &role_out, true);
             }
         }
         let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
-        (reply, role_out, online)
+        (reply, role_out, online, drained_persisted_whispers)
     };
-    if rescued || issued {
+    if rescued || issued || drained_persisted_whispers {
         save_account_snapshot(world, acct_name);
     }
     world.online_count.store(online, Ordering::Relaxed);
@@ -7501,22 +7518,79 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     if target_name == role_name || crate::social::decode_wire_token(target_name) == role_name {
                         return "msg Không thể gửi mật ngữ cho chính mình!\nfail whisper_self\n".to_string();
                     }
-                    let Some((target_acct, _)) =
+                    if let Some((target_acct, _)) =
                         crate::social::find_online_player_acct(&accounts, target_name, &name)
-                    else {
-                        return format!(
-                            "msg Người chơi {target_name} hiện không trực tuyến hoặc không tồn tại!\nfail target_offline\n"
+                    {
+                        let blocked = accounts
+                            .get(&target_acct)
+                            .and_then(|a| a.role.as_ref())
+                            .is_some_and(|r| crate::social::blocks_communication(&r.stats.social, &role_name));
+                        if blocked {
+                            return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
+                                .to_string();
+                        }
+                        whisper_target_acct = Some(target_acct);
+                    } else {
+                        // Recipient is offline (`game_y_unpacked.exe` `0x45bd10..0x45bd65`):
+                        // - Existing offline character (`0x53b854`): queue & deliver on next login.
+                        // - Non-existent character (`0x53b80c`): reject without burning cooldown.
+                        let on_cooldown = last_chat_tick
+                            .is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS);
+                        let target_disp = crate::social::decode_wire_token(target_name);
+                        let not_found_reply = format!(
+                            "msg Xin thông cảm, {target_disp} không ở trong VLTK, tin tức không thể chuyển đến!\nfail target_offline\n"
                         );
-                    };
-                    let blocked = accounts
-                        .get(&target_acct)
-                        .and_then(|a| a.role.as_ref())
-                        .is_some_and(|r| crate::social::blocks_communication(&r.stats.social, &role_name));
-                    if blocked {
-                        return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
-                            .to_string();
+                        if let Some(goddess) = world.goddess.clone() {
+                            // Never hold `accounts` across Goddess TCP I/O.
+                            drop(accounts);
+                            if on_cooldown {
+                                return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n"
+                                    .to_string();
+                            }
+                            match goddess.queue_offline_whisper(
+                                target_name,
+                                &role_name,
+                                &clean,
+                                jx_role::MAX_OFFLINE_WHISPERS,
+                            ) {
+                                Ok(()) => {
+                                    let mut accounts = world.accounts.lock().expect("accounts");
+                                    if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                                        me.last_chat_tick = Some(now);
+                                    }
+                                    return format!(
+                                        "chat whisper ->{target_name} {clean}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
+                                    );
+                                }
+                                Err(jx_role::ClientError::Remote { code, .. }) if code == "blacklisted" => {
+                                    return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
+                                        .to_string();
+                                }
+                                Err(_) => return not_found_reply,
+                            }
+                        } else {
+                            let mut social_rt = world.social.lock().expect("social");
+                            let Some((canonical_target, bl)) = social_rt.resolve_known_role(target_name) else {
+                                return not_found_reply;
+                            };
+                            if bl.iter().any(|b| b == &role_name) {
+                                return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
+                                    .to_string();
+                            }
+                            if on_cooldown {
+                                return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n"
+                                    .to_string();
+                            }
+                            social_rt.queue_offline_whisper(&canonical_target, &role_name, &clean);
+                            drop(social_rt);
+                            if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                                me.last_chat_tick = Some(now);
+                            }
+                            return format!(
+                                "chat whisper ->{target_name} {clean}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
+                            );
+                        }
                     }
-                    whisper_target_acct = Some(target_acct);
                     Vec::new()
                 }
                 "tong" => {
