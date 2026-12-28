@@ -614,7 +614,7 @@ pub struct EscapeParams<'w> {
     quest: ResMut<'w, QuestJournalState>,
     friend: ResMut<'w, crate::friend_ui::FriendState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
-    rank: ResMut<'w, crate::rank_ui::RankState>,
+    rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -636,7 +636,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.friend.open
         || p.team.panel_open
         || p.team.nearby_open
-        || p.rank.open;
+        || p.rank.as_ref().is_some_and(|rank| rank.open);
     if !any_open {
         return false;
     }
@@ -672,7 +672,9 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.friend.context_menu = None;
     p.team.panel_open = false;
     p.team.nearby_open = false;
-    p.rank.open = false;
+    if let Some(rank) = &mut p.rank {
+        rank.open = false;
+    }
     true
 }
 
