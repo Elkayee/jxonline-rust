@@ -677,9 +677,9 @@ pub fn is_enabled(world: &World) -> bool {
     world.simbot.lock().expect("simbot").as_ref().is_some_and(|h| h.config.enabled)
 }
 
-/// Check whether `acct` holds GM/admin permission (`admin_card_accounts`).
+/// Check whether `acct` holds GM/admin permission (the accounts of the admin card).
 pub fn is_gm_account(world: &World, acct: &str) -> bool {
-    world.admin_card_accounts.contains(acct)
+    crate::module::admin_card::is_admin(&world.modules, acct)
 }
 
 /// Pick an online bot and broadcast a Vietnamese template message on the global chat channel.

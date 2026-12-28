@@ -35,8 +35,7 @@ use crate::region::LoadedMap;
 const TICK: Duration = Duration::from_micros(1_000_000 / 18);
 
 pub(crate) enum ActiveDialog {
-    AdminCard(crate::admin_card::Dialog),
-    AdminCardNumber(crate::admin_card::NumberPrompt),
+    Module(crate::module::ModuleDialog),
     Talk {
         script: String,
         pages: Vec<String>,
@@ -895,7 +894,6 @@ pub(crate) fn record_world_chat_tick(world: &World, key: &str, now: u64) {
 
 pub(crate) struct World {
     pub(crate) accounts: Mutex<HashMap<String, Account>>,
-    pub(crate) admin_card_accounts: HashSet<String>,
     pub(crate) spawn_world: i32,
     pub(crate) spawn_x: i32,
     pub(crate) spawn_y: i32,
@@ -1030,9 +1028,9 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
     let missions = crate::mission::MissionManager::load(&mut root);
     let map_names = MapNames::of_jx(&root, &[]);
     let modules = Modules::of_jx(&root);
+    crate::module::admin_card::set_admins(&modules, &["gm"]);
     World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: ["gm".to_string()].into_iter().collect(),
         spawn_world: 53,
         spawn_x: 1600,
         spawn_y: 3200,
@@ -1412,7 +1410,6 @@ pub fn serve(
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
     let world = Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: crate::admin_card::configured_accounts(),
         spawn_world,
         spawn_x,
         spawn_y,

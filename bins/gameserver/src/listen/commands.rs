@@ -2145,10 +2145,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     );
                     relocated = true;
                 }
-                if matches!(existing.dialog, Some(ActiveDialog::AdminCard(_) | ActiveDialog::AdminCardNumber(_))) {
-                    existing.dialog = None;
-                }
-                let issued = crate::admin_card::issue(existing, world, acct_name);
+                let issued = world.modules.on_enter(world, existing, acct_name);
                 #[cfg(feature = "simbot")]
                 let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world, acct_name, simbot_on);
                 #[cfg(not(feature = "simbot"))]
@@ -2495,7 +2492,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         (make_starter(), false)
     };
 
-    let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
+    let issued = world.modules.on_enter(world, &mut loaded_role, acct_name);
     #[cfg(feature = "simbot")]
     let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
     let (reply, role_out, online) = {
@@ -4172,7 +4169,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
-                    None | Some(ActiveDialog::AdminCardNumber(_)) | Some(ActiveDialog::GiveItem { .. }) => {
+                    None | Some(ActiveDialog::GiveItem { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
                     }
                     #[cfg(feature = "simbot")]
@@ -4181,21 +4178,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         let resp = crate::simbot::bot_card::handle_bot_card_action(world, &name, idx);
                         return format!("dlg_close\nmsg {resp}\nok dlg\n");
                     }
-                    Some(ActiveDialog::AdminCard(dialog)) => {
-                        if !active {
-                            role.dialog = Some(ActiveDialog::AdminCard(dialog));
-                            return "dlg_close\nfail admin_card_denied\n".into();
-                        }
-                        let (reply, changed, global_news) =
-                            crate::admin_card::choose(role, world, &name, dialog, idx);
+                    Some(ActiveDialog::Module(dialog)) => {
                         drop(accounts);
-                        if let Some(news) = global_news {
-                            broadcast_global_news(world, &news);
-                        }
-                        if changed {
-                            save_account_snapshot(world, &name);
-                        }
-                        return reply;
+                        let choice = crate::module::Choice { account: &name, data: dialog.data, index: idx, active };
+                        return world.modules.choose(world, dialog.module, choice);
                     }
                     Some(ActiveDialog::Talk {
                         script,
@@ -6265,32 +6251,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             "ok shop_close\n".to_string()
         }
-        "dlg_number" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let number = parts.next().and_then(|v| v.parse::<i32>().ok());
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(record) = accounts.get_mut(&name) else {
-                return "fail enter first\n".to_string();
-            };
-            let active = record.active_session == Some(session_id);
-            let Some(role) = record.role.as_mut() else {
-                return "fail enter first\n".to_string();
-            };
-            if !active || !matches!(role.dialog, Some(ActiveDialog::AdminCardNumber(_))) {
-                return "fail dlg_number\n".to_string();
-            }
-            let Some(ActiveDialog::AdminCardNumber(prompt)) = role.dialog.take() else {
-                return "fail dlg_number\n".to_string();
-            };
-            let (reply, changed) = crate::admin_card::answer_number(role, world, &name, prompt, number);
-            drop(accounts);
-            if changed {
-                save_account_snapshot(world, &name);
-            }
-            reply
-        }
         "dialog_close" => {
             if let Some(name) = account.clone() {
                 let mut accounts = world.accounts.lock().expect("accounts");
@@ -7682,12 +7642,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "fail no_item\n".to_string();
                 };
-                if crate::admin_card::is_card(&role.stats.bag[idx]) {
-                    return if active {
-                        crate::admin_card::open(role, world, &name, uid)
-                    } else {
-                        "fail admin_card_denied\n".into()
-                    };
+                let item = role.stats.bag[idx].clone();
+                if let Some(reply) = world.modules.use_item(world, role, &name, &item, active) {
+                    return reply;
                 }
                 #[cfg(feature = "simbot")]
                 if crate::simbot::bot_card::is_bot_card(&role.stats.bag[idx]) {
@@ -8247,7 +8204,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             reply
         }
         "quit" => "bye\n".to_string(),
-        _ => world.modules.command(world, verb, account.as_deref(), &parts.collect::<Vec<_>>()),
+        _ => world.modules.command(world, verb, account.as_deref(), session_id, &parts.collect::<Vec<_>>()),
     }
 }
 

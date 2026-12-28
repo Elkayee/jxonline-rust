@@ -1,5 +1,6 @@
 //! Features that a pack can switch on and off. The engine knows them only through [`ServerModule`].
 
+pub(crate) mod admin_card;
 mod enchase;
 pub(crate) mod ladder;
 mod quest_guide;
@@ -21,8 +22,24 @@ use crate::region::LoadedMap;
 /// A command of a player who is logged in.
 pub(crate) struct Call<'a> {
     pub account: &'a str,
+    pub session: u64,
     pub name: &'a str,
     pub args: &'a [&'a str],
+}
+
+/// A window that a module opened for a player, with the data that the module needs for the answer.
+pub(crate) struct ModuleDialog {
+    pub module: &'static str,
+    pub data: Box<dyn Any + Send>,
+}
+
+/// The answer of a player in the window of a module.
+pub(crate) struct Choice<'a> {
+    pub account: &'a str,
+    pub data: Box<dyn Any + Send>,
+    pub index: usize,
+    /// False when the player is in the game with another connection.
+    pub active: bool,
 }
 
 /// What the server read before the world starts.
@@ -56,6 +73,28 @@ pub(crate) trait ServerModule: Any + Send + Sync {
 
     /// Called once before the world starts.
     fn load(&self, _data: &WorldData) {}
+
+    /// The player comes into the game. True when the character changed and must be saved.
+    fn on_enter(&self, _world: &World, _role: &mut Role, _account: &str) -> bool {
+        false
+    }
+
+    /// The answer when the item belongs to this module. The caller holds `accounts`.
+    fn use_item(
+        &self,
+        _world: &World,
+        _role: &mut Role,
+        _account: &str,
+        _item: &ItemInstance,
+        _active: bool,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The player chose a line in a window of this module. The caller holds no lock.
+    fn choose(&self, _world: &World, _choice: Choice) -> String {
+        "dlg_close\nok choose\n".to_string()
+    }
 
     fn tick(&self, _world: &World, _now: u64) {}
 
@@ -111,6 +150,7 @@ fn all() -> Vec<Box<dyn ServerModule>> {
         Box::new(trade::TradeModule::default()),
         Box::new(enchase::EnchaseModule),
         Box::new(quest_guide::QuestGuideModule::default()),
+        Box::new(admin_card::AdminCardModule::default()),
     ]
 }
 
@@ -121,10 +161,10 @@ pub(crate) struct Modules(Vec<Box<dyn ServerModule>>);
 impl Modules {
     /// Switches on the modules that a pack names.
     pub fn of_pack(ids: &[String]) -> Result<Self, String> {
-        Self::choose(all(), ids)
+        Self::pick(all(), ids)
     }
 
-    fn choose(all: Vec<Box<dyn ServerModule>>, ids: &[String]) -> Result<Self, String> {
+    fn pick(all: Vec<Box<dyn ServerModule>>, ids: &[String]) -> Result<Self, String> {
         if let Some(id) = ids.iter().find(|id| all.iter().all(|module| module.id() != id.as_str())) {
             return Err(format!("modules: there is no module {id}"));
         }
@@ -153,6 +193,32 @@ impl Modules {
 
     pub fn status_lines(&self, role: &Role) -> String {
         self.0.iter().map(|module| module.status_lines(role)).collect()
+    }
+
+    pub fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
+        let mut changed = false;
+        for module in &self.0 {
+            changed |= module.on_enter(world, role, account);
+        }
+        changed
+    }
+
+    pub fn use_item(
+        &self,
+        world: &World,
+        role: &mut Role,
+        account: &str,
+        item: &ItemInstance,
+        active: bool,
+    ) -> Option<String> {
+        self.0.iter().find_map(|module| module.use_item(world, role, account, item, active))
+    }
+
+    pub fn choose(&self, world: &World, module: &str, choice: Choice) -> String {
+        match self.0.iter().find(|m| m.id() == module) {
+            Some(module) => module.choose(world, choice),
+            None => "dlg_close\nok choose\n".to_string(),
+        }
     }
 
     pub fn tick(&self, world: &World, now: u64) {
@@ -211,14 +277,14 @@ impl Modules {
     }
 
     /// Answers a line that is not a command of the engine.
-    pub fn command(&self, world: &World, name: &str, account: Option<&str>, args: &[&str]) -> String {
+    pub fn command(&self, world: &World, name: &str, account: Option<&str>, session: u64, args: &[&str]) -> String {
         let Some(module) = self.0.iter().find(|module| module.commands().contains(&name)) else {
             return UNKNOWN.to_string();
         };
         let Some(account) = account else {
             return "fail login first\n".to_string();
         };
-        module.command(world, &Call { account, name, args })
+        module.command(world, &Call { account, session, name, args })
     }
 
     /// The modules of the pack `jx`.
@@ -236,7 +302,7 @@ impl Modules {
         modules
     }
 
-    #[cfg(test)]
+    /// The module itself, for a module that needs another one.
     pub fn get<M: ServerModule>(&self) -> Option<&M> {
         self.0.iter().find_map(|module| (module.as_ref() as &dyn Any).downcast_ref())
     }
@@ -262,7 +328,7 @@ mod tests {
         let all: Vec<Box<dyn ServerModule>> =
             vec![Box::new(Fake("a", &["go"])), Box::new(Fake("b", &["stop"])), Box::new(Fake("c", &["go"]))];
         let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
-        Modules::choose(all, &ids).map(|on| on.0.iter().map(|module| module.id()).collect())
+        Modules::pick(all, &ids).map(|on| on.0.iter().map(|module| module.id()).collect())
     }
 
     #[test]
