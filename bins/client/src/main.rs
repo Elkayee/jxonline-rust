@@ -1831,6 +1831,9 @@ fn network(
         {
             audio.play_ui(audio::UiSound::PickPutItem);
         } else if is_handled_in_game_ok(&parts) {
+            if parts[..2] == ["ok", "say"] {
+                chat.clear_last_draft();
+            }
             if parts[..2] == ["ok", "revive"] {
                 dialog.dead = false;
                 dialog.pending_revive = false;
@@ -1846,6 +1849,8 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
+        } else if matches!(parts[..], ["fail", "chat_cooldown"] | ["fail", "world_chat_cooldown", _]) {
+            chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);
         } else if parts.len() >= 4 && parts[..2] == ["ok", "login"] && !f.in_game {
@@ -2248,6 +2253,7 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "datau_reward"]
                 | ["ok", "datau_cancel"]
                 | ["ok", "say"]
+                | ["ok", "chat_filter", ..]
                 | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
                 | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
         )

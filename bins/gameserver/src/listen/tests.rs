@@ -20,6 +20,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -273,6 +274,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -610,6 +612,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -707,6 +710,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -1162,6 +1166,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         pending_dismiss_mates: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4391,6 +4396,90 @@ fn chat_near_cooldown_and_max_len_378() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_world_cooldown_and_alias_673() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "same_map", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let sw = accounts["sender"].role.as_ref().unwrap().world;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = sw + 1;
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) `say all` aliases to unified channel `world` and reaches every map once.
+    world.frames.store(1000, Ordering::Relaxed);
+    let reply = command("say all hello_world", &mut acct, 1, &world);
+    assert!(reply.contains("chat world Tester hello_world"), "reply={reply}");
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        for who in ["same_map", "other_map"] {
+            let evs = &accounts[who].role.as_ref().unwrap().pending_events;
+            assert_eq!(evs.iter().filter(|l| l.contains("hello_world")).count(), 1, "{who}: {evs:?}");
+        }
+    }
+
+    // 2) World cooldown rejects with remaining seconds, without blocking `near`.
+    world.frames.store(1000 + 18 * 10, Ordering::Relaxed); // 10s elapsed -> 50s remaining
+    let blocked = command("say world spam", &mut acct, 1, &world);
+    assert!(blocked.contains("fail world_chat_cooldown 50"), "blocked={blocked}");
+    assert!(blocked.contains("50 giây"), "blocked={blocked}");
+    assert!(command("say near still_allowed", &mut acct, 1, &world).contains("ok say"));
+
+    // 2b) Relogging (replacing Role) does NOT reset the world cooldown.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let old = accounts.get_mut("sender").unwrap().role.as_mut().unwrap();
+        old.last_chat_tick = None;
+    }
+    let blocked_relog = command("say world spam_after_relog", &mut acct, 1, &world);
+    assert!(blocked_relog.contains("fail world_chat_cooldown 50"), "blocked_relog={blocked_relog}");
+
+    // 2c) Bot world chat shares the exact same cooldown helper.
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000).is_ok());
+    crate::listen::record_world_chat_tick(&world, "simbot:1", 1000);
+    assert_eq!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 20), Err(40));
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 60).is_ok());
+
+    // 3) After 60s (1080 ticks), world chat succeeds again.
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world ok_after_60s", &mut acct, 1, &world).contains("ok say"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_filter_mute_unmute_and_system_never_close_382() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "listener", "少林派");
+    let mut sender = Some("sender".to_string());
+    let mut listener = Some("listener".to_string());
+
+    // System channel cannot be turned off (`NeverClose=1`).
+    let sys_err = command("chat_filter system 0", &mut listener, 1, &world);
+    assert!(sys_err.contains("fail channel_never_close"), "sys_err={sys_err}");
+
+    // Mute `world` channel -> listener does not receive world messages.
+    assert!(command("chat_filter world 0", &mut listener, 1, &world).contains("ok chat_filter world 0"));
+    world.frames.store(1000, Ordering::Relaxed);
+    assert!(command("say world muted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // Re-enable `world` channel -> listener receives world messages again.
+    assert!(command("chat_filter world 1", &mut listener, 1, &world).contains("ok chat_filter world 1"));
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world unmuted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("unmuted_msg")));
+    }
+}
+
+#[test]
 fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
     use crate::player::{PlayerSkill, SkillDef};
     if std::env::var_os("JX_LUA_LIB").is_none() {
@@ -4669,6 +4758,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4803,6 +4893,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5387,6 +5478,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5649,6 +5741,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6058,6 +6151,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6301,6 +6395,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6475,6 +6570,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,

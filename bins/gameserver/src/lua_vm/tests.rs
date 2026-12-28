@@ -45,6 +45,7 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 mod emei;
 mod kunlun;
 mod kunlun_30_40;
+mod kunlun_50_departure;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
@@ -52,6 +53,7 @@ mod tianren_30_50;
 mod tianren_disciple;
 mod tianwang;
 mod tianwang_30_40;
+mod tianwang_50_graduation;
 mod tianwang_disciple;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {

@@ -114,6 +114,7 @@ mod tests {
                 action_ready_frame: 0,
                 skill_next_cast_frame: Default::default(),
                 last_chat_tick: None,
+            muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
                 dir: 0,

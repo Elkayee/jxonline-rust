@@ -86,7 +86,7 @@ fn add_player(world: &World) {
 fn heard(world: &World) -> Vec<String> {
     let mut accounts = world.accounts.lock().unwrap();
     let role = accounts.get_mut("real_acc").unwrap().role.as_mut().unwrap();
-    std::mem::take(&mut role.pending_events).into_iter().filter(|l| l.starts_with("chat all ")).collect()
+    std::mem::take(&mut role.pending_events).into_iter().filter(|l| l.starts_with("chat world ")).collect()
 }
 
 /// Random numbers with which Dã Tẩu gives a task that `wanted(kind, row)` takes.
@@ -165,8 +165,16 @@ fn a_bot_takes_a_buy_task_by_itself_and_gets_the_reward() {
     assert!(!with_bot(&world, 1, |r| r.stats.bag.iter().any(|i| kind(i) == want)), "the item is given away");
     assert_eq!(bot(&world, |b| b.quests.today[DA_TAU]), 1);
     // The player reads about it, without numbers of variables or places.
-    play_until(&world, 20, || false);
-    let lines = heard(&world);
+    // Wait past the shared 60s world-chat cooldown in case market chatter fired first.
+    let mut lines = heard(&world);
+    if !lines.iter().any(|l| l.contains("Dã Tẩu")) {
+        play_until(&world, 70, || {
+            let mut batch = heard(&world);
+            let found = batch.iter().any(|l| l.contains("Dã Tẩu"));
+            lines.append(&mut batch);
+            found
+        });
+    }
     println!("{lines:#?}");
     assert!(lines.iter().any(|l| l.contains("Dã Tẩu")), "{lines:?}");
     assert!(lines.iter().all(|l| !l.contains(DA_TAU)), "{lines:?}");

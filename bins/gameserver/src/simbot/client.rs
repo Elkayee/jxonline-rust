@@ -405,6 +405,7 @@ mod tests {
         let (world, dir) = bot_world("queue");
         let mut longest = 0;
         for now in 1..=200 {
+            world.world_chat_last_tick.lock().unwrap().clear();
             for bot in ["simbot:1", "simbot:2"] {
                 let mut acct = Some(bot.to_string());
                 let out = crate::listen::commands::command("say all bán đồ", &mut acct, 0, &world);
