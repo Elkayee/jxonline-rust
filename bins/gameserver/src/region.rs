@@ -38,7 +38,7 @@ pub struct MapObjSpawn {
     pub script: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LoadedMap {
     pub id: i32,
     pub folder: String,
@@ -250,7 +250,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         if script_len > 128 || pos + script_len > blob.len() {
             break;
         }
-        let script = text_field(&blob[pos..pos + script_len]);
+        let script = jx_data::ten_file::to_new(&text_field(&blob[pos..pos + script_len])).into_owned();
         pos += script_len;
         npcs.push(NpcSpawn {
             template,
@@ -292,7 +292,7 @@ pub fn objs_in_region(bytes: &[u8]) -> Vec<MapObjSpawn> {
         if script_len > 256 || pos + script_len > blob.len() {
             break;
         }
-        let script = text_field(&blob[pos..pos + script_len]);
+        let script = jx_data::ten_file::to_new(&text_field(&blob[pos..pos + script_len])).into_owned();
         pos += script_len;
         out.push(MapObjSpawn {
             data_id,
@@ -361,6 +361,25 @@ fn text_field(bytes: &[u8]) -> String {
         .trim_matches(char::from(0))
         .trim()
         .to_string()
+}
+
+/// The map that a trap script sends the player to.
+pub(crate) fn parse_newworld_target(txt: &str) -> Option<i32> {
+    for line in txt.lines() {
+        let code = line.split("--").next().unwrap_or("");
+        if let Some(idx) = code.find("NewWorld") {
+            let rest = &code[idx + "NewWorld".len()..];
+            if let Some(open) = rest.find('(') {
+                let inner = &rest[open + 1..];
+                if let Some(comma) = inner.find(',') {
+                    if let Ok(wid) = inner[..comma].trim().parse::<i32>() {
+                        return Some(wid);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn load_all(root: &DataRoot, slots: &[WorldSlot]) -> Vec<LoadedMap> {

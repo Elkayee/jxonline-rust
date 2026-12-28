@@ -230,9 +230,6 @@ impl P0State {
     }
 
     pub fn handle_server_line(&mut self, msg: &str) -> bool {
-        if self.enchase.handle_server_line(msg) {
-            return true;
-        }
         if msg == "box_open" {
             self.box_open = true;
             self.incoming_box.clear();
@@ -350,7 +347,7 @@ pub fn ensure_elite_aura_assets(
         r"\spr\vongsangjackie15_10frame.spr",
         r"\spr\vongsangjackie10_10frame.spr",
         r"\spr\vongsangjackie12_15frame.spr",
-        r"\spr\skill\少林\sl_07_罗汉阵.spr",
+        r"\spr\skill\thieu_lam\sl_07_la_han_tran.spr",
     ] {
         if let Some(spr) = files.spr(path) {
             let frames = decode_spr_frames(&spr, images);

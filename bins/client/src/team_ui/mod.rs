@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
+use crate::module::ModulesOn;
 use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::chat_ui::ChatState;
@@ -25,8 +26,8 @@ const PANEL_BG: Color = Color::srgba(0.08, 0.07, 0.05, 0.96);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 const INVITE_W: f32 = 300.0;
 
-// Exact SHXT 2006 `弹出说明文字.ini` `[Menu]` palette & ornamental top/bottom border (`12×9`).
-const MENU_BORDER_SPR: &str = r"\Spr\Ui\物品装备说明菜单\物品装备说明菜单边条3.spr";
+// Exact SHXT 2006 `dan_xuat_thuyet_minh_van_tu.ini` `[Menu]` palette & ornamental top/bottom border (`12×9`).
+const MENU_BORDER_SPR: &str = r"\Spr\Ui\vat_pham_trang_bi_thuyet_minh_thai_don\vat_pham_trang_bi_thuyet_minh_thai_don_bien_dieu_3.spr";
 const MENU_BG: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.86);
 const MENU_SEL_BG: Color = Color::srgba(0.0, 50.0 / 255.0, 0.0, 0.96);
 const MENU_TEXT: Color = Color::srgb_u8(125, 255, 216);
@@ -320,12 +321,18 @@ pub struct TeamInviteText;
 #[derive(Component, Clone, Copy)]
 pub struct TeamInviteBtn(bool);
 
-pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+/// The actions that the modules allow.
+fn people_items(modules: &ModulesOn) -> impl Iterator<Item = PeopleItem> {
+    let trade = modules.has(crate::trade_ui::ID);
+    PeopleItem::ALL.into_iter().filter(move |item| trade || *item != PeopleItem::Trade)
+}
+
+pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, modules: &ModulesOn) {
     let border_tile = load_spr_frame(files, images, MENU_BORDER_SPR, 0);
 
-    // Authentic SHXT 2006 `KPopupMenu` (`弹出说明文字.ini` `[Menu]`):
+    // Authentic SHXT 2006 `KPopupMenu` (`dan_xuat_thuyet_minh_van_tu.ini` `[Menu]`):
     // emerald-green `rgb(0,30,19)`, mint-cyan text `rgb(125,255,216)`, Font=12,
-    // top/bottom tiled `物品装备说明菜单边条3.spr` (12x9).
+    // top/bottom tiled `vat_pham_trang_bi_thuyet_minh_thai_don_bien_dieu_3.spr` (12x9).
     commands
         .spawn((
             Node {
@@ -361,7 +368,7 @@ pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets
                     },
                 ));
             }
-            for item in PeopleItem::ALL {
+            for item in people_items(modules) {
                 menu.spawn((
                     Node {
                         width: Val::Percent(100.0),
@@ -584,6 +591,14 @@ mod tests {
         for l in lines {
             assert!(t.handle_line(l), "not a party line: {l}");
         }
+    }
+
+    #[test]
+    fn the_menu_offers_a_trade_only_when_that_module_is_on() {
+        let items = |ids: &[&str]| people_items(&ModulesOn::of(ids)).collect::<Vec<_>>();
+        assert_eq!(items(&["trade"]), PeopleItem::ALL);
+        assert!(!items(&[]).contains(&PeopleItem::Trade));
+        assert_eq!(items(&[]).len(), PeopleItem::ALL.len() - 1);
     }
 
     #[test]

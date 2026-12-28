@@ -184,7 +184,7 @@ impl UiPointerState {
     }
 }
 
-/// Standard panel widths used by responsive layout math (`小地图_小.ini` Width=130).
+/// Standard panel widths used by responsive layout math (`tieu_dia_do_tieu.ini` Width=130).
 pub const MINIMAP_STRIP_W: f32 = 138.0; // 4px margin + 130px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
 pub const MINIMAP_TOP: f32 = 4.0;
@@ -483,7 +483,7 @@ pub struct ExclusivityParams<'w> {
     net: Res<'w, Net>,
     dialog: Res<'w, DialogState>,
     ui_state: ResMut<'w, InGameUiState>,
-    quest: ResMut<'w, QuestJournalState>,
+    quest: Option<ResMut<'w, QuestJournalState>>,
     p0: ResMut<'w, P0State>,
     inv: ResMut<'w, InventoryState>,
     shop: ResMut<'w, ShopState>,
@@ -520,7 +520,9 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         p.ui_state.inventory_open = true;
         p.ui_state.skills_open = false;
         p.ui_state.status_open = false;
-        p.quest.open = false;
+        if let Some(quest) = &mut p.quest {
+            quest.open = false;
+        }
         p.p0.auto.settings_open = false;
         if p.p0.datau.open {
             p.p0.datau.open = false;
@@ -556,7 +558,9 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         if !prev.trade {
             p.ui_state.skills_open = false;
             p.ui_state.skill_picker = None;
-            p.quest.open = false;
+            if let Some(quest) = &mut p.quest {
+                quest.open = false;
+            }
             p.p0.auto.settings_open = false;
             if p.p0.datau.open {
                 p.p0.datau.open = false;
@@ -581,7 +585,7 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
 
     *prev = ExclusivityPrev {
         status: p.ui_state.status_open,
-        quest: p.quest.open,
+        quest: p.quest.as_ref().is_some_and(|quest| quest.open),
         auto_settings: p.p0.auto.settings_open,
         datau: p.p0.datau.open,
         inventory: p.ui_state.inventory_open,
@@ -610,10 +614,10 @@ pub struct EscapeParams<'w> {
     wm: ResMut<'w, WorldMapState>,
     minimap: ResMut<'w, MinimapState>,
     p0: ResMut<'w, P0State>,
-    quest: ResMut<'w, QuestJournalState>,
+    quest: Option<ResMut<'w, QuestJournalState>>,
     friend: ResMut<'w, crate::friend_ui::FriendState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
-    rank: ResMut<'w, crate::rank_ui::RankState>,
+    rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -631,11 +635,11 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.shop.open
         || p.wm.open
         || p.minimap.expanded
-        || p.quest.open
+        || p.quest.as_ref().is_some_and(|quest| quest.open)
         || p.friend.open
         || p.team.panel_open
         || p.team.nearby_open
-        || p.rank.open;
+        || p.rank.as_ref().is_some_and(|rank| rank.open);
     if !any_open {
         return false;
     }
@@ -666,12 +670,16 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.shop.open = false;
     p.wm.open = false;
     p.minimap.expanded = false;
-    p.quest.open = false;
+    if let Some(quest) = &mut p.quest {
+        quest.open = false;
+    }
     p.friend.open = false;
     p.friend.context_menu = None;
     p.team.panel_open = false;
     p.team.nearby_open = false;
-    p.rank.open = false;
+    if let Some(rank) = &mut p.rank {
+        rank.open = false;
+    }
     true
 }
 
