@@ -77,7 +77,7 @@ fn run(
     extra: &[u32],
     roll: Option<f64>,
 ) -> String {
-    if crate::trade::is_trading(world, account) {
+    if world.modules.is_busy(account) {
         return "msg Không thể khảm nạm khi đang giao dịch!\nfail trading\n".into();
     }
     let mut view = match player_view(world, account) {
@@ -109,7 +109,7 @@ fn run(
         };
         // Another request may have used the items or the money while the script ran.
         // Lock order: accounts -> trades.
-        if role.stats.is_dead() || crate::trade::is_trading(world, account) {
+        if role.stats.is_dead() || world.modules.is_busy(account) {
             return "fail enchase_busy\n".into();
         }
         let changed = !outcome.removed.is_empty() || outcome.result.is_some() || outcome.paid != 0;

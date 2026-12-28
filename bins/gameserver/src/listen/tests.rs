@@ -47,7 +47,6 @@ fn admin_card_redeems_rewards_through_game_commands() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -301,7 +300,6 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -1192,7 +1190,6 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
         obstacles: HashMap::new(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -1469,7 +1466,7 @@ fn box_money_rejected_while_trading_377() {
         role.stats.cash = 1000;
         role.stats.store_cash = 500;
     }
-    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+    crate::module::trade::trades(&world).sessions.push(crate::module::trade::TradeSession {
         id: 1,
         requester: "acc".into(),
         target: "other".into(),
@@ -1765,13 +1762,13 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
 
     // 7. Trading blocks bindpotion, swapqpot, and clearqpot.
     {
-        let mut trades = world.trades.lock().unwrap();
-        trades.sessions.push(crate::trade::TradeSession {
+        let mut trades = crate::module::trade::trades(&world);
+        trades.sessions.push(crate::module::trade::TradeSession {
             id: 999,
             requester: "acc".to_string(),
             target: "other".to_string(),
             accepted: true,
-            offers: [crate::trade::Offer::default(), crate::trade::Offer::default()],
+            offers: [crate::module::trade::Offer::default(), crate::module::trade::Offer::default()],
             locked: [false, false],
             confirmed: [false, false],
             created_tick: 0,
@@ -1780,7 +1777,7 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
     assert!(run("bindpotion 4 1 1 6 14").contains("fail trading"));
     assert!(run("swapqpot 2 3").contains("fail trading"));
     assert!(run("clearqpot 2").contains("fail trading"));
-    world.trades.lock().unwrap().sessions.clear();
+    crate::module::trade::trades(&world).sessions.clear();
 }
 
 #[test]
@@ -1840,7 +1837,7 @@ fn a_ladder_query_returns_the_lines_of_one_board() {
 fn a_command_of_a_module_that_is_off_does_not_exist() {
     let Some(mut world) = world_with_role("acc") else { return };
     world.modules = Modules::default();
-    for line in ["ladder 2", "no_such_command"] {
+    for line in ["ladder 2", "trade 5", "trade_confirm", "no_such_command"] {
         assert_eq!(command(line, &mut Some("acc".to_string()), 1, &world), "fail unknown\n", "{line}");
         assert_eq!(command(line, &mut None, 1, &world), "fail unknown\n", "{line}");
     }
@@ -5039,7 +5036,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5174,7 +5170,6 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5759,7 +5754,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles,
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6022,7 +6016,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6240,7 +6233,7 @@ fn shop_sell_475_blocks_trading_lost_shop_and_cash_overflow() {
         role.open_shop_id = 7;
         role.open_shop_at = Some((role.world, role.x, role.y));
     }
-    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+    crate::module::trade::trades(&world).sessions.push(crate::module::trade::TradeSession {
         id: 1,
         requester: "acc_sell_guard".to_string(),
         target: "acc_sell_peer".to_string(),
@@ -6432,7 +6425,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6688,7 +6680,6 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6863,7 +6854,6 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         projectiles: Default::default(),

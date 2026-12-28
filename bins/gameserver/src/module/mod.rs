@@ -1,16 +1,21 @@
 //! Features that a pack can switch on and off. The engine knows them only through [`ServerModule`].
 
 pub(crate) mod ladder;
+pub(crate) mod trade;
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use jx_role::GoddessClient;
 
-use crate::listen::World;
+use crate::item::ItemInstance;
+use crate::listen::{Account, World};
 
 /// A command of a player who is logged in.
 pub(crate) struct Call<'a> {
+    pub account: &'a str,
+    pub name: &'a str,
     pub args: &'a [&'a str],
 }
 
@@ -33,6 +38,44 @@ pub(crate) trait ServerModule: Any + Send + Sync {
 
     /// Called once when the server starts with Goddess.
     fn start(&self, _goddess: &Arc<GoddessClient>) {}
+
+    fn tick(&self, _world: &World, _now: u64) {}
+
+    /// Called in each tick when the deaths of the tick are known. The caller holds `accounts`.
+    fn after_deaths(&self, _world: &World, _accounts: &mut HashMap<String, Account>) {}
+
+    /// A player killed this player. The caller holds `accounts`.
+    fn on_death(&self, _world: &World, _accounts: &mut HashMap<String, Account>, _account: &str) {}
+
+    /// The player went to another map. The caller holds `accounts`.
+    fn on_map_change(&self, _world: &World, _accounts: &mut HashMap<String, Account>, _account: &str) {}
+
+    /// The player leaves the game. The caller holds no lock.
+    fn on_leave(&self, _world: &World, _account: &str) {}
+
+    /// A busy player cannot use, move, sell or drop items. The caller can hold `accounts`.
+    fn is_busy(&self, _account: &str) -> bool {
+        false
+    }
+
+    /// Items of the player that are not in the bag now. They are saved with the bag.
+    fn held_items(&self, _account: &str) -> Vec<ItemInstance> {
+        Vec::new()
+    }
+
+    /// Text at the end of the answer to `status` of the admin socket. It starts with a space.
+    fn admin_status(&self) -> String {
+        String::new()
+    }
+
+    /// Commands of the admin socket that this module answers with `admin`.
+    fn admin_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn admin(&self, _command: &str) -> String {
+        UNKNOWN.to_string()
+    }
 }
 
 /// The answer to a command that does not exist, or that belongs to a module that is off.
@@ -40,7 +83,7 @@ const UNKNOWN: &str = "fail unknown\n";
 
 /// Every module of the server. This order is also the order in which they run.
 fn all() -> Vec<Box<dyn ServerModule>> {
-    vec![Box::new(ladder::LadderModule::default())]
+    vec![Box::new(ladder::LadderModule::default()), Box::new(trade::TradeModule::default())]
 }
 
 /// The modules that are on.
@@ -74,15 +117,70 @@ impl Modules {
         }
     }
 
+    pub fn tick(&self, world: &World, now: u64) {
+        for module in &self.0 {
+            module.tick(world, now);
+        }
+    }
+
+    pub fn after_deaths(&self, world: &World, accounts: &mut HashMap<String, Account>) {
+        for module in &self.0 {
+            module.after_deaths(world, accounts);
+        }
+    }
+
+    pub fn on_death(&self, world: &World, accounts: &mut HashMap<String, Account>, account: &str) {
+        for module in &self.0 {
+            module.on_death(world, accounts, account);
+        }
+    }
+
+    pub fn on_map_change(&self, world: &World, accounts: &mut HashMap<String, Account>, account: &str) {
+        for module in &self.0 {
+            module.on_map_change(world, accounts, account);
+        }
+    }
+
+    pub fn on_leave(&self, world: &World, account: &str) {
+        for module in &self.0 {
+            module.on_leave(world, account);
+        }
+    }
+
+    pub fn is_busy(&self, account: &str) -> bool {
+        self.0.iter().any(|module| module.is_busy(account))
+    }
+
+    pub fn held_items(&self, account: &str) -> Vec<ItemInstance> {
+        self.0.iter().flat_map(|module| module.held_items(account)).collect()
+    }
+
+    #[cfg(unix)]
+    pub fn admin_status(&self) -> String {
+        self.0.iter().map(|module| module.admin_status()).collect()
+    }
+
+    /// The names of the admin commands, each with a space after it.
+    #[cfg(unix)]
+    pub fn admin_help(&self) -> String {
+        self.0.iter().flat_map(|module| module.admin_commands()).map(|name| format!("{name} ")).collect()
+    }
+
+    #[cfg(unix)]
+    pub fn admin(&self, command: &str) -> Option<String> {
+        let module = self.0.iter().find(|module| module.admin_commands().contains(&command))?;
+        Some(module.admin(command))
+    }
+
     /// Answers a line that is not a command of the engine.
     pub fn command(&self, world: &World, name: &str, account: Option<&str>, args: &[&str]) -> String {
         let Some(module) = self.0.iter().find(|module| module.commands().contains(&name)) else {
             return UNKNOWN.to_string();
         };
-        if account.is_none() {
+        let Some(account) = account else {
             return "fail login first\n".to_string();
-        }
-        module.command(world, &Call { args })
+        };
+        module.command(world, &Call { account, name, args })
     }
 
     /// The modules of the pack `jx`.
