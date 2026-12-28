@@ -35,6 +35,7 @@ mod lua_vm;
 mod map_rules;
 mod map_spawns;
 mod mission;
+mod module;
 mod pak_overlay;
 mod pk;
 mod player;
@@ -69,6 +70,7 @@ use std::process::ExitCode;
 use jx_data::{DataRoot, Layer, Pack, Start};
 
 use crate::boot::{boot, print_report};
+use crate::module::Modules;
 use crate::region::load_all;
 
 /// Starts the server with the arguments of the program, and returns when it stops.
@@ -135,7 +137,7 @@ pub fn run() -> ExitCode {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let (root, start) = match open_data(&data, pack_dir.as_deref()) {
+    let (root, start, modules) = match open_data(&data, pack_dir.as_deref()) {
         Ok(opened) => opened,
         Err(err) => {
             eprintln!("gameserver: {err}");
@@ -158,24 +160,25 @@ pub fn run() -> ExitCode {
     let npcs: usize = maps.iter().map(|map| map.npcs.len()).sum();
     println!("loaded {} maps, {cells} cells, {npcs} npcs", maps.len());
     let _ = std::io::stdout().flush();
-    if let Err(err) = listen::serve(port, root, &maps, start, player_tables, goddess_addr, bishop_addr, public_host) {
+    if let Err(err) = listen::serve(port, root, &maps, start, modules, player_tables, goddess_addr, bishop_addr, public_host) {
         eprintln!("gameserver: {err}");
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
 }
 
-/// The data folder with the layers of the pack on top of it, and the start place of the pack.
+/// The data folder with the layers of the pack on top of it, the start place and the modules of the pack.
 /// Without a pack in the arguments, it is the original game.
-fn open_data(data: &str, pack_dir: Option<&str>) -> Result<(DataRoot, Start), Box<dyn std::error::Error>> {
+fn open_data(data: &str, pack_dir: Option<&str>) -> Result<(DataRoot, Start, Modules), Box<dyn std::error::Error>> {
     let pack = match pack_dir {
         Some(dir) => Pack::open(dir)?,
         None => Pack::open(jx_data::original_pack_dir())?,
     };
     println!("pack {}: {}", pack.id, pack.name);
+    let modules = Modules::of_pack(&pack.modules).map_err(|err| format!("pack {}: {err}", pack.id))?;
     let mut layers = pack.server;
     layers.push(Layer { dir: data.into(), ..Layer::default() });
-    Ok((DataRoot::open_layers(layers)?, pack.start))
+    Ok((DataRoot::open_layers(layers)?, pack.start, modules))
 }
 
 #[cfg(test)]

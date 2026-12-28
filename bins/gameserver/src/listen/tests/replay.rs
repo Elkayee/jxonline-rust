@@ -59,7 +59,11 @@ fn play(run: u8) -> String {
     let mut world = new_real_test_world(crate::simbot::SimbotHost::from_config_path(config), &[53]);
     *world.simbot.get_mut().unwrap() = None;
     world.admin_card_accounts = HashSet::from(["an".to_string()]);
-    *world.ladder.lock().unwrap() = vec![vec![LadderEntry { name: "Đầu Bảng".into(), value: 90 }]];
+    world
+        .modules
+        .get::<crate::module::ladder::LadderModule>()
+        .unwrap()
+        .set(vec![vec![jx_role::LadderEntry { name: "Đầu Bảng".into(), value: 90 }]]);
 
     let mut players = [player(&world, 1), player(&world, 2)];
     let mut fx = NpcFx::default();

@@ -179,7 +179,7 @@ impl ScenarioWorld {
             push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
-            ladder: Default::default(),
+            modules: crate::module::Modules::of_jx(),
             save_tx: None,
             tickets: Default::default(),
             online_count: Default::default(),
