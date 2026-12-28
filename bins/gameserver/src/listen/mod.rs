@@ -931,8 +931,6 @@ pub(crate) struct World {
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
     pub(crate) obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    /// Server-authoritative player trade sessions.
-    pub(crate) trades: Mutex<crate::trade::TradeManager>,
     /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
@@ -1063,7 +1061,6 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
         obstacles: HashMap::new(),
-        trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(missions),
         projectiles: Mutex::new(Vec::new()),
@@ -1259,7 +1256,7 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
             }
         }
     }
-    crate::trade::close_for_dead_players_locked(world, &mut accounts, "dead");
+    world.modules.after_deaths(world, &mut accounts);
     crate::pk::tick(&mut accounts, now);
     let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
     for (acct_name, acc) in accounts.iter_mut() {
@@ -1286,7 +1283,7 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
         combat_tick::spawn_npc_skill_missiles(world, &cast, 0, now);
     }
     tick_missiles(world, now);
-    crate::trade::tick(world, now);
+    world.modules.tick(world, now);
     crate::team::tick(world, now);
     tick_player_timers_and_missions(world, now);
     #[cfg(feature = "simbot")]
@@ -1445,7 +1442,6 @@ pub fn serve(
         repair_params,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
         npc_script_params: Default::default(),
@@ -1551,7 +1547,7 @@ fn save_role_sync(world: &World, data: RoleData, unlock: bool) -> Result<(), Str
     rrx.recv().map_err(|_| "saver worker dropped reply".to_string())?
 }
 
-fn save_account_snapshot(world: &World, acct_name: &str) {
+pub(crate) fn save_account_snapshot(world: &World, acct_name: &str) {
     if world.save_tx.is_none() {
         return;
     }
@@ -1564,8 +1560,8 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
             .map(|r| r.to_role_data(acct_name))
     };
     if let Some(mut data) = data {
-        // Include items currently held in trade escrow so a crash never deletes them.
-        let escrowed = crate::trade::escrowed_items_for(world, acct_name);
+        // Include the items that a module holds, such as a trade, so a crash never deletes them.
+        let escrowed = world.modules.held_items(acct_name);
         if !escrowed.is_empty() {
             data.bag.extend(escrowed.iter().map(item_to_data));
         }
@@ -1577,7 +1573,7 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
 /// Items of `acct` that lie in an open trade, in the save format.
 #[cfg(feature = "simbot")]
 pub(crate) fn escrowed_data(world: &World, acct: &str) -> Vec<ItemData> {
-    crate::trade::escrowed_items_for(world, acct).iter().map(item_to_data).collect()
+    world.modules.held_items(acct).iter().map(item_to_data).collect()
 }
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
@@ -1592,7 +1588,7 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
             return;
         }
     }
-    crate::trade::close_for_player(world, acct_name, "disconnected");
+    world.modules.on_leave(world, acct_name);
     crate::team::leave_party(world, acct_name);
     let left_missions = world
         .missions

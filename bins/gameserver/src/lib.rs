@@ -47,7 +47,6 @@ mod replenish;
 mod simbot;
 mod social;
 mod team;
-mod trade;
 mod region;
 #[cfg(test)]
 mod sect_room_tests;

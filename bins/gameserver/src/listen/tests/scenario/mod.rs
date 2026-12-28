@@ -200,7 +200,6 @@ impl ScenarioWorld {
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
             obstacles,
-            trades: Default::default(),
             teams: Default::default(),
             missions: Default::default(),
             npc_script_params: Default::default(),
