@@ -407,3 +407,26 @@ pub(super) fn sync_world_transition_fight_state(
     None
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Trap trong file bản đồ lưu mã băm của đường dẫn gốc, nên tên trên đĩa không được làm đổi mã.
+    #[test]
+    fn trap_ids_come_from_the_original_names() {
+        let new = r"\script\luong_ho_khu\ba_lang_huyen\trap\a.lua";
+        let old = jx_data::ten_file::to_original(new);
+        assert_ne!(old, new);
+        for (case, on_disk) in [("old", old.as_ref()), ("new", new)] {
+            let dir = std::env::temp_dir().join(format!("jx-trap-ids-{case}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let file = dir.join(on_disk.trim_start_matches('\\').replace('\\', "/"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "function main() end").unwrap();
+            let root = DataRoot::open(&dir).unwrap();
+            // Mã băm GBK của đường dẫn gốc, tính bằng một chương trình khác.
+            assert_eq!(index_trap_scripts(&root), HashMap::from([(0xfb37_0eab, new.to_string())]), "{case}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
