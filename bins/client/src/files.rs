@@ -350,7 +350,8 @@ impl FilesInner {
 
     /// `path/name.png` with `path/name.ron` takes the place of `path/name.spr`.
     fn sheet(&self, vpath: &str) -> Option<Result<Spr, String>> {
-        let ron_path = sheet_of(vpath)?;
+        // By the key: a map file can name the sprite with its original name.
+        let ron_path = sheet_of(&key(vpath))?;
         self.find(&ron_path)?;
         let ron = self.text(&ron_path)?;
         let png = self.read(&format!("{}png", ron_path.strip_suffix("ron")?));
@@ -502,6 +503,8 @@ mod tests {
             ("low/spr/old.ron", ron),
             ("low/spr/old.png", &picture),
             ("low/spr/half.ron", ron),
+            ("low/spr/tuyet_thach.ron", ron),
+            ("low/spr/tuyet_thach.png", &picture),
         ] {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -518,6 +521,7 @@ mod tests {
         assert!(files.exists("spr/new.spr") && files.spr("spr/new.spr").is_some());
         assert!(files.spr("spr/old.spr").is_none(), "the upper layer wins, and its file is not complete");
         assert!(files.spr("spr/half.spr").is_none(), "the PNG file is missing");
+        assert!(files.spr(r"\spr\雪石.spr").is_some(), "a map file names the sprite with its original name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
