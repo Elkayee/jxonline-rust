@@ -19,6 +19,9 @@ pub fn coordinates(text: &str) -> Vec<TextCoord> {
         let paren = b[i] == b'(';
         if paren {
             i += 1;
+            while i < b.len() && b[i] == b' ' {
+                i += 1;
+            }
         }
         let a = i;
         while i < b.len() && b[i].is_ascii_digit() {
@@ -70,7 +73,10 @@ pub fn coordinates(text: &str) -> Vec<TextCoord> {
             let slash = sep == Some(b'/');
             let context = normalize_map(&text[..start]);
             let tail_words: Vec<&str> = context.split_whitespace().rev().take(4).collect();
-            let tail = tail_words.into_iter().rev().collect::<Vec<_>>().join(" ");
+            let tail = format!(
+                " {} ",
+                tail_words.into_iter().rev().collect::<Vec<_>>().join(" ")
+            );
             let counter = [
                 "cap",
                 "cap nhiem vu",
@@ -88,7 +94,7 @@ pub fn coordinates(text: &str) -> Vec<TextCoord> {
                 "noi luc",
             ]
             .iter()
-            .any(|s| tail.ends_with(s) || tail.contains(&format!(" {s} ")));
+            .any(|s| tail.contains(&format!(" {s} ")));
             if boundary
                 && x > 0
                 && y > 0
@@ -231,17 +237,20 @@ pub fn map_before_normalized(
     normalized_names: &[(i32, String)],
 ) -> Option<i32> {
     let before = &text[..at];
-    let scope = if format!(" {}", normalize_map(before)).contains(" cua vao ") {
-        // The indoor name identifies the destination of the door, not the
-        // map containing the coordinates. Never fall back to it when the
-        // outdoor label after ':' is unknown or missing.
-        let Some((heading, outdoor)) = before.rsplit_once(':') else {
-            return None;
-        };
-        if !format!(" {}", normalize_map(heading)).contains(" cua vao ") {
-            return None;
+    let has_cua_vao = format!(" {} ", normalize_map(before)).contains(" cua vao ");
+    let scope = if has_cua_vao {
+        // When formatted as "Cửa vào <indoor>: <outdoor> (x, y)", only the
+        // outdoor side after ':' identifies the map containing the coordinates.
+        // Never fall back to the indoor name when the outdoor label is unknown.
+        if let Some((heading, outdoor)) = before.rsplit_once(':') {
+            if format!(" {} ", normalize_map(heading)).contains(" cua vao ") {
+                outdoor
+            } else {
+                before
+            }
+        } else {
+            before
         }
-        outdoor
     } else {
         before
     };
@@ -259,6 +268,25 @@ pub fn map_before_normalized(
                 matches.push((pos, name.len(), *id));
             }
         }
+    }
+    // Without a colon after "cửa vào", exclude only map names standing directly
+    // after "cửa vào" (and any sub-matches inside them), so later or earlier
+    // outer map names in the sentence still resolve normally.
+    let doorway_spans: Vec<(usize, usize)> = matches
+        .iter()
+        .filter(|&&(pos, _, _)| {
+            let head = prefix[..pos].trim_end();
+            head == "cua vao" || head.ends_with(" cua vao")
+        })
+        .map(|&(pos, len, _)| (pos, pos + len))
+        .collect();
+    if !doorway_spans.is_empty() {
+        matches.retain(|&(pos, len, _)| {
+            let end = pos + len;
+            !doorway_spans
+                .iter()
+                .any(|&(d_start, d_end)| pos >= d_start && end <= d_end)
+        });
     }
     matches.sort_unstable_by_key(|&(pos, len, _)| std::cmp::Reverse((pos + len, len)));
     let &(pos, len, id) = matches.first()?;
@@ -306,6 +334,7 @@ mod tests {
         assert_eq!(coordinates("Đi tới (213,189). Sau đó 203/198.").len(), 2);
         for s in [
             "(-182,195)",
+            "( -182,195)",
             "(182,195",
             "(2147483648,195)",
             "12.203/198",
@@ -313,6 +342,20 @@ mod tests {
         ] {
             assert!(coordinates(s).is_empty(), "{s}");
         }
+        assert_eq!(
+            coordinates("Tại đại sảnh ( 508, 322) , gặp Đường Cừu")
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>(),
+            [(508, 322)]
+        );
+        assert_eq!(
+            coordinates("Gặp Đường Bất Nhiễm ở từ đường ( 514, 318)")
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>(),
+            [(514, 318)]
+        );
     }
     #[test]
     fn attached_parentheses_and_overlapping_map_names() {
@@ -343,6 +386,7 @@ mod tests {
             "Đánh Mộc Nhân luyện công (49/50)",
             "Đã giết 45/100 quái",
             "Đã giết 120/200 quái",
+            "Đã giết sơn tặc 120/200",
         ] {
             assert!(coordinates(s).is_empty(), "should ignore counter: {s}");
         }
@@ -358,10 +402,14 @@ mod tests {
     #[test]
     fn cave_word_order_and_room_qualifiers() {
         let names = vec![
+            (41, "Phục Ngưu Sơn Tây".into()),
+            (42, "Thiên Tâm động".into()),
             (45, "Thiên Nhẫn giáo".into()),
             (49, "Thiên Nhẫn Giáo tầng 3".into()),
             (59, "Thiên Vương bang".into()),
             (60, "Tiền điện".into()),
+            (78, "Tương Dương".into()),
+            (79, "Mật đạo Nha môn Tương Dương".into()),
             (194, "Kim Quang động".into()),
         ];
         let cave = "bọn Sơn Phỉ tại Động Kim Quang (197/194)";
@@ -377,6 +425,29 @@ mod tests {
 
         let bed = "Tại Tẩm cung Thiên Vương bang (223, 196)";
         assert_eq!(map_before(bed, bed.find('(').unwrap(), &names), Some(59));
+
+        // "cửa vào" without ':' only excludes map names right after "cửa vào",
+        // preserving outer map names later or earlier in the sentence.
+        let yanghu = "Tại cửa vào điện Đông Thiên của Thiên Vương bang gặp Dương Hồ (218, 198)";
+        assert_eq!(map_before(yanghu, yanghu.find('(').unwrap(), &names), Some(59));
+
+        let front_door = "Tại cửa vào Tiền điện của Thiên Vương bang (201, 198)";
+        assert_eq!(
+            map_before(front_door, front_door.find('(').unwrap(), &names),
+            Some(59)
+        );
+
+        let wudang90 = "Phục Ngưu Sơn Tây: cửa vào Thiên Tâm động (190, 200)";
+        assert_eq!(
+            map_before(wudang90, wudang90.find('(').unwrap(), &names),
+            Some(41)
+        );
+
+        let sub_door = "Cửa vào Mật đạo Nha môn Tương Dương(210,195)";
+        assert_eq!(
+            map_before(sub_door, sub_door.find('(').unwrap(), &names),
+            None
+        );
 
         // Underground floor qualifier resolves to the matching floor map (49), not outer map (45).
         let floor3 = "Tại tầng hầm thứ 3 của Thiên Nhẫn giáo gặp Hoàn Nhan Tuyết Y (213, 201)";

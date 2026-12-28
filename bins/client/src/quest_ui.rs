@@ -9,7 +9,7 @@ use crate::bitmap_font::BitmapText;
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    HudActions, UiBlocker, BG_CLOSE, BG_PANEL, BORDER_GOLD, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED,
+    HudActions, UiBlocker, BG_CLOSE, BG_PANEL, BORDER_GOLD, TEXT_GOLD, TEXT_MUTED,
 };
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
@@ -238,28 +238,36 @@ fn inside_bounds(x: i32, y: i32, bounds: Option<(f32, f32, f32, f32)>) -> bool {
 }
 
 fn map_names(files: &Files) -> Vec<(i32, String)> {
-    let mut names = Vec::new();
+    let mut explicit_names = Vec::new();
+    let mut path_names = Vec::new();
     if let Some(text) = files.text("settings/MapList.ini") {
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
             let key = key.trim().to_ascii_lowercase();
+            let is_name_key = key.ends_with("_name");
             let id = key.strip_suffix("_name").unwrap_or(&key).parse::<i32>();
             let Ok(id) = id else { continue };
             let raw = value.trim().rsplit(['\\', '/']).next().unwrap_or("");
+            let bucket = if is_name_key {
+                &mut explicit_names
+            } else {
+                &mut path_names
+            };
             for name in [
                 raw.to_string(),
                 crate::minimap::display_map_name_str(raw),
                 crate::vi::map_name(raw),
             ] {
                 if !name.is_empty() {
-                    names.push((id, name));
+                    bucket.push((id, name));
                 }
             }
         }
     }
-    names
+    explicit_names.extend(path_names);
+    explicit_names
 }
 
 fn coord_targets(text: &str, waypoints: &[Waypoint], ctx: &CoordContext) -> Vec<QuestCoordButton> {
@@ -1227,6 +1235,100 @@ mod tests {
         let out_of_room = coord_targets("Gặp Đường Nhàn tại ám khí phòng (504, 317)", &[], &room_ctx);
         assert_eq!(out_of_room.len(), 1);
         assert_eq!(out_of_room[0].world, None);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn real_lua_add_notes_resolve_with_client_maplist() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let names = map_names(&files);
+
+        // Standing on Thiên Vương Bang (59)
+        let tw_ctx = CoordContext {
+            world: 59,
+            names: names.clone(),
+            bounds: Some((150.0 * 256.0, 150.0 * 512.0, 260.0 * 256.0, 240.0 * 512.0)),
+        };
+        for note in [
+            "Tại tiền điện Thiên Vương bang (201, 198) gặp Vương Hựu",
+            "Tại Tẩm cung Thiên Vương bang (223, 196) gặp Dương Anh",
+            "Tại cửa vào điện Đông Thiên của Thiên Vương bang gặp Dương Hồ (218, 198)",
+        ] {
+            let targets = coord_targets(note, &[], &tw_ctx);
+            assert_eq!(targets.len(), 1, "{note}");
+            assert_eq!(targets[0].world, Some(59), "{note}");
+        }
+
+        // Thiên Nhẫn tầng 3 (49)
+        let tr = coord_targets(
+            "Tại tầng hầm thứ 3 của Thiên Nhẫn giáo gặp Phong Đường Đường chủ Hoàn Nhan Tuyết Y (213, 201)",
+            &[],
+            &tw_ctx,
+        );
+        assert_eq!(tr.len(), 1);
+        assert_eq!(tr[0].world, Some(49));
+
+        // Động Kim Quang (4) & Kiếm Các Tây Bắc (3)
+        let kq = coord_targets(
+            "đối thoại với thôn dân, quyết định đến thảo phạt bọn Sơn Phỉ tại Động Kim Quang (197/194), đoạt lại tài vật.",
+            &[],
+            &tw_ctx,
+        );
+        assert_eq!(kq.len(), 1);
+        assert_eq!(kq[0].world, Some(4));
+        assert_eq!(kq[0].map_name, "Kim Quang động");
+
+        let kc = coord_targets(
+            "Dược liệu bị cướp, đại hiệp nhất định phải đến Kiếm Các Tây Bắc (119/243) đánh bại đạo tặc.",
+            &[],
+            &tw_ctx,
+        );
+        assert_eq!(kc.len(), 1);
+        assert_eq!(kc[0].world, Some(3));
+
+        // Đường Môn notes with space after '('
+        let tm_ctx = CoordContext {
+            world: 25,
+            names: names.clone(),
+            bounds: Some((450.0 * 256.0, 280.0 * 512.0, 560.0 * 256.0, 360.0 * 512.0)),
+        };
+        let tm1 = coord_targets(
+            "Tại đại sảnh ( 508, 322) , gặp Đường Cừu, nhận nhiệm vụ xuất sư",
+            &[],
+            &tm_ctx,
+        );
+        assert_eq!(tm1.len(), 1);
+        assert_eq!(tm1[0].coord, (508, 322));
+        assert_eq!(tm1[0].world, Some(25));
+
+        let tm2 = coord_targets(
+            "Gặp Đường Bất Nhiễm ở từ đường ( 514, 318) , nhận nhiệm vụ Hỏa Khí Phổ",
+            &[],
+            &tm_ctx,
+        );
+        assert_eq!(tm2.len(), 1);
+        assert_eq!(tm2[0].coord, (514, 318));
+        assert_eq!(tm2[0].world, Some(25));
+
+        // Nga Mi phái (13)
+        let em = coord_targets(
+            "ở gần hậu đường Nga Mi phái (242, 305) gặp Mục Vân Tư",
+            &[],
+            &tw_ctx,
+        );
+        assert_eq!(em.len(), 1);
+        assert_eq!(em[0].world, Some(13));
+
+        // Room notes when standing inside the room: out-of-bounds doorway coord becomes None.
+        let room_ctx = CoordContext {
+            world: 29,
+            names,
+            bounds: Some((195.0 * 256.0, 195.0 * 512.0, 205.0 * 256.0, 205.0 * 512.0)),
+        };
+        let amkhi = coord_targets("Gặp Đường Nhàn tại ám khí phòng (504, 317)", &[], &room_ctx);
+        assert_eq!(amkhi.len(), 1);
+        assert_eq!(amkhi[0].world, None);
     }
 
     #[test]
