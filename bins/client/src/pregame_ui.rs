@@ -1497,11 +1497,12 @@ fn role_clip<'a>(
         .as_ref()
 }
 
-/// `KUiSelPlayer::GetRoleImageName`.
+/// `KUiSelPlayer::GetRoleImageName`. The prefix of the `.ini` is a part of the original file name,
+/// so the name is put together with the original parts before it is converted.
 fn role_sprite(prefix: &str, series: u8, sex: i32, pose: u8) -> String {
-    let series = ["kim", "moc", "thuy", "hoa", "tho"][series.min(4) as usize];
-    let sex = if sex != 0 { "nu" } else { "nam" };
-    format!("{prefix}_{series}_{sex}_{pose}.spr")
+    let series = ["金", "木", "水", "火", "土"][series.min(4) as usize];
+    let sex = if sex != 0 { "女" } else { "男" };
+    jx_data::ten_file::to_new(&format!("{prefix}_{series}_{sex}_{pose}.spr")).into_owned()
 }
 
 fn show_frame(
@@ -1536,6 +1537,8 @@ mod tests {
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_picture_the_layouts_name_loads_from_the_bundled_data() {
         let files = files();
+        let sections = parse_ini(&files.text(r"\Ui\ui3\UiSelPlayer.ini").unwrap());
+        let prefix = sections.iter().find(|s| s.name == "SelRole").and_then(|s| s.str("PlayerImgPrefix")).unwrap();
         let layouts = [
             "UiInit", "UiLoginBg", "UiLogin", "UiSelServer", "UiSelPlayer", "UiConnectInfo", "UiPlayerBar",
             "UiHeaderControlBar", "UiToolsControlBar", "UiSkillTree", "dan_xuat_thuyet_minh_van_tu", "UiPubLicSetting",
@@ -1560,7 +1563,7 @@ mod tests {
             for sex in 0..2 {
                 let (series, sex) = normalize_series_sex(series, sex);
                 for pose in 0..3 {
-                    let path = role_sprite(r"\Spr\Ui3\dang_nhap_gioi_dien\tuyen_ton_dang_nhan_vat\giac_sac", series, sex, pose);
+                    let path = role_sprite(prefix, series, sex, pose);
                     assert!(files.spr(&path).is_some(), "{path}");
                 }
             }
