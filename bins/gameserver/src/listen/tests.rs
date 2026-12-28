@@ -42,6 +42,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -293,6 +294,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates,
         repair_params: Default::default(),
@@ -1182,18 +1184,19 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         default_revive: HashMap::new(),
         npcs: Mutex::new(Vec::new()),
         map_objs: Vec::new(),
+        late_maps: None,
         item_catalog,
         repair_params: Default::default(),
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        obstacles: HashMap::new(),
+        obstacles: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
-        traps: HashMap::new(),
+        traps: Default::default(),
         trap_scripts: HashMap::new(),
         map_rules: MapRules::of_jx(),
-        safe_zones: HashMap::new(),
+        safe_zones: Default::default(),
         toggle_gate_tids: HashSet::new(),
     }
 }
@@ -2247,7 +2250,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
     let Some(world) = world_with_role("acc") else { return };
-    let Some(&(_, rx, ry)) = world.obstacles.keys().find(|(w, _, _)| *w == 53) else {
+    let Some(&(_, rx, ry)) = world.obstacles.ready.keys().find(|(w, _, _)| *w == 53) else {
         return;
     };
     let (px, py) = (rx * 512 + 256, ry * 1024 + 512);
@@ -2269,7 +2272,7 @@ fn world_for_missiles() -> Option<World> {
     for rx in 0..4 {
         for ry in 0..2 {
             world
-                .obstacles
+                .obstacles.ready
                 .insert((53, rx, ry), Box::new([0; 16 * 32]));
         }
     }
@@ -5024,6 +5027,7 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -5155,6 +5159,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -5736,12 +5741,13 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
-        obstacles,
+        obstacles: obstacles.into(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5995,6 +6001,7 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6401,6 +6408,7 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6653,6 +6661,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
             ]
         }),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6824,6 +6833,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
             ]
         }),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),

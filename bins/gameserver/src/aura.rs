@@ -2,9 +2,10 @@
 //! & `m_ActiveAuraID -> GetChildSkillId() -> Cast()`, reading skill/script parameters
 //! from `Skills.txt` + Lua level scripts rather than hardcoding per-skill IDs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::combat::{in_skill_cells, NpcDeathEvent, NpcInstance, NpcState, SKILL_CELL_SIZE};
+use crate::late_maps::{Lookup, SafeCells};
 use crate::listen::Account;
 use crate::player::{PlayerTables, SkillDef, SkillElement};
 
@@ -287,7 +288,7 @@ pub fn tick_auras(
     now: u64,
     root: &jx_data::DataRoot,
     tables: &PlayerTables,
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
     pk_kills: &mut Vec<(String, String)>,
@@ -679,6 +680,7 @@ pub(crate) fn apply_aura_buff_now(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::collections::HashSet;
     use crate::combat::NpcGoldTemplateTable;
     use crate::listen::Role;
     use crate::player::CharacterStats;

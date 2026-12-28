@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use jx_role::{faction_id_from_str, starter_role_data};
 use jx_simbot::{ArchetypeConfig, BotProfile};
 
+use crate::late_maps::Lookup;
 use crate::item::{equip_slots_for_detail, ITEM_GENRE_EQUIP};
 use crate::listen::{Role, World};
 use crate::player::StatKind;

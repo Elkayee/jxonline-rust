@@ -72,6 +72,10 @@ impl ServerModule for QuestGuideModule {
         format!("{}ok quests\n", self.status_lines(role))
     }
 
+    fn needs_all_maps(&self) -> bool {
+        true
+    }
+
     fn load(&self, data: &WorldData) {
         self.index.get_or_init(|| {
             QuestGuideIndex::build(data.root, data.maps, data.npcs, data.trap_scripts, data.map_names.clone())

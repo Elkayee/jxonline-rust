@@ -75,6 +75,11 @@ pub(crate) trait ServerModule: Any + Send + Sync {
         &[]
     }
 
+    /// True when the module cannot work with maps that open late.
+    fn needs_all_maps(&self) -> bool {
+        false
+    }
+
     /// Called once when the server starts. Without Goddess the characters live only in memory.
     fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {}
 
@@ -210,6 +215,10 @@ impl Modules {
         for module in &self.0 {
             module.start(goddess);
         }
+    }
+
+    pub fn need_all_maps(&self) -> bool {
+        self.0.iter().any(|module| module.needs_all_maps())
     }
 
     pub fn load(&self, data: &WorldData) {

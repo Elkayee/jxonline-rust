@@ -31,6 +31,8 @@ pub struct FilesInner {
     index: HashMap<String, PathBuf>,
     /// Files that an upper layer takes away from the lower ones, the `.pak` files included.
     hidden: HashSet<String>,
+    /// Tables of upper layers whose rows come after the rows of the lower ones, the highest first.
+    added: HashMap<String, Vec<PathBuf>>,
     pak_loose: HashMap<String, PathBuf>,
     paks: Vec<Mutex<PakFile>>,
     pak_id_map: HashMap<u32, usize>,
@@ -174,13 +176,19 @@ impl Files {
     fn mount(upper: &[Layer], root: &Path, pak_root: Option<&Path>) -> Self {
         let mut index = HashMap::new();
         let mut hidden = HashSet::new();
+        let mut added: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for layer in upper {
             let files = files_in(&layer.dir);
             // A `.spr` file of this layer also wins over a RON file of the lower layers.
             let covered: Vec<String> = files.iter().filter_map(|(key, _)| sheet_of(key)).collect();
             for (key, path) in files {
-                if !hidden.contains(&key) {
-                    index.entry(key).or_insert(path);
+                if hidden.contains(&key) || index.contains_key(&key) {
+                    continue;
+                }
+                if layer.add.contains(&key) {
+                    added.entry(key).or_default().push(path);
+                } else {
+                    index.insert(key, path);
                 }
             }
             hidden.extend(layer.hide.iter().cloned());
@@ -253,6 +261,7 @@ impl Files {
             root: root.to_path_buf(),
             index,
             hidden,
+            added,
             pak_loose,
             paks,
             pak_id_map,
@@ -290,7 +299,7 @@ impl FilesInner {
 
     pub fn exists(&self, vpath: &str) -> bool {
         let k = key(vpath);
-        if self.index.contains_key(&k) || sheet_of(&k).is_some_and(|ron| self.index.contains_key(&ron)) {
+        if self.index.contains_key(&k) || self.added.contains_key(&k) || sheet_of(&k).is_some_and(|ron| self.index.contains_key(&ron)) {
             return true;
         }
         if self.hidden.contains(&k) {
@@ -317,6 +326,20 @@ impl FilesInner {
     }
 
     pub fn read(&self, vpath: &str) -> Option<Vec<u8>> {
+        let table = self.read_highest(vpath);
+        let Some(added) = self.added.get(&key(vpath)) else {
+            return table;
+        };
+        let mut added = added.iter().rev().filter_map(|path| std::fs::read(path).ok());
+        let table = table.or_else(|| added.next())?;
+        added
+            .try_fold(table, |table, rows| jx_data::add_rows(vpath, &table, &rows))
+            .map_err(|err| warn!("{err}"))
+            .ok()
+    }
+
+    /// The file of the highest layer that has it, without the rows of `added`.
+    fn read_highest(&self, vpath: &str) -> Option<Vec<u8>> {
         let k = key(vpath);
         if let Some(p) = self.index.get(&k) {
             if let Ok(b) = std::fs::read(p) {
@@ -466,7 +489,7 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let hide = ["settings/goods.txt", "maps/town/v_001/003_region_c.dat"].map(String::from).into();
-        let files = Files::mount(&[Layer { dir: dir.join("top"), hide }], &dir.join("low"), None);
+        let files = Files::mount(&[Layer { dir: dir.join("top"), hide, ..Default::default() }], &dir.join("low"), None);
         (dir, files)
     }
 
@@ -476,6 +499,28 @@ mod tests {
         assert!(files.text("settings/MapList.ini").unwrap().contains("Cave"));
         assert!(!files.exists(r"\settings\goods.txt"));
         assert!(files.read(r"\settings\goods.txt").is_none() && files.find("settings/goods.txt").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_layer_adds_rows_to_a_table_below_it() {
+        let dir = std::env::temp_dir().join(format!("jx-client-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in [
+            ("top/settings/a.txt", "Name\nB\n"),
+            ("top/settings/own.txt", "Name\nC\n"),
+            ("low/settings/A.txt", "Name\tLevel\nA\t1\n"),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let add = ["settings/a.txt", "settings/own.txt"].map(String::from).into();
+        let top = Layer { dir: dir.join("top"), add, ..Default::default() };
+        let files = Files::mount(&[top], &dir.join("low"), None);
+        assert_eq!(files.text(r"\settings\a.txt").unwrap(), "Name\tLevel\nA\t1\r\nB\t\r\n");
+        assert_eq!(files.text("settings/own.txt").unwrap(), "Name\nC\n");
+        assert!(files.exists("settings/own.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -510,7 +555,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
-        let files = Files::mount(&[Layer { dir: dir.join("top"), hide: Default::default() }], &dir.join("low"), None);
+        let files = Files::mount(&[Layer { dir: dir.join("top"), ..Default::default() }], &dir.join("low"), None);
 
         let wolf = files.spr(r"\Spr\Wolf.spr").unwrap();
         assert_eq!((wolf.width, wolf.height, wolf.frames.len(), wolf.ref_spot()), (1, 1, 2, (1, 0)));

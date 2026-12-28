@@ -193,12 +193,13 @@ impl ScenarioWorld {
             default_revive: Default::default(),
             npcs: Default::default(),
             map_objs: Default::default(),
+            late_maps: None,
             gold_templates: Default::default(),
             npc_templates: Default::default(),
             repair_params: Default::default(),
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
-            obstacles,
+            obstacles: obstacles.into(),
             teams: Default::default(),
             missions: Default::default(),
             npc_script_params: Default::default(),
@@ -693,7 +694,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
             obs.insert((53, rx, ry), Box::new([0u8; 16 * 32]));
         }
     }
-    sc.world.obstacles.extend(obs.clone());
+    sc.world.obstacles.ready.extend(obs.clone());
     let safe = HashMap::new();
     let leaders = HashMap::new();
     let next_uid = AtomicU32::new(1);
@@ -1276,6 +1277,8 @@ fn scenario_friend_social_system_727() {
 }
 
 mod cuiyan;
+mod late_maps;
+mod pack_scripts;
 mod pvp;
 #[cfg(feature = "simbot")]
 mod simbot;
