@@ -1,6 +1,8 @@
 use super::*;
 use std::path::Path;
 
+use jx_role::{LadderEntry, LADDER_COUNT};
+
 mod emei;
 #[cfg(feature = "simbot")]
 mod replay;
@@ -24,7 +26,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -278,7 +280,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -1169,7 +1171,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -1824,13 +1826,24 @@ fn a_ladder_query_returns_the_lines_of_one_board() {
     let entry = |name: &str, value| LadderEntry { name: name.into(), value };
     let mut boards = vec![Vec::new(); LADDER_COUNT];
     boards[1] = vec![entry("Đại Hiệp", 5_000_000_000), entry("a|b", 7)];
-    *world.ladder.lock().unwrap() = boards;
+    world.modules.get::<crate::module::ladder::LadderModule>().unwrap().set(boards);
     assert_eq!(ask("ladder 2"), "ladder 2|5000000000|Đại Hiệp\nladder 2|7|a|b\nladder_end 2\nok ladder\n");
     assert_eq!(ask("ladder 25"), "ladder_end 25\nok ladder\n");
     for bad in ["ladder", "ladder 0", "ladder 26", "ladder -1", "ladder x"] {
         assert!(ask(bad).starts_with("fail ladder"), "{bad}");
     }
     assert!(command("ladder 1", &mut None, 1, &world).starts_with("fail login"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn a_command_of_a_module_that_is_off_does_not_exist() {
+    let Some(mut world) = world_with_role("acc") else { return };
+    world.modules = Modules::default();
+    for line in ["ladder 2", "no_such_command"] {
+        assert_eq!(command(line, &mut Some("acc".to_string()), 1, &world), "fail unknown\n", "{line}");
+        assert_eq!(command(line, &mut None, 1, &world), "fail unknown\n", "{line}");
+    }
 }
 
 #[test]
@@ -1933,7 +1946,7 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
         name: "Thiên Vương".into(),
         value: 99,
     }];
-    *world.ladder.lock().unwrap() = boards;
+    world.modules.get::<crate::module::ladder::LadderModule>().unwrap().set(boards);
     assert_eq!(ask("ladder 6"), "ladder 6|99|Thiên Vương\nladder_end 6\nok ladder\n");
 }
 
@@ -5005,7 +5018,7 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -5140,7 +5153,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -5725,7 +5738,7 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -5988,7 +6001,7 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -6398,7 +6411,7 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -6642,7 +6655,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
@@ -6817,7 +6830,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),

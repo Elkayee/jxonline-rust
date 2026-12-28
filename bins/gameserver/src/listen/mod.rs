@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use jx_data::DataRoot;
 use jx_role::net::read_line_capped;
 use jx_role::{
-    ClientError, GoddessClient, GsToBishop, ItemData, LadderEntry, MagicLineData, QuickPotionRef, RoleData,
-    SkillData, SkillStateData, EQUIP_SLOTS, LADDER_COUNT, SCHEMA_VERSION,
+    ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, QuickPotionRef, RoleData,
+    SkillData, SkillStateData, EQUIP_SLOTS, SCHEMA_VERSION,
 };
 
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
@@ -25,6 +25,7 @@ use crate::item::{
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::map_rules::MapRules;
+use crate::module::Modules;
 use crate::player::{
     AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
@@ -905,8 +906,7 @@ pub(crate) struct World {
     /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
     pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
     goddess: Option<Arc<GoddessClient>>,
-    /// Copy of the ranking boards of Goddess (`KLadder`); the board with ID `n` is at `n - 1`.
-    ladder: Ladder,
+    pub(crate) modules: Modules,
     save_tx: Option<mpsc::Sender<SaveJob>>,
     tickets: Arc<Mutex<HashMap<String, PendingTicket>>>,
     online_count: Arc<AtomicU32>,
@@ -1042,7 +1042,7 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Ladder::default(),
+        modules: Modules::of_jx(),
         save_tx: None,
         tickets: Arc::new(Mutex::new(HashMap::new())),
         online_count: Arc::new(AtomicU32::new(0)),
@@ -1312,6 +1312,7 @@ pub fn serve(
     root: DataRoot,
     maps: &[LoadedMap],
     start: jx_data::Start,
+    modules: Modules,
     player_tables: PlayerTables,
     goddess_addr: Option<String>,
     bishop_addr: Option<String>,
@@ -1377,9 +1378,8 @@ pub fn serve(
         (None, None)
     };
 
-    let ladder = Ladder::default();
     if let Some(client) = &goddess {
-        spawn_ladder_updates(Arc::clone(client), Arc::clone(&ladder));
+        modules.start(client);
     }
 
     let tickets: Arc<Mutex<HashMap<String, PendingTicket>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -1416,7 +1416,7 @@ pub fn serve(
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess,
-        ladder,
+        modules,
         save_tx,
         tickets,
         online_count,

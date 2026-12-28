@@ -3754,15 +3754,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 world.quest_guide.protocol_lines(role.world, &role.stats)
             )
         }
-        "ladder" => {
-            if account.is_none() {
-                return "fail login first\n".to_string();
-            }
-            let Some(id) = parts.next().and_then(|v| v.parse().ok()).filter(|id| (1..=LADDER_COUNT).contains(id)) else {
-                return "fail ladder <id>\n".to_string();
-            };
-            format!("{}ok ladder\n", ladder_lines(&world.ladder.lock().expect("ladder"), id))
-        }
         "addstat" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -8301,7 +8292,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             reply
         }
         "quit" => "bye\n".to_string(),
-        _ => "fail unknown\n".to_string(),
+        _ => world.modules.command(world, verb, account.as_deref(), &parts.collect::<Vec<_>>()),
     }
 }
 
