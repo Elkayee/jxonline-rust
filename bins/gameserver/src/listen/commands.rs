@@ -4,7 +4,7 @@ pub(super) fn clean_line(s: &str) -> String {
     s.replace('\r', "").replace('\n', " ")
 }
 
-pub(super) fn escape_dlg_text(s: &str) -> String {
+pub(crate) fn escape_dlg_text(s: &str) -> String {
     s.replace('\r', "").replace('\n', "\\n")
 }
 
@@ -13,7 +13,7 @@ pub(super) const SYNC_REGION_WIDTH: i32 = 512;
 pub(super) const SYNC_REGION_HEIGHT: i32 = 1024;
 
 /// Kiểm tra tọa độ (ax, ay) có nằm trong vùng 3x3 region quanh (bx, by) hay không (KRegion::m_nConnectRegion[8]).
-pub(super) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+pub(crate) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
     (ax.div_euclid(SYNC_REGION_WIDTH) - bx.div_euclid(SYNC_REGION_WIDTH)).abs() <= 1
         && (ay.div_euclid(SYNC_REGION_HEIGHT) - by.div_euclid(SYNC_REGION_HEIGHT)).abs() <= 1
 }
@@ -4034,6 +4034,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             out
         }
         // talk <npc_id>
+        #[cfg(feature = "simbot")]
+        "simbot_stall" => {
+            let Some(name) = account.as_deref() else { return "fail login first\n".into() };
+            let Some(id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else { return "fail simbot_stall <player_id>\n".into() };
+            return crate::simbot::stall::open_dialog(world, name, id);
+        }
         "talk" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -4196,6 +4202,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 match role.dialog.take() {
                     None | Some(ActiveDialog::AdminCardNumber(_)) | Some(ActiveDialog::GiveItem { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
+                    }
+                    #[cfg(feature = "simbot")]
+                    Some(ActiveDialog::Select { script, options }) if script.starts_with("simbot_stall:") => {
+                        let id = script.strip_prefix("simbot_stall:").and_then(|s| s.parse::<u32>().ok());
+                        let selection = options.get(idx).and_then(|(_, cb)| {
+                            let (uid, price) = cb.split_once(':')?;
+                            Some((uid.parse::<u32>().ok()?, price.parse::<i32>().ok()?))
+                        });
+                        drop(accounts);
+                        let (Some(id), Some((uid, price))) = (id, selection) else { return "fail invalid_selection\n".into() };
+                        return format!("dlg_close\n{}", crate::listen::simbot_stall::purchase(world, &name, id, uid, price));
                     }
                     #[cfg(feature = "simbot")]
                     Some(ActiveDialog::Select { script, .. }) if script == "simbot_card" => {
@@ -7575,10 +7592,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     other.pending_events.push(line.clone());
                 }
             }
-            if channel == "near" {
-                #[cfg(feature = "simbot")]
-                {
-                    drop(accounts);
+            #[cfg(feature = "simbot")]
+            if matches!(channel, "near" | "world") {
+                drop(accounts);
+                crate::simbot::stall::queue_chat(world, &name, channel, &clean);
+                if channel == "near" {
                     let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
                 }
             }

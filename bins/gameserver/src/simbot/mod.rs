@@ -50,14 +50,14 @@ struct PlannedCommand {
 pub struct SimbotHost {
     config_path: PathBuf,
     pub config: SimbotConfig,
-    store: FileSimbotStore,
+    pub(crate) store: FileSimbotStore,
     pub snapshot: BotSnapshot,
     pub spawned_accounts: HashSet<String>,
     pub last_lod: LodCounts,
     life: Life,
     last_save_tick: u64,
     /// Bots changed since the last save.
-    dirty: bool,
+    pub(crate) dirty: bool,
     /// `bots.json` was read (or is absent). Before that nothing may be saved over it.
     loaded: bool,
     /// The save that runs now.
@@ -75,6 +75,7 @@ pub struct SimbotHost {
     trades: Vec<(String, i32)>,
     events: EventLog,
     chatter: EventChat,
+    stall_chat: stall::ChatReplies,
     seen: HashMap<u32, observe::Seen>,
     /// Commands that a test adds to the next tick, as `(rank, command)`.
     #[cfg(test)]
@@ -179,6 +180,7 @@ impl SimbotHost {
             trades: Vec::new(),
             events,
             chatter: EventChat::default(),
+            stall_chat: stall::ChatReplies::default(),
             seen: HashMap::new(),
             #[cfg(test)]
             test_cmds: Vec::new(),
@@ -542,6 +544,13 @@ impl SimbotHost {
             if let Some((rank, key)) = who.map(|(rank, b)| (rank, account_of(b))).filter(|w| self.spawned_accounts.contains(&w.1)) {
                 bot_cmds.push(PlannedCommand { rank, key, cmd: format!("say world {line}") });
                 quest_chatter_sent = true;
+            }
+        }
+        for (key, cmd) in self.stall_chat.drain_ready(now) {
+            if let Some((rank, _)) = self.snapshot.bots.iter().enumerate().find(|(_, b)| birth::account_of(b) == key) {
+                if self.spawned_accounts.contains(&key) {
+                    bot_cmds.push(PlannedCommand { rank, key, cmd });
+                }
             }
         }
         #[cfg(test)]

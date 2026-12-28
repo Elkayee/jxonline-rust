@@ -424,7 +424,7 @@ impl Role {
     }
 }
 
-fn item_to_data(it: &ItemInstance) -> ItemData {
+pub(crate) fn item_to_data(it: &ItemInstance) -> ItemData {
     ItemData {
         uid: it.uid,
         name: it.name.clone(),
@@ -848,6 +848,8 @@ struct SaveJob {
 mod combat_tick;
 pub(crate) use combat_tick::{apply_curse_ar_snapshot, apply_curse_phys_dmg};
 pub(crate) mod commands;
+#[cfg(feature = "simbot")]
+pub(crate) mod simbot_stall;
 mod world_data;
 use combat_tick::*;
 pub(crate) use combat_tick::hit_deadly_pct;
@@ -1551,7 +1553,7 @@ fn save_role_sync(world: &World, data: RoleData, unlock: bool) -> Result<(), Str
     rrx.recv().map_err(|_| "saver worker dropped reply".to_string())?
 }
 
-fn save_account_snapshot(world: &World, acct_name: &str) {
+pub(crate) fn save_account_snapshot(world: &World, acct_name: &str) {
     if world.save_tx.is_none() {
         return;
     }
