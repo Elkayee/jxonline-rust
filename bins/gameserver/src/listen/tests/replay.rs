@@ -56,8 +56,8 @@ fn play(run: u8) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.json");
     std::fs::write(&config, r#"{"enabled": false}"#).unwrap();
-    let mut world = new_real_test_world(crate::simbot::SimbotHost::from_config_path(config), &[53]);
-    *world.simbot.get_mut().unwrap() = None;
+    let world = new_real_test_world(crate::module::simbot::SimbotHost::from_config_path(config), &[53]);
+    world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(None);
     crate::module::admin_card::set_admins(&world.modules, &["an"]);
     world
         .modules

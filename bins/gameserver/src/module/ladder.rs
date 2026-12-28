@@ -44,7 +44,8 @@ impl ServerModule for LadderModule {
     }
 
     /// Keeps the copy fresh, outside of the game loop. The old copy stays when Goddess does not answer.
-    fn start(&self, goddess: &Arc<GoddessClient>) {
+    fn start(&self, goddess: Option<&Arc<GoddessClient>>) {
+        let Some(goddess) = goddess else { return };
         let (goddess, boards) = (Arc::clone(goddess), Arc::clone(&self.boards));
         thread::spawn(move || loop {
             let wait = match goddess.get_ladder() {

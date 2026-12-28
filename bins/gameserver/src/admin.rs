@@ -64,15 +64,9 @@ fn handle(mut stream: UnixStream, world: Arc<World>) -> std::io::Result<()> {
                 let frame = world.frames.load(std::sync::atomic::Ordering::Relaxed);
                 format!("ok status frame={frame} players={players}{}\n", world.modules.admin_status())
             }
-            "help" => format!("ok commands: status {}simbot help quit\n", world.modules.admin_help()),
+            "help" => format!("ok commands: status {}help quit\n", world.modules.admin_help()),
             "quit" => "ok bye\n".to_string(),
-            #[cfg(feature = "simbot")]
-            other if other == "simbot" || other.starts_with("simbot ") => {
-                let sub = other.strip_prefix("simbot").unwrap_or("").trim();
-                let sub = if sub.is_empty() { "status" } else { sub };
-                format!("{}\n", crate::simbot::handle_gm_command(&world, sub))
-            }
-            other => match world.modules.admin(other) {
+            other => match world.modules.admin(&world, other) {
                 Some(answer) => answer,
                 None => format!("fail unknown_command {other}\n"),
             },

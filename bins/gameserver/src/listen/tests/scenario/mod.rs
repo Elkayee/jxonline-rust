@@ -214,8 +214,6 @@ impl ScenarioWorld {
             map_rules: crate::map_rules::MapRules::of_jx(),
             safe_zones: Default::default(),
             toggle_gate_tids: Default::default(),
-            #[cfg(feature = "simbot")]
-            simbot: Default::default(),
         };
         Some(Self {
             world,
