@@ -846,7 +846,7 @@ pub fn run() {
                         jx_features::update_shop_confirm_ui,
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
-                        (store_box_ui::update_store_box, enchase_ui::update_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>), trade_ui::update_trade, ktc_ui::update_ktc).chain(),
+                        (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         quest_ui::update_quest_input,
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
@@ -889,8 +889,7 @@ pub fn run() {
                             skill_ui::sync_skill_ui,
                             inv_ui::sync_inventory_ui,
                             store_box_ui::sync_store_box,
-                            enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
-                            (trade_ui::sync_trade, ktc_ui::sync_ktc),
+                            ktc_ui::sync_ktc,
                             item_hover::sync_carried_item,
                             item_hover::sync_item_hover,
                         )
@@ -1298,24 +1297,6 @@ fn network(
             continue;
         }
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if parts.first().is_some_and(|k| k.starts_with("trade_")) {
-            match parts[..] {
-                ["trade_request", _, from, ..] => {
-                    if sysmsg.push_trade_invite(from.replace('_', " "), now_s) {
-                        audio.play_ui(audio::UiSound::PopupOutgameWnd);
-                    }
-                }
-                ["trade_open" | "trade_closed", ..] => {
-                    team.trade_invite = None;
-                    sysmsg.clear_trade_invites();
-                }
-                _ => {}
-            }
-            if let Some(text) = p0.trade.handle_line(&parts) {
-                chat.push_sys(text);
-            }
-            continue;
-        }
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
             let (synced, pk_value) = (stats.synced, stats.pk_value);
@@ -2176,7 +2157,7 @@ fn enter_game(
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
     _potions: Res<hud_ui::PotionCatalog>,
-    (all_entities, mut pregame): (Query<Entity>, ResMut<PreGameEntities>),
+    (all_entities, mut pregame, modules): (Query<Entity>, ResMut<PreGameEntities>, Res<module::ModulesOn>),
 ) {
     if !f.in_game || f.started {
         return;
@@ -2224,8 +2205,6 @@ fn enter_game(
     }
     inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
     store_box_ui::spawn_store_box(&mut commands, &files, &mut images);
-    enchase_ui::spawn_enchase_ui(&mut commands, &files, &mut images);
-    trade_ui::spawn_trade_ui(&mut commands, &files, &mut images);
     ktc_ui::spawn_ktc_ui(&mut commands, &files, &mut images);
     item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
@@ -2237,9 +2216,9 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands, &files, &mut images);
+    team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
-    nearby_ui::spawn(&mut commands, &files, &mut images);
+    nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
     sysmsg_ui::spawn_sysmsg_ui(&mut commands, &files, &mut images);

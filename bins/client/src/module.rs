@@ -76,12 +76,21 @@ impl ModulesOn {
     pub fn has(&self, module: &str) -> bool {
         self.0.iter().any(|id| id == module)
     }
+
+    #[cfg(test)]
+    pub fn of(ids: &[&str]) -> Self {
+        Self(ids.iter().map(|id| id.to_string()).collect())
+    }
 }
 
 type AddWindow = fn(&mut App);
 
 /// Every module that has a window.
-const WINDOWS: [(&str, AddWindow); 1] = [(crate::rank_ui::ID, crate::rank_ui::plugin)];
+const WINDOWS: [(&str, AddWindow); 3] = [
+    (crate::rank_ui::ID, crate::rank_ui::plugin),
+    (crate::trade_ui::ID, crate::trade_ui::plugin),
+    (crate::enchase_ui::ID, crate::enchase_ui::plugin),
+];
 
 /// Adds the frame for the modules, and the windows of the modules that are on.
 /// The original game, without a pack, has all of them.
