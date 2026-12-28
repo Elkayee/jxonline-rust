@@ -405,6 +405,42 @@ lua_cb!(cb_revival_all_npc, |ctx, _lib, l| {
     0
 });
 
+lua_cb!(cb_clear_map_npc, |ctx, lib, l| {
+    let world_id = if (lib.gettop)(l) >= 1 {
+        (lib.tointegerx)(l, 1, ptr::null_mut()) as i32
+    } else {
+        ctx.cur_mission_world(l)
+    };
+    if world_id > 0 {
+        ctx.world_npc_ops.push(NpcOp::ClearMapNpc { world_id });
+    }
+    0
+});
+
+lua_cb!(cb_clear_map_trap, |ctx, lib, l| {
+    let world_id = if (lib.gettop)(l) >= 1 {
+        (lib.tointegerx)(l, 1, ptr::null_mut()) as i32
+    } else {
+        ctx.cur_mission_world(l)
+    };
+    if world_id > 0 {
+        ctx.world_npc_ops.push(NpcOp::ClearMapTrap { world_id });
+    }
+    0
+});
+
+lua_cb!(cb_clear_map_obj, |ctx, lib, l| {
+    let world_id = if (lib.gettop)(l) >= 1 {
+        (lib.tointegerx)(l, 1, ptr::null_mut()) as i32
+    } else {
+        ctx.cur_mission_world(l)
+    };
+    if world_id > 0 {
+        ctx.world_npc_ops.push(NpcOp::ClearMapObj { world_id });
+    }
+    0
+});
+
 lua_cb!(cb_set_npc_cur_camp, |ctx, lib, l| {
     let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
     let camp = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;

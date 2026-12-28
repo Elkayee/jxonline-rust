@@ -38,7 +38,7 @@ static NEXT_MISSILE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 /// A trap on the ground: the `mnew` line without its times, and the time it was laid.
 #[derive(Clone, Debug)]
 pub(crate) struct LaidTrap {
-    world_id: i32,
+    pub(super) world_id: i32,
     line: String,
     laid_at: u64,
     delay: u32,

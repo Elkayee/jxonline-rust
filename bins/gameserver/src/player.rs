@@ -2232,6 +2232,8 @@ pub struct CharacterStats {
     pub death_punish: bool,
     /// `ForbidChangePK(flag)` (`0x08122a20`): blocks client-initiated PK mode changes (`KPlayerPK::SetNormalPKState`).
     pub forbid_change_pk: bool,
+    /// `ForbidEnmity(flag)` (`0x0811fd20`): blocks opening enmity (cừu sát) PK (`KPlayerPK::EnmityPKOpen`).
+    pub forbid_enmity: bool,
     /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
     pub allow_create_team: bool,
     /// `SetChatFlag(flag)` (`0x0813a3f0`, `KPlayer + 0x20394` bit `0x1`): blocks chat in `KServerCore::PayForSpeech` (`0x0804e920`).
@@ -2453,6 +2455,7 @@ impl CharacterStats {
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,
+            forbid_enmity: false,
             allow_create_team: true,
             chat_forbidden: false,
         }

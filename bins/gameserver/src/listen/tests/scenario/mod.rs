@@ -1276,6 +1276,7 @@ fn scenario_friend_social_system_727() {
 }
 
 mod cuiyan;
+mod fengling;
 mod pvp;
 #[cfg(feature = "simbot")]
 mod simbot;

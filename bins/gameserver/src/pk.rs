@@ -248,6 +248,9 @@ pub fn open_revenge(
     if !around((me.world, me.x, me.y), (other.world, other.x, other.y)) {
         return Err("Người chơi đó ở quá xa.");
     }
+    if me.stats.forbid_enmity || other.stats.forbid_enmity {
+        return Err("Hiện tại không thể mở cừu sát!");
+    }
     if me.stats.fight_state == 0 {
         return Err("Bạn đang ở trạng thái phi chiến đấu!");
     }

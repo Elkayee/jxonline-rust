@@ -241,6 +241,14 @@ lua_cb!(cb_forbid_change_pk, |ctx, lib, l| {
     0
 });
 
+lua_cb!(cb_forbid_enmity, |ctx, lib, l| {
+    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.forbid_enmity = flag != 0;
+    }
+    0
+});
+
 lua_cb!(cb_set_create_team, |ctx, lib, l| {
     let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     if let Some(slot) = ctx.cur_slot_mut(l) {

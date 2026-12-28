@@ -1588,6 +1588,22 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
 | Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
 
+### Lịch chạy thuyền, API dọn map và khóa cừu sát (`#552`)
+
+Đối chiếu bảng ký hiệu `re/dump/core_functions.txt` và `re/dump/lua_functions.txt` của `jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `InitSystemTimeTask` | `0x08067360` | Nạp `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT`). | `bins/gameserver/src/mission.rs` (`load_system_time_tasks`, `MissionManager::system_time_tasks`) |
+| `g_GetNextSystemTimeTask` | `0x08112c90` | Trả về các script đến hạn theo mốc `(ngày, giờ, phút)`, mỗi mốc chạy tối đa 1 lần. | `MissionManager::take_due_system_time_tasks`, `bins/gameserver/src/listen/commands.rs` (`tick_system_time_tasks`) |
+| `LuaClearMapNpc` (`ClearMapNpc`) | `0x0811a2f0` | Xóa toàn bộ NPC trên bản đồ `world_id`. | `cb_clear_map_npc` (`lua_vm/api/world.rs`), `NpcOp::ClearMapNpc` (`listen/commands.rs`) |
+| `LuaClearMapTrap` (`ClearMapTrap`) | `0x0811a0a0` | Xóa bẫy đặt trên bản đồ `world_id`. | `cb_clear_map_trap` (`lua_vm/api/world.rs`), `NpcOp::ClearMapTrap` (`listen/commands.rs`) |
+| `LuaClearMapObj` (`ClearMapObj`) | `0x0811a120` | Xóa vật phẩm rơi trên mặt đất tại bản đồ `world_id`. | `cb_clear_map_obj` (`lua_vm/api/world.rs`), `NpcOp::ClearMapObj` (`listen/commands.rs`) |
+| `LuaForbidEnmity` (`ForbidEnmity`) | `0x0811fd20` | Bật/tắt cờ cấm mở cừu sát (`KPlayerPK::EnmityPKOpen`) cho người chơi hiện tại. | `CharacterStats::forbid_enmity`, `cb_forbid_enmity` (`lua_vm/api/misc.rs`), `bins/gameserver/src/pk.rs` (`open_revenge`) |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Đã cài từ `#525`. | `CharacterStats::allow_create_team`, `cb_set_create_team` |
+
+*Lưu ý:* Máy hiện tại (Windows) chưa cấu hình Ghidra 12.2 / `objdump` cho ELF x86 nên phần địa chỉ đối chiếu từ `re/dump/core_functions.txt` + `re/dump/lua_functions.txt` và kịch bản gốc `data/server/script/missions/fengling_ferry/*.lua`; hành vi `OpenMission`/`CloseMission` được chạy tuần tự theo đúng thứ tự op trong `apply_mission_and_npc_ops_depth` để `InitMission()` không ghi đè `SetMissionV(MS_STATE, 1)` của `fldmap_boat1.lua`.
+
 ---
 
 ## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
