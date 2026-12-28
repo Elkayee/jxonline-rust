@@ -577,6 +577,7 @@ impl Role {
             world_stat: self.stats.world_stat,
             mate_name: self.stats.mate_name.clone(),
             chat_forbidden: self.stats.chat_forbidden,
+            social: self.stats.social.clone(),
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
             pk_mode: self.stats.pk_mode,
@@ -731,6 +732,7 @@ impl Role {
         stats.waypoints = data.waypoints.clone();
         stats.set_mate_name(&data.mate_name);
         stats.chat_forbidden = data.chat_forbidden;
+        stats.social = data.social.clone();
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
@@ -951,6 +953,8 @@ pub(crate) struct World {
     pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
     /// Pending offline unilateral divorces (`offline_spouse_name -> divorcer_name`).
     pub(crate) pending_dismiss_mates: Mutex<HashMap<String, String>>,
+    /// Runtime social state (10-slot pending friend invite rings & offline friend-delete queue).
+    pub(crate) social: Mutex<crate::social::SocialRuntime>,
     /// (world, cell gx, cell gy) -> trap script ID
     pub(crate) traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -1074,6 +1078,7 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         quest_guide,
         simbot: Mutex::new(Some(host)),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
     }
 }
 
@@ -1448,6 +1453,7 @@ pub fn serve(
         #[cfg(feature = "simbot")]
         simbot: Mutex::new(Some(crate::simbot::SimbotHost::load_default())),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
     });
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
@@ -1619,6 +1625,14 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
             }
             None => (None, false),
         };
+        if let Some(ref d) = data {
+            if !is_simbot {
+                world.social.lock().expect("social").clear_for_disconnect(&d.name);
+                if !d.social.invisible {
+                    crate::social::notify_presence_change(&mut accounts, acct_name, &d.name, false);
+                }
+            }
+        }
         let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
         (data, is_simbot, online)
     };
