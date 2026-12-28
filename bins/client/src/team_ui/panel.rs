@@ -258,8 +258,14 @@ pub fn spawn_team_panel(
                 .with_children(|list| {
                     for i in 0..LIST_ROWS {
                         list.spawn((
-                            Node { width: px(LIST_W), height: px(ROW_H), padding: UiRect::left(px(2.0)), ..default() },
-                            BitmapText::label("", 13.0 * SCALE, LIST_COLOR),
+                            Node {
+                                width: px(LIST_W),
+                                height: px(ROW_H),
+                                padding: UiRect::left(px(3.0)),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BitmapText::label("", 12.0, LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelRow(i),
                         ));
@@ -277,8 +283,14 @@ pub fn spawn_team_panel(
                 .with_children(|list| {
                     for i in 0..LIST_ROWS {
                         list.spawn((
-                            Node { width: px(NEAR_W), height: px(ROW_H), padding: UiRect::left(px(2.0)), ..default() },
-                            BitmapText::label("", 13.0 * SCALE, LIST_COLOR),
+                            Node {
+                                width: px(NEAR_W),
+                                height: px(ROW_H),
+                                padding: UiRect::left(px(3.0)),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BitmapText::label("", 12.0, LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelNearRow(i),
                         ));
@@ -297,7 +309,7 @@ pub fn spawn_team_panel(
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BitmapText::label("", 14.0 * SCALE, LIST_COLOR),
+                BitmapText::label("", 12.0, LIST_COLOR),
                 TeamPanelCap,
             ));
             for (btn, frames) in buttons {

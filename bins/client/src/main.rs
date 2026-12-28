@@ -2194,7 +2194,7 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands);
+    team_ui::spawn_team_ui(&mut commands, &files, &mut images);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images);
     team_ui::spawn_team_hp(&mut commands);

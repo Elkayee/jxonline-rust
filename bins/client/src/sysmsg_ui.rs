@@ -19,7 +19,7 @@ use crate::files::Files;
 use crate::friend_ui::wire_token;
 use crate::hud_ui::{InGameUiState, UiBlocker};
 use crate::quest_ui::QuestJournalState;
-use crate::ui::{load_spr_frames, Ini};
+use crate::ui::{load_spr_frame, load_spr_frames, Ini};
 use crate::ui_manager::{BOTTOM_HUD_H, UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
@@ -43,11 +43,12 @@ const COLOR_DIALOG_TEXT: Color = Color::srgb_u8(202, 230, 171);
 const COLOR_BTN_TEXT: Color = Color::srgb_u8(255, 252, 178);
 const COLOR_BTN_OVER: Color = Color::srgb_u8(255, 253, 122);
 const COLOR_BTN_OVER_BORDER: Color = Color::srgb_u8(255, 0, 0);
-const PANEL_BG: Color = Color::srgba(0.05, 0.05, 0.04, 0.88);
+/// `提示3.ini` `[Main]`: `Image=\Spr\Ui3\NPC对话条\对话条2.spr` (433×120 jade-lattice frame).
+const SPR_CONFIRM_BG: &str = r"\Spr\Ui3\NPC对话条\对话条2.spr";
 const BORDER_GOLD: Color = Color::srgba(0.72, 0.60, 0.34, 0.82);
 const BTN_BG: Color = Color::NONE;
 const BTN_HOVER_BG: Color = Color::srgba(0.55, 0.47, 0.39, 0.40);
-const HOVER_TEXT_BG: Color = Color::srgba(0.04, 0.04, 0.04, 0.80);
+const HOVER_TEXT_BG: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.86);
 
 /// Authentic SHXT 2006 `SYS_MESSAGE_TYPE` icon slots from `Ui/ui3/系统消息.ini`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -436,6 +437,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
         .first()
         .cloned()
         .unwrap_or_default();
+    let confirm_bg_img = load_spr_frame(files, images, SPR_CONFIRM_BG, 0).unwrap_or_default();
     commands.insert_resource(SysMsgAssets { frames });
 
     // 1. Bottom-right `KUiSysMsgCentre` anchor (click-through container; ONLY the icon button blocks).
@@ -537,8 +539,8 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
         });
 
     // 2. Authentic SHXT `KUiInformation3` (`提示3.ini`, `0x4334f0..0x4337dd`):
-    //    slim single-row horizontal bar anchored at the bottom-right right above the blinking icon,
-    //    with inline text + `Đồng ý` / `Cự tuyệt` / `Xem nhẹ` links (never a center-screen modal).
+    //    slim single-row bar skinned with `\Spr\Ui3\NPC对话条\对话条2.spr` (9-slice jade corners),
+    //    anchored at the bottom-right directly above the blinking icon.
     commands
         .spawn((
             Node {
@@ -546,15 +548,20 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 position_type: PositionType::Absolute,
                 right: Val::Px(CONTAINER_RIGHT),
                 bottom: Val::Px(CONFIRM_BAR_BOTTOM),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                padding: UiRect::axes(Val::Px(22.0), Val::Px(6.0)),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(10.0),
-                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(BORDER_GOLD),
+            ImageNode {
+                image: confirm_bg_img,
+                image_mode: NodeImageMode::Sliced(TextureSlicer {
+                    border: BorderRect::axes(20.0, 12.0),
+                    ..default()
+                }),
+                ..default()
+            },
             GlobalZIndex(UiLayer::POPUP),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::SysMsgConfirm, UiLayer::POPUP),
@@ -564,7 +571,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             bar.spawn((
                 BitmapText {
                     text: String::new(),
-                    size: 14,
+                    size: 12,
                     color: COLOR_DIALOG_TEXT,
                     align: Align::Left,
                     ..default()
@@ -578,7 +585,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             ] {
                 bar.spawn((
                     Node {
-                        padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
+                        padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         ..default()
@@ -586,7 +593,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     BackgroundColor(BTN_BG),
                     BitmapText {
                         text: btn.label().into(),
-                        size: 14,
+                        size: 12,
                         color: COLOR_BTN_TEXT,
                         align: Align::Center,
                         ..default()
@@ -1030,6 +1037,10 @@ mod tests {
         let files = Files::scan(&root);
         let ini = load_sysmsg_ini(&files);
         assert_eq!(ini.color("MsgText", "Color"), COLOR_MSG_TEXT);
+        assert!(
+            files.spr(SPR_CONFIRM_BG).is_some(),
+            "missing SHXT confirm bar sprite: {SPR_CONFIRM_BG}"
+        );
         for icon in SysMsgIcon::ALL {
             let spr_path = ini
                 .find(icon.ini_section())
