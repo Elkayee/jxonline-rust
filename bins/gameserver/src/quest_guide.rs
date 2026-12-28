@@ -5247,6 +5247,7 @@ mod tests {
             shop_npcs: HashMap::new(),
             world_monster_spots: HashMap::new(),
             datau_tables: DatauTables::default(),
+            normalized_world_names: idx.normalized_world_names.clone(),
         };
         indoor_only.by_script.insert(
             norm_script(r"\script\task\newtask\education\路人_龙五.lua"),
