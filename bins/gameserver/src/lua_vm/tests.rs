@@ -54,6 +54,7 @@ mod tianren_disciple;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
+mod tianwang_90;
 mod tianwang_disciple;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
