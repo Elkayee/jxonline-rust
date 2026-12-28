@@ -1908,7 +1908,7 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if matches!(parts[..], ["fail", "chat_cooldown" | "invalid_item_link" | "msg_too_long"] | ["fail", "world_chat_cooldown", _]) {
+        } else if matches!(parts[..], ["fail", "chat_cooldown" | "invalid_item_link" | "msg_too_long" | "no_team" | "no_faction" | "channel_closed"] | ["fail", "world_chat_cooldown", _]) {
             chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);

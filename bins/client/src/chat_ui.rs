@@ -212,6 +212,7 @@ pub struct ChatState {
     draft_items: Vec<(u32, String)>,
     /// Last non-slash message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
+    last_sent_items: Vec<(u32, String)>,
     channel: usize,
     /// Active `[ChatTab]` index (`0`=Tất cả, `1`=Mật, `2`=Phòng tán gẫu, `3`=Bang phái, `4`=Khác).
     active_tab: usize,
@@ -239,6 +240,7 @@ impl Default for ChatState {
             draft: String::new(),
             draft_items: Vec::new(),
             last_sent_draft: String::new(),
+            last_sent_items: Vec::new(),
             channel: 0,
             active_tab: 0,
             enabled_channels: [true; CHANNELS.len()],
@@ -296,7 +298,7 @@ impl ChatState {
     }
 
     fn insert_item(&mut self, item: &crate::inv_ui::ClientItem) {
-        if self.draft.is_empty() { self.draft_items.clear(); self.last_sent_draft.clear(); }
+        if self.draft.is_empty() { self.draft_items.clear(); }
         let idx = self.draft_items.iter().position(|(uid, _)| *uid == item.uid)
             .unwrap_or(self.draft_items.len());
         if idx >= 16 || self.draft.chars().count() >= DRAFT_MAX
@@ -342,6 +344,7 @@ impl ChatState {
 
     pub fn clear_last_draft(&mut self) {
         self.last_sent_draft.clear();
+        self.last_sent_items.clear();
     }
 
     /// Checks whether the currently selected channel is enabled for receiving; if not, warns the player.
@@ -357,6 +360,7 @@ impl ChatState {
     pub fn restore_last_draft(&mut self) {
         if self.draft.is_empty() && !self.last_sent_draft.is_empty() {
             self.draft = std::mem::take(&mut self.last_sent_draft);
+            self.draft_items = std::mem::take(&mut self.last_sent_items);
             self.typing = true;
         }
     }
@@ -922,6 +926,7 @@ fn submit_with_tx(
         chat.draft.clear();
         chat.chat.back = 0;
         chat.last_sent_draft = msg.clone();
+        chat.last_sent_items = chat.draft_items.clone();
         let (wire, linked) = chat.wire_draft(&msg);
         let verb = if linked { "saylinks" } else { "say" };
         let _ = tx.send(format!("{verb} {} {wire}", CHANNELS[chat.channel].key));
@@ -1821,6 +1826,22 @@ mod nearby_menu_tests {
 #[cfg(test)]
 mod item_link_draft_tests {
     use super::*;
+
+    #[test]
+    fn rejected_link_restores_original_item_mapping() {
+        let mut chat = ChatState::default();
+        let first = crate::inv_ui::ClientItem { uid: 42, name: "Kiếm".into(), ..default() };
+        let second = crate::inv_ui::ClientItem { uid: 99, name: "Đao".into(), ..default() };
+        chat.insert_item(&first);
+        chat.last_sent_draft = std::mem::take(&mut chat.draft);
+        chat.last_sent_items = chat.draft_items.clone();
+        chat.insert_item(&second);
+        chat.draft.clear();
+        chat.restore_last_draft();
+        let (wire, linked) = chat.wire_draft(&chat.draft);
+        assert!(linked);
+        assert_eq!(jx_data::chat_link::split_draft(&wire).unwrap()[0].1, Some(42));
+    }
 
     #[test]
     fn inserting_and_removing_items_keeps_text_separate_from_ids() {
