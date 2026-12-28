@@ -58,7 +58,7 @@ fn play(run: u8) -> String {
     std::fs::write(&config, r#"{"enabled": false}"#).unwrap();
     let mut world = new_real_test_world(crate::simbot::SimbotHost::from_config_path(config), &[53]);
     *world.simbot.get_mut().unwrap() = None;
-    world.admin_card_accounts = HashSet::from(["an".to_string()]);
+    crate::module::admin_card::set_admins(&world.modules, &["an"]);
     world
         .modules
         .get::<crate::module::ladder::LadderModule>()

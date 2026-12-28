@@ -195,7 +195,7 @@ impl<'a> BotClient<'a> {
                 DialogState::Branches(options.iter().map(|(_, callback)| callback.clone()).collect())
             }
             Some(ActiveDialog::GiveItem { ok_cb, .. }) => DialogState::GiveItems(ok_cb.clone()),
-            Some(ActiveDialog::AdminCard(_) | ActiveDialog::AdminCardNumber(_)) => DialogState::Admin,
+            Some(ActiveDialog::Module(_)) => DialogState::Admin,
         })
         .unwrap_or(DialogState::Closed)
     }
@@ -374,7 +374,7 @@ mod tests {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn bot_says_near_in_a_tick_without_a_deadlock() {
         let (mut world, dir) = bot_world("say");
-        world.admin_card_accounts.insert("simbot:2".into());
+        crate::module::admin_card::set_admins(&world.modules, &["simbot:2"]);
         // `simbot:1` stands next to the speaker.
         let here = with_bot(&world, |r| (r.world, r.x, r.y));
         {

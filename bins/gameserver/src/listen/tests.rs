@@ -15,9 +15,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
     use crate::item::{BAG_CAPACITY, BAG_TABS};
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).expect("server data");
-    let mut world = World {
+    let world = World {
         accounts: Default::default(),
-        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -65,6 +64,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         #[cfg(feature = "simbot")]
         simbot: Default::default(),
     };
+    crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
         account: "cardtest".into(),
         role: "CardTest".into(),
@@ -78,7 +78,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
         role.stats.faction = "唐门".into();
-        role.stats.bag.iter().find(|it| crate::admin_card::is_card(it)).unwrap().clone()
+        role.stats.bag.iter().find(|it| crate::module::admin_card::is_card(it)).unwrap().clone()
     };
     let use_card = format!("useitem {}", card.uid);
     let run = |cmd: &str| command(cmd, &mut account.clone(), 1, &world);
@@ -125,7 +125,7 @@ fail admin_card_denied
         );
         // Skill 710 is post-SHXT (120); verify 9x skill 339 and Admin Card persistence.
         assert_eq!(restored.stats.have_magic(339), 20);
-        assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
+        assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::module::admin_card::is_card(it)));
         assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
         let dinh_quoc_five: Vec<_> = restored.stats.bag.iter().filter(|it| it.gold_set_id == 33).collect();
         assert!(dinh_quoc_five.len() >= 5 && dinh_quoc_five.iter().all(|it| !it.magic.is_empty()));
@@ -251,14 +251,14 @@ fail admin_card_denied
 "));
 
     assert!(run(&use_card).contains("Thẻ Admin"));
-    world.admin_card_accounts.clear();
+    crate::module::admin_card::set_admins(&world.modules, &[]);
     assert!(command("choose 4", &mut account, 1, &world).contains("admin_card_denied"));
 
-    world.admin_card_accounts.insert("cardtest".into());
+    crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     for cmd in [use_card.as_str(), "choose 9", "choose 0"] {
         command(cmd, &mut account, 1, &world);
     }
-    world.admin_card_accounts.clear();
+    crate::module::admin_card::set_admins(&world.modules, &[]);
     assert!(command("dlg_number 5", &mut account, 1, &world).contains("admin_card_denied"));
 }
 
@@ -270,7 +270,6 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
     let npc_templates = NpcTemplateTable::load(&root);
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -318,6 +317,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
     };
+    crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     let (tx, rx) = std::sync::mpsc::channel();
     world.push_txs.lock().unwrap().insert(1, tx);
     world.tickets.lock().unwrap().insert(
@@ -338,7 +338,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         .stats
         .bag
         .iter()
-        .find(|it| crate::admin_card::is_card(it))
+        .find(|it| crate::module::admin_card::is_card(it))
         .unwrap()
         .uid;
     let find_opt = |menu: &str, needle: &str| -> usize {
@@ -1153,7 +1153,6 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
     World {
         accounts: Mutex::new(HashMap::from([(acct.to_string(), account)])),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 1,
         spawn_y: 1,
@@ -1837,7 +1836,7 @@ fn a_ladder_query_returns_the_lines_of_one_board() {
 fn a_command_of_a_module_that_is_off_does_not_exist() {
     let Some(mut world) = world_with_role("acc") else { return };
     world.modules = Modules::default();
-    for line in ["ladder 2", "trade 5", "trade_confirm", "enchase 1 5", "quests", "no_such_command"] {
+    for line in ["ladder 2", "trade 5", "trade_confirm", "enchase 1 5", "quests", "dlg_number 5", "no_such_command"] {
         assert_eq!(command(line, &mut Some("acc".to_string()), 1, &world), "fail unknown\n", "{line}");
         assert_eq!(command(line, &mut None, 1, &world), "fail unknown\n", "{line}");
     }
@@ -2428,14 +2427,14 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
-    let mut world = world_with_role_from_root("u33b", DataRoot::open(&path).unwrap());
+    let world = world_with_role_from_root("u33b", DataRoot::open(&path).unwrap());
     assert!(world.player_tables.skill_def(715).is_some());
-    world.admin_card_accounts.insert("u33b".into());
+    crate::module::admin_card::set_admins(&world.modules, &["u33b"]);
     let card_uid = {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("u33b").unwrap().role.as_mut().unwrap();
-        assert!(crate::admin_card::issue(role, &world, "u33b"));
-        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
+        assert!(crate::module::admin_card::issue(role, &world, "u33b"));
+        role.stats.bag.iter().find(|item| crate::module::admin_card::is_card(item)).unwrap().uid
     };
     let run = |line: &str| command(line, &mut Some("u33b".into()), 1, &world);
     let use_card = format!("useitem {card_uid}");
@@ -5006,7 +5005,6 @@ end
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5140,7 +5138,6 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5724,7 +5721,6 @@ end
     }
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5986,7 +5982,6 @@ end
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -6395,7 +6390,6 @@ end
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -6638,7 +6632,6 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
     let root = DataRoot::open(&dir).unwrap();
     let world = World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: HashSet::new(),
         spawn_world: 53,
         spawn_x: 1000,
         spawn_y: 1000,
@@ -6812,7 +6805,6 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
     let root = DataRoot::open(&dir).unwrap();
     let world = World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: HashSet::new(),
         spawn_world: 53,
         spawn_x: 1000,
         spawn_y: 1000,

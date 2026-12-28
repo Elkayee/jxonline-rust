@@ -3,7 +3,6 @@
 // The admin socket is a Unix domain socket; std has no stable equivalent on Windows.
 #[cfg(unix)]
 mod admin;
-mod admin_card;
 mod aura;
 mod bishop_link;
 mod boot;

@@ -170,7 +170,6 @@ impl ScenarioWorld {
         }
         let world = World {
             accounts: Default::default(),
-            admin_card_accounts: Default::default(),
             spawn_world: world_id,
             spawn_x: 1000,
             spawn_y: 1000,
