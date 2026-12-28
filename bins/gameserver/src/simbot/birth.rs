@@ -164,8 +164,8 @@ fn spend_points(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>) 
 fn dress(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>, path: Option<&CompanionPath>, seed: u32) {
     let tables = &world.player_tables;
     // Kiếm for a character without attack skills.
+    // Equip the chosen path's weapon even before its level-90 skill is unlocked.
     let skill = path
-        .filter(|p| role.stats.have_magic(p.main) > 0)
         .map(|p| p.main)
         .or_else(|| life::main_skill(&role.stats, tables, arch, |_| true));
     let limit = skill
@@ -268,7 +268,14 @@ mod companion_tests {
         let tables = &world.player_tables;
         for (n, path) in companion_paths().iter().enumerate() {
             let allowed = crate::player::sect_skill_list(&path.faction);
-            for id in path.skill_priority() {
+            let raw: Vec<_> = std::iter::once(path.main)
+                .chain(path.synergy.iter().copied())
+                .chain(path.weapon.iter().copied())
+                .chain(path.buffs.iter().copied())
+                .collect();
+            assert_eq!(raw.len(), raw.iter().collect::<HashSet<_>>().len(), "{}", path.id);
+            for id in raw {
+                assert!(!crate::player::is_trap_skill(id), "{}: trap {id}", path.id);
                 assert!(allowed.contains(&id), "{}: {id}", path.id);
                 assert!(tables.skill_def(id).is_some(), "{}: {id}", path.id);
                 assert!(tables.skill_limits(id).0 <= 90, "{}: {id}", path.id);
@@ -295,10 +302,10 @@ mod companion_tests {
                 }
                 if i32::from(level) >= tables.skill_limits(path.main).0 {
                     assert!(s.have_magic(path.main) > 0, "{} {level}", path.id);
-                    let def = tables.skill_def(path.main).unwrap();
-                    assert!(def.check_weapon(s.equipped_weapon_code()).is_ok(),
-                        "{} {level}: weapon {} expected {}", path.id, s.equipped_weapon_code(), def.eqt_limit);
                 }
+                let def = tables.skill_def(path.main).unwrap();
+                assert!(def.check_weapon(s.equipped_weapon_code()).is_ok(),
+                    "{} {level}: weapon {} expected {}", path.id, s.equipped_weapon_code(), def.eqt_limit);
             }
         }
     }
