@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jx_simbot::brain::{next_phase, should_kite, PkRole};
 use jx_simbot::{ActivityKind, ArchetypeConfig, BotProfile, SimbotConfig, TrainMapBand};
 
 use crate::combat::{scene_dist, NpcInstance};
@@ -68,6 +69,7 @@ pub struct Scene<'a> {
     pub teams: &'a HashMap<String, u32>,
     pub npcs: &'a [NpcInstance],
     pub ground: &'a [GroundItem],
+    pub pk_targets: &'a HashMap<String, super::pk_ai::PkTarget>,
 }
 
 /// The bot that decides now.
@@ -109,6 +111,7 @@ impl Me<'_> {
 enum Target {
     Npc(u32),
     Drop(u32),
+    Player(u32),
 }
 
 /// The monster that a bot fights.
@@ -139,6 +142,8 @@ struct Mind {
     /// Look for a better attack at this tick.
     attack_until: u64,
     next_drink: u64,
+    pk_phase: usize,
+    next_pk_switch: u64,
     /// Sitting until life and mana are back.
     resting: bool,
     /// `gear_key` of the last look in the bag.
@@ -296,6 +301,7 @@ impl Life {
             Self::keep_stall,
             Self::pause,
             Self::drink,
+            Self::pk_fight,
             Self::quest,
             Self::watch_training,
             Self::go_shopping,
@@ -473,12 +479,81 @@ impl Life {
         if scene.now < mind.next_drink {
             return Act::Pass;
         }
-        let life = (part(s.life, s.life_max) < 55).then(|| medicine(me.role, 0)).flatten();
-        let mana = || (part(s.mana, s.mana_max) < 25).then(|| medicine(me.role, 1)).flatten();
+        let (hp_limit, mp_limit) = if scene.cfg.pk_ai_enabled && s.fight_state != 0 && scene.pk_targets.contains_key(me.key) {
+            (65, 35)
+        } else {
+            (55, 25)
+        };
+        let life = (part(s.life, s.life_max) < hp_limit && s.life_potion.remaining_frames <= SECOND as i32)
+            .then(|| medicine(me.role, 0)).flatten();
+        let mana = || (part(s.mana, s.mana_max) < mp_limit && s.mana_potion.remaining_frames <= SECOND as i32)
+            .then(|| medicine(me.role, 1)).flatten();
         let Some(uid) = life.or_else(mana) else { return Act::Pass };
         // A medicine works for some seconds.
         mind.next_drink = scene.now + 3 * SECOND;
         Act::Cmd(format!("useitem {uid}"))
+    }
+
+    /// Fight only legal targets in a fight zone, using the same commands as a player.
+    pub(crate) fn pk_fight(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        let s = &me.role.stats;
+        if !scene.cfg.pk_ai_enabled || s.fight_state == 0 {
+            return Act::Pass;
+        }
+        let mind = self.minds.entry(me.bot.bot_id).or_default();
+        if s.pk_mode == 0 {
+            if !s.forbid_change_pk && scene.now >= mind.next_pk_switch {
+                mind.next_pk_switch = scene.now + 60 * SECOND;
+                return Act::Cmd("pk 1".into());
+            }
+            return Act::Pass;
+        }
+        let Some(foe) = scene.pk_targets.get(me.key).copied() else { return Act::Pass };
+        let tables = &scene.world.player_tables;
+        let enemy = SkillTarget::Entity { is_player: true, is_dialoger: false, relation: SkillRelation::Enemy };
+        let mut skills: Vec<u16> = s.skills.iter().map(|k| k.id).filter(|&id| {
+            id != 210 && !is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
+                d.req_level <= 90 && !d.is_exp_skill && !d.is_passive()
+                && d.check_horse(s.horse).is_ok() && d.check_weapon(s.equipped_weapon_code()).is_ok())
+        }).collect();
+        skills.sort_unstable();
+        let usable = |id: u16| {
+            let a = attack_with(scene.world, id, s.effective_skill_level(id, tables));
+            (s.can_pay_skill_cost(a.cost.0, a.cost.1) && me.role.check_skill_cadence(id, scene.now).is_ok()).then_some(a)
+        };
+        let priority = me.archetype(scene.cfg).map(|a| a.skill_priority.as_slice()).unwrap_or(&[]);
+        let priority_key = |id: u16| (priority.iter().position(|&v| v == id).unwrap_or(usize::MAX), id);
+        skills.sort_by_key(|&id| priority_key(id));
+        let offensive = |id: u16| tables.skill_def(id).is_some_and(|d|
+            !d.is_aura && !d.is_buff_or_heal() && d.target_enemy && d.check_target(enemy).is_ok());
+        let main = skills.iter().copied().filter(|&id| offensive(id) && !tables.skill_def(id).unwrap().is_curse())
+            .next().unwrap_or(PLAIN_ATTACK);
+        let main_range = attack_with(scene.world, main, s.effective_skill_level(main, tables).max(1)).range;
+        let support = me.archetype(scene.cfg).is_some_and(|a| a.role == "support");
+        let role = if support { PkRole::Support } else if main_range > 160.0 { PkRole::Ranged } else { PkRole::Melee };
+        let dist = scene_dist(me.role.x, me.role.y, foe.x, foe.y);
+        if should_kite(role, dist, main_range) {
+            if let Some((x, y)) = away_from(scene.world, me.role.world, (me.role.x, me.role.y), (foe.x, foe.y), f64::from(me.reach(scene.now)).max(30.0)) {
+                return Act::Cmd(format!("move {x} {y} run"));
+            }
+        }
+        let curse = skills.iter().copied().filter(|&id| offensive(id) && tables.skill_def(id).unwrap().is_curse())
+            .find_map(usable);
+        let damage = usable(main);
+        let aura = skills.iter().copied().find(|&id| tables.skill_def(id).is_some_and(|d| d.is_aura))
+            .filter(|&id| me.role.active_aura.is_none_or(|(active, _)| active != id));
+        let actions = [curse.is_some(), damage.is_some(), aura.is_some()];
+        let Some(phase) = next_phase(mind.pk_phase, actions) else { return Act::Wait };
+        if phase == 2 {
+            mind.pk_phase = 0;
+            return Act::Cmd(format!("aura {}", aura.unwrap()));
+        }
+        let attack = if phase == 0 { curse.unwrap() } else { damage.unwrap() };
+        mind.pk_phase = (phase + 1) % 3;
+        if dist > attack.range {
+            return self.walk_to(scene, me, Target::Player(foe.hash), (foe.x, foe.y));
+        }
+        Act::Cmd(format!("attack {} {}", foe.hash, attack.skill))
     }
 
     /// Run from monsters with low life, then sit until it is back.

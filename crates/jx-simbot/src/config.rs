@@ -60,6 +60,8 @@ pub struct SimbotConfig {
     pub overload_ms: f64,
     /// A bot in a PK mode may attack a monster that fights another player.
     pub allow_ks_in_pk: bool,
+    /// Enable autonomous PvP in fight zones. Disabled by default.
+    pub pk_ai_enabled: bool,
     pub event_log: EventLogConfig,
     pub chat_events: ChatEventsConfig,
     pub quests: QuestsConfig,
@@ -84,6 +86,7 @@ impl Default for SimbotConfig {
             save_interval_ticks: 5400,
             overload_ms: 25.0,
             allow_ks_in_pk: false,
+            pk_ai_enabled: false,
             event_log: EventLogConfig::default(),
             chat_events: ChatEventsConfig::default(),
             quests: QuestsConfig::default(),

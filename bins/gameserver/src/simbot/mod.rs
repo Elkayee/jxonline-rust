@@ -11,6 +11,7 @@ mod da_tau;
 pub mod gear;
 pub mod life;
 pub mod observe;
+pub(crate) mod pk_ai;
 mod quest;
 mod shop;
 pub mod social;
@@ -497,7 +498,8 @@ impl SimbotHost {
             let npcs = world.npcs.lock().expect("npcs");
             let ground = world.ground_items.lock().expect("ground_items");
             let teams = accounts.iter().filter_map(|(k, a)| Some((k.clone(), a.role.as_ref()?.team_id))).filter(|t| t.1 != 0).collect();
-            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, npcs: &npcs, ground: &ground };
+            let pk_targets = if self.config.pk_ai_enabled { pk_ai::targets(&accounts) } else { HashMap::new() };
+            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, npcs: &npcs, ground: &ground, pk_targets: &pk_targets };
             self.life.start_tick(&scene);
             self.life.quests.start_tick(self.snapshot.bots.iter().filter(|b| b.quests.active.is_some()).count());
             for (rank, bot) in self.snapshot.bots.iter_mut().enumerate() {
