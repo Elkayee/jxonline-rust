@@ -265,7 +265,6 @@ impl Default for ChatState {
             drag: None,
         };
         state.push_sys("Chào mừng đến với Võ Lâm Truyền Kỳ!");
-        state.push_sys("Enter: Chat, Alt+0..9: Câu nhanh, H: Lên ngựa, G: Bản đồ, I: Hành trang, 1-9: Uống thuốc");
         state
     }
 }
