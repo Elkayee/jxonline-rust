@@ -2,7 +2,6 @@
 
 use super::super::*;
 use crate::bishop_link::PendingTicket;
-use jx_role::net::wire;
 
 const LINES: &str = "stats\nlogin a b\ntoken nobody\ntoken T\nstats\nskills\ninv\nnothing\nquit\nstats\n";
 
