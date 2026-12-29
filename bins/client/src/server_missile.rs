@@ -12,6 +12,8 @@ use crate::{AnimCache, Files, Form, NpcAction, NpcMark, RemotePlayers};
 
 /// A missile without a `mend` disappears this long after its last flying tick.
 const LOST_AFTER_SECS: f32 = 1.0;
+/// `MISSLE_MMK_Stand` (`KMissle::StepFly`, `0x0808cbd0`): stationary missile.
+const MOVE_STAND: i32 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndReason {
@@ -56,6 +58,9 @@ impl NewMissile {
 
     /// Scene position `ticks` after the `mnew` line, for all kinds but `MOVE_FOLLOW`.
     fn position(&self, ticks: f32) -> Vec2 {
+        if self.move_kind == MOVE_STAND {
+            return self.start;
+        }
         let mut flown = self.flown(ticks);
         if self.move_kind == MOVE_ROLL_BACK && flown > self.turn() {
             flown = 2.0 * self.turn() - flown;
@@ -566,5 +571,15 @@ mod tests {
         let fixed = new("mnew 22 555 384 20 1048 1000 16.00 0.00 3 0 36 -48");
         let (pf, _) = fixed.orbit(3.0, Some(Vec2::new(9999.0, 9999.0)));
         assert!(((pf - Vec2::new(1000.0, 1000.0)).length() - 48.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stand_missile_stays_at_start_even_with_nonzero_vel() {
+        // Thiếu Lâm 14 (Hàng Long Bất Vũ, missile 66): MoveKind=0 with Speed=20 in missles.txt.
+        let m = new("mnew 9 1 14 20 1000 1000 20.00 0.00 0 5 15 0");
+        assert_eq!(m.move_kind, MOVE_STAND);
+        assert_eq!(m.position(0.0), Vec2::new(1000.0, 1000.0));
+        assert_eq!(m.position(10.0), Vec2::new(1000.0, 1000.0));
+        assert_eq!(m.position(20.0), Vec2::new(1000.0, 1000.0));
     }
 }
