@@ -286,8 +286,19 @@ mod companion_tests {
                 assert!(tables.skill_limits(id).0 <= 90, "{}: {id}", path.id);
             }
             let main_weapon = tables.skill_def(path.main).unwrap().eqt_limit;
+            if path.role != "support" {
+                assert!(!path.weapon.is_empty(), "{}: missing weapon mastery", path.id);
+            }
             for &id in &path.weapon {
-                assert_eq!(tables.skill_def(id).unwrap().eqt_limit, main_weapon, "{}: {id}", path.id);
+                let wdef = tables.skill_def(id).unwrap();
+                assert_eq!(wdef.skill_style, 3, "{}: weapon skill {id} must be passive", path.id);
+                assert!(
+                    wdef.eqt_limit == -2 || wdef.eqt_limit == main_weapon,
+                    "{}: weapon {id} eqt {} incompatible with main {}",
+                    path.id,
+                    wdef.eqt_limit,
+                    main_weapon
+                );
             }
             for level in [10, 60, 90, 120] {
                 let profile = BotProfile {
@@ -311,6 +322,16 @@ mod companion_tests {
                 let def = tables.skill_def(path.main).unwrap();
                 assert!(def.check_weapon(s.equipped_weapon_code()).is_ok(),
                     "{} {level}: weapon {} expected {}", path.id, s.equipped_weapon_code(), def.eqt_limit);
+                for &id in &path.buffs {
+                    let bdef = tables.skill_def(id).unwrap();
+                    assert!(
+                        bdef.check_weapon(s.equipped_weapon_code()).is_ok(),
+                        "{} {level}: buff {id} eqt {} incompatible with weapon {}",
+                        path.id,
+                        bdef.eqt_limit,
+                        s.equipped_weapon_code()
+                    );
+                }
             }
         }
     }
