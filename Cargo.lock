@@ -2402,6 +2402,7 @@ version = "0.1.0"
 dependencies = [
  "jx-auto",
  "jx-data",
+ "jx-events",
  "jx-lua",
  "jx-nav",
  "jx-pak",
@@ -2902,6 +2903,13 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "serde_json",
+]
+
+[[package]]
+name = "jx-events"
+version = "0.1.0"
+dependencies = [
+ "jx-data",
 ]
 
 [[package]]
