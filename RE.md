@@ -1921,4 +1921,16 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Chịu lỗi file hỏng / thiếu khóa (`parse_config_tolerant`):** không làm treo client; giữ nguyên mọi khóa hợp lệ, dùng `AutoConfig::safe_default()` cho khóa thiếu/sai kiểu và báo trực tiếp lên khung chat hệ thống.
 - **Mặc định an toàn & tắt khi vào game:** `AutoConfig::safe_default()` tắt mọi tùy chọn tiêu bạc/bán đồ/rời bãi rủi ro (`auto_portal = false`); `AutoPlayConfig::load_for_character` luôn ép `state.enabled = false` khi vào nhân vật.
 
+---
+
+## Phần 40 - Auto hậu cần: sửa đồ, bán rác và mua thuốc (`#680`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherRepairEqCK`, `OtherSellTrashCK`, `SaveTrashPrice`, `VTMuaThuoc*`) của VLOFFLINE:
+
+- **Mặc định an toàn:** toàn bộ công tắc `auto_repair`, `sell_trash`, `buy_hp_enabled`, `buy_mp_enabled` mặc định tắt (`false`).
+- **Bảo vệ tuyệt đối khi bán rác (`is_protected_from_sell`):** không bao giờ bán đồ đang mặc (`is_equipped`), đồ khóa (`is_locked`), vật phẩm nhiệm vụ (`is_quest`), đồ Hoàng Kim (`quality >= 2`), đồ khớp bộ lọc thuộc tính (`matches_filter`), vật phẩm không phải trang bị (`genre != 0`), và trang bị có `price > save_trash_price` khi bật.
+- **Sửa đồ (`plan_repairs`):** chỉ sửa trang bị đang mặc bị giảm độ bền (`durability < max_durability`).
+- **Mua thuốc (`plan_buy_potions`):** giới hạn số lượng giữ `1..=200`, chỉ mua khi dưới ngưỡng; thiếu bạc thì dừng bước mua và trả `MSG_LOGISTICS_NO_MONEY`, không lặp vô hạn.
+
+
 
