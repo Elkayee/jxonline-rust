@@ -34,10 +34,21 @@ impl DaTauRewardKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DaTauTaskKind {
     BuyItem { price_silver: i32 },
-    FindItem,
-    ViewItem,
-    MapShard,
+    FindItem {
+        has_in_bag: bool,
+        is_protected: bool,
+        shop_price: Option<i32>,
+    },
+    ViewItem {
+        has_in_bag: bool,
+        is_protected: bool,
+        shop_price: Option<i32>,
+    },
+    MapShard { map_id: i32 },
     GainExp,
+    ShxtPiece,
+    /// Objectives that Auto does not execute directly (repute, luck, PK, TongKim).
+    ManualObjective,
     Other,
 }
 
@@ -49,9 +60,13 @@ pub struct DaTauAutoConfig {
     pub budget_van: i32,
     /// Defaults to `false` so canceling never unexpectedly wipes a streak.
     pub auto_cancel: bool,
+    /// Defaults to `false`: never turn in Hoàng Kim or filter-protected items.
+    pub allow_turnin_protected: bool,
     /// When a quest cannot be completed, fall back to the saved training spot.
     pub fallback_train: bool,
     pub fallback_spot: Option<(i32, i32, i32)>,
+    /// Dedicated training spot (`BaiMap`, `BaiX`, `BaiY`) for EXP / SHXT-piece quests.
+    pub bai_spot: Option<(i32, i32, i32)>,
     pub reward_priority: [DaTauRewardKind; 6],
 }
 
@@ -61,8 +76,10 @@ impl Default for DaTauAutoConfig {
             enabled: false,
             budget_van: 10,
             auto_cancel: false,
+            allow_turnin_protected: false,
             fallback_train: true,
             fallback_spot: None,
+            bai_spot: None,
             reward_priority: [
                 DaTauRewardKind::Exp,
                 DaTauRewardKind::Money,
@@ -95,6 +112,9 @@ pub enum DaTauAction {
     WaitBagSpace,
     AcceptQuest,
     BuyQuestItem { cost_silver: i32 },
+    TurnInBagItem,
+    FarmMapForShard { map_id: i32 },
+    TrainForQuest(Option<(i32, i32, i32)>),
     TurnInQuest,
     PickReward(DaTauRewardKind),
     CancelQuest,
@@ -146,30 +166,56 @@ pub fn plan_datau_step(
         return DaTauAction::TurnInQuest;
     }
 
+    let fallback = |cfg: &DaTauAutoConfig, st: &DaTauState| {
+        if cfg.auto_cancel && st.cancel_left > 0 {
+            DaTauAction::CancelQuest
+        } else if cfg.fallback_train {
+            DaTauAction::FallbackToTrain(cfg.fallback_spot)
+        } else {
+            DaTauAction::PauseUnsupported
+        }
+    };
+    let budget = (cfg.budget_van.max(0) as i64).saturating_mul(10_000);
+
     match st.quest_kind {
         Some(DaTauTaskKind::BuyItem { price_silver }) => {
-            let budget = (cfg.budget_van.max(0) as i64).saturating_mul(10_000);
             if (price_silver as i64) <= budget && (st.player_money as i64) >= (price_silver as i64)
             {
                 DaTauAction::BuyQuestItem {
                     cost_silver: price_silver,
                 }
-            } else if cfg.auto_cancel && st.cancel_left > 0 {
-                DaTauAction::CancelQuest
-            } else if cfg.fallback_train {
-                DaTauAction::FallbackToTrain(cfg.fallback_spot)
             } else {
-                DaTauAction::PauseUnsupported
+                fallback(cfg, st)
             }
         }
-        Some(_) | None => {
-            if cfg.auto_cancel && st.cancel_left > 0 {
-                DaTauAction::CancelQuest
-            } else if cfg.fallback_train {
-                DaTauAction::FallbackToTrain(cfg.fallback_spot)
+        Some(DaTauTaskKind::FindItem {
+            has_in_bag,
+            is_protected,
+            shop_price,
+        })
+        | Some(DaTauTaskKind::ViewItem {
+            has_in_bag,
+            is_protected,
+            shop_price,
+        }) => {
+            if has_in_bag && (!is_protected || cfg.allow_turnin_protected) {
+                DaTauAction::TurnInBagItem
+            } else if let Some(price) = shop_price {
+                if (price as i64) <= budget && (st.player_money as i64) >= (price as i64) {
+                    DaTauAction::BuyQuestItem { cost_silver: price }
+                } else {
+                    fallback(cfg, st)
+                }
             } else {
-                DaTauAction::PauseUnsupported
+                fallback(cfg, st)
             }
+        }
+        Some(DaTauTaskKind::MapShard { map_id }) => DaTauAction::FarmMapForShard { map_id },
+        Some(DaTauTaskKind::GainExp) | Some(DaTauTaskKind::ShxtPiece) => {
+            DaTauAction::TrainForQuest(cfg.bai_spot.or(cfg.fallback_spot))
+        }
+        Some(DaTauTaskKind::ManualObjective) | Some(DaTauTaskKind::Other) | None => {
+            fallback(cfg, st)
         }
     }
 }
@@ -259,6 +305,94 @@ mod tests {
         assert_eq!(
             plan_datau_step(&cfg, &st_exp, &[]),
             DaTauAction::FallbackToTrain(Some((53, 1200, 1400)))
+        );
+    }
+
+    #[test]
+    fn handles_find_view_map_shard_exp_shxt_and_manual_objectives() {
+        let mut cfg = DaTauAutoConfig::default();
+        cfg.enabled = true;
+        cfg.budget_van = 5;
+        cfg.bai_spot = Some((78, 1500, 1600));
+        cfg.fallback_spot = Some((53, 1000, 1000));
+
+        // 1. FindItem protected in bag must NOT be turned in without permission
+        let st_prot = DaTauState {
+            has_active_quest: true,
+            quest_kind: Some(DaTauTaskKind::FindItem {
+                has_in_bag: true,
+                is_protected: true,
+                shop_price: None,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_datau_step(&cfg, &st_prot, &[]),
+            DaTauAction::FallbackToTrain(Some((53, 1000, 1000)))
+        );
+
+        // Unprotected in bag -> turn in immediately
+        let st_ok = DaTauState {
+            quest_kind: Some(DaTauTaskKind::ViewItem {
+                has_in_bag: true,
+                is_protected: false,
+                shop_price: None,
+            }),
+            ..st_prot.clone()
+        };
+        assert_eq!(plan_datau_step(&cfg, &st_ok, &[]), DaTauAction::TurnInBagItem);
+
+        // Not in bag but available in shop within budget -> buy it
+        let st_shop = DaTauState {
+            player_money: 30_000,
+            quest_kind: Some(DaTauTaskKind::FindItem {
+                has_in_bag: false,
+                is_protected: false,
+                shop_price: Some(25_000),
+            }),
+            ..st_prot.clone()
+        };
+        assert_eq!(
+            plan_datau_step(&cfg, &st_shop, &[]),
+            DaTauAction::BuyQuestItem { cost_silver: 25_000 }
+        );
+
+        // 2. MapShard -> travel and farm target map
+        let st_shard = DaTauState {
+            quest_kind: Some(DaTauTaskKind::MapShard { map_id: 21 }),
+            ..st_prot.clone()
+        };
+        assert_eq!(
+            plan_datau_step(&cfg, &st_shard, &[]),
+            DaTauAction::FarmMapForShard { map_id: 21 }
+        );
+
+        // 3. GainExp & ShxtPiece -> use dedicated bai_spot when configured
+        let st_exp = DaTauState {
+            quest_kind: Some(DaTauTaskKind::GainExp),
+            ..st_prot.clone()
+        };
+        assert_eq!(
+            plan_datau_step(&cfg, &st_exp, &[]),
+            DaTauAction::TrainForQuest(Some((78, 1500, 1600)))
+        );
+        let st_shxt = DaTauState {
+            quest_kind: Some(DaTauTaskKind::ShxtPiece),
+            ..st_prot.clone()
+        };
+        assert_eq!(
+            plan_datau_step(&cfg, &st_shxt, &[]),
+            DaTauAction::TrainForQuest(Some((78, 1500, 1600)))
+        );
+
+        // 4. ManualObjective (repute, luck, PK, TongKim) -> fall back to training spot
+        let st_manual = DaTauState {
+            quest_kind: Some(DaTauTaskKind::ManualObjective),
+            ..st_prot
+        };
+        assert_eq!(
+            plan_datau_step(&cfg, &st_manual, &[]),
+            DaTauAction::FallbackToTrain(Some((53, 1000, 1000)))
         );
     }
 }
