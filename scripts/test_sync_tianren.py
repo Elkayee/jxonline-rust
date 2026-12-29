@@ -48,6 +48,21 @@ class TianrenManifestTests(unittest.TestCase):
             if newline == b"\r\n":
                 self.assertNotIn(b"\n", patched.replace(b"\r\n", b""))
 
+    def test_trnpc05_strips_150_and_preserves_level30(self) -> None:
+        content = (
+            b'Include("\\\\script\\\\global\\\\skills_table.lua")\n'
+            b'Include("\\\\script\\\\item\\\\skillbook.lua")\n'
+            b"function main()\n\tif(UTask_tr == 30*256) then L30_prise() end\nend\n"
+            b"function Uworld127_over()\n\tAddMagic(361,1)\n\tCheckIsCanGet150SkillTask()\n\tSetTask(127,110)\nend\n"
+        )
+        patched = sync_tianren.patch_trnpc05_bytes(sync_tianren.BOM + content)
+        self.assertTrue(patched.startswith(sync_tianren.BOM))
+        self.assertIn(b"UTask_tr == 30*256", patched)
+        self.assertIn(b"AddMagic(361,1)", patched)
+        self.assertNotIn(b"skillbook.lua", patched)
+        self.assertNotIn(b"CheckIsCanGet150SkillTask", patched)
+        self.assertEqual(patched, sync_tianren.patch_trnpc05_bytes(patched))
+
     def test_trnpc08_rejects_unknown_hook_without_writing(self) -> None:
         for content in (
             b'function main() Skill150Dialog("x") end\n',
@@ -259,6 +274,7 @@ class TianrenManifestTests(unittest.TestCase):
                 sync_tianren.TRNPC03,
                 b"\xef\xbb\xbfelseif (GetTask(30) == 5) then\r\n",
             )
+            self._put(root, sync_tianren.TRNPC05, b"function Uworld127_over()\n\tAddMagic(361,1)\nend\n")
             tr08 = self._put(root, sync_tianren.TRNPC08, b"function main() G_TASK:UnknownHook() end\n")
             tr09 = self._put(
                 root,
