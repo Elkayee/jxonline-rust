@@ -3617,7 +3617,6 @@ impl CharacterStats {
         true
     }
 
-    #[cfg(test)]
     pub fn add_test_quest_item(&mut self, detail: u16, count: i32) {
         self.remove_test_quest_item(detail);
         let mut next_uid = self
@@ -3674,7 +3673,6 @@ impl CharacterStats {
         }
     }
 
-    #[cfg(test)]
     pub fn remove_test_quest_item(&mut self, detail: u16) {
         self.bag
             .retain(|it| !(it.genre == jx_item::ITEM_GENRE_QUEST && it.detail == detail));
@@ -4745,7 +4743,7 @@ impl CharacterStats {
     }
 
     /// `DoClearPropCore`: the attributes go back to their base and give their points back.
-    fn reset_stats(&mut self, tables: &PlayerTables) {
+    pub fn reset_stats(&mut self, tables: &PlayerTables) {
         let bonus = self.tasks.get(&TASK_BONUS_STATS).copied().unwrap_or(0).to_le_bytes();
         let base = BASE_STATS[(self.series as usize).min(4)];
         let now = [

@@ -4,6 +4,27 @@ use std::path::Path;
 use jx_data::DataRoot;
 use jx_item::{ItemCatalog, ItemInstance, MagicLine};
 use crate::player::*;
+use crate::player::skill_eval::eval_skill_script_attribs;
+
+fn check_series_resistances(data: &str) {
+    let tables = PlayerTables::load(&DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(data)).unwrap());
+    assert_eq!((tables.attack_frame, tables.cast_frame, tables.hurt_frame), (18, 18, 12));
+    let want = [
+        (1, [[0; 5]; 5]),
+        (10, [[0, 0, 0, -2, 2], [-1, 0, 2, 0, 0], [0, 0, -2, 2, 0], [1, -2, 0, 0, 0], [0, 2, 0, 0, -2]]),
+        (90, [[0, 0, 0, -22, 22], [-13, 0, 22, 0, 0], [0, 0, -22, 22, 0], [13, -22, 0, 0, 0], [0, 22, 0, 0, -22]]),
+        (100, [[0, 0, 0, -25, 25], [-15, 0, 25, 0, 0], [0, 0, -25, 25, 0], [15, -25, 0, 0, 0], [0, 25, 0, 0, -25]]),
+    ];
+    let mut stats = CharacterStats::new_wood(&tables);
+    for (level, rows) in want {
+        for (series, row) in rows.into_iter().enumerate() {
+            (stats.series, stats.level) = (series as u8, level);
+            let r = stats.resistances(&tables);
+            assert_eq!([r.0, r.1, r.2, r.3, r.4], row, "series {series} level {level}");
+            assert_eq!(stats.resistances_raw_and_max(&tables), row.map(|v| (v, 75)), "series {series} level {level}");
+        }
+    }
+}
 
 fn load_tables() -> PlayerTables {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
@@ -238,7 +259,7 @@ fn load_tables() -> PlayerTables {
         let s42 = tables.skill_def(42).expect("skill 42");
         for (lv, exp_phy, exp_cold, exp_fire) in [(1, 12, 7, -5), (20, 50, 45, -15)] {
             let attrs = eval_skill_script_attribs(&root, &s42.lvl_set_script, &s42.lvl_settings, lv);
-            let (bonus, dur) = crate::extract_timed_bonus_from_attrs(&attrs);
+            let (bonus, dur) = crate::player::extract_timed_bonus_from_attrs(&attrs);
             assert!(dur > 0, "lv {lv} must have duration");
             assert_eq!((bonus.rphy, bonus.rcold, bonus.rfire), (exp_phy, exp_cold, exp_fire), "lv={lv}");
             s.set_aura_bonus(42, bonus);
@@ -257,7 +278,7 @@ fn load_tables() -> PlayerTables {
         // 2) Passive 66 (Tạp Nan Dược Kinh) adds poisonres_p.
         let s66 = tables.skill_def(66).expect("skill 66");
         let attrs66 = eval_skill_script_attribs(&root, &s66.lvl_set_script, &s66.lvl_settings, 1);
-        let (bonus66, _) = crate::extract_timed_bonus_from_attrs(&attrs66);
+        let (bonus66, _) = crate::player::extract_timed_bonus_from_attrs(&attrs66);
         assert!(bonus66.rpois > 0, "66 must grant poisonres_p: {bonus66:?}");
         s.set_aura_bonus(66, bonus66);
         assert_eq!(s.resistances(&tables).4, (base_res.4 + bonus66.rpois).clamp(-100, 75));
@@ -325,7 +346,7 @@ fn load_tables() -> PlayerTables {
         let s150 = tables.skill_def(150).expect("skill 150");
         assert_eq!(s150.skill_style, 2);
         let attrs150 = eval_skill_script_attribs(&root, &s150.lvl_set_script, &s150.lvl_settings, 20);
-        let (bonus, frames) = crate::extract_timed_bonus_from_attrs(&attrs150);
+        let (bonus, frames) = crate::player::extract_timed_bonus_from_attrs(&attrs150);
         assert!(frames > 0, "150 must have positive duration");
         assert!(bonus.add_fire_dmg != 0 || bonus.add_fire_magic != 0 || bonus.fire_enhance_p != 0);
         assert!(bonus.attack_speed != 0 || bonus.cast_speed != 0);
