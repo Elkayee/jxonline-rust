@@ -36,6 +36,7 @@ mod lua_vm;
 mod map_names;
 mod map_rules;
 mod map_spawns;
+mod menu_state;
 mod mission;
 mod module;
 mod pak_overlay;

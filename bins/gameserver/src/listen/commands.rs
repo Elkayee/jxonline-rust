@@ -3058,6 +3058,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            menu_state: 0,
+            trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -7588,6 +7590,88 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.muted_channels |= bit;
             }
             format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
+        }
+        "trade_open" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_banner = parts.collect::<Vec<_>>().join(" ");
+            let is_trading = world.modules.is_busy(&name);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if role.menu_state == crate::menu_state::MENU_STATE_NORMAL {
+                let teams = world.teams.lock().expect("teams");
+                if teams.team_of(&name).is_some_and(|t| t.leader == name && t.open) {
+                    role.menu_state = crate::menu_state::MENU_STATE_TEAM_OPEN;
+                }
+            }
+            let close_team = match crate::menu_state::apply_trade_open(
+                &mut role.menu_state,
+                &mut role.trade_banner,
+                &raw_banner,
+                is_trading,
+                false,
+            ) {
+                Ok(c) => c,
+                Err(msg) => return format!("msg {msg}\nfail trade_open\n"),
+            };
+            let (my_world, my_x, my_y, state, banner) = (
+                role.world,
+                role.x,
+                role.y,
+                role.menu_state,
+                role.trade_banner.clone(),
+            );
+            let line = crate::menu_state::format_menu_state_line(crate::team::fnv1a(&name), state, &banner);
+            if close_team {
+                let mut teams = world.teams.lock().expect("teams");
+                let fx = teams.close_open_if_leader(&name);
+                let mut people = crate::team::People::new(&mut accounts);
+                crate::team::apply(&mut people, &mut teams, &world.player_tables, fx);
+            }
+            for (acct_name, acct) in accounts.iter_mut() {
+                if acct_name == &name {
+                    continue;
+                }
+                if let Some(other) = acct.role.as_mut() {
+                    if other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y) {
+                        other.pending_events.push(line.clone());
+                    }
+                }
+            }
+            format!("{line}\nok trade_open\n")
+        }
+        "trade_close_flag" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let is_trading = world.modules.is_busy(&name);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if let Err(msg) = crate::menu_state::apply_trade_close(
+                &mut role.menu_state,
+                &mut role.trade_banner,
+                is_trading,
+            ) {
+                return format!("msg {msg}\nfail trade_close_flag\n");
+            }
+            let (my_world, my_x, my_y) = (role.world, role.x, role.y);
+            let line = crate::menu_state::format_menu_state_line(crate::team::fnv1a(&name), 0, "");
+            for (acct_name, acct) in accounts.iter_mut() {
+                if acct_name == &name {
+                    continue;
+                }
+                if let Some(other) = acct.role.as_mut() {
+                    if other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y) {
+                        other.pending_events.push(line.clone());
+                    }
+                }
+            }
+            format!("{line}\nok trade_close_flag\n")
         }
         "friend_list" => {
             let Some(name) = account.clone() else {
