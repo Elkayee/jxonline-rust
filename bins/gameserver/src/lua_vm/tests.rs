@@ -46,6 +46,7 @@ mod emei;
 mod kunlun;
 mod kunlun_30_40;
 mod kunlun_50_departure;
+mod kunlun_90;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
