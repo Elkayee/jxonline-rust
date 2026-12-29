@@ -7,6 +7,7 @@ pub mod brain;
 pub mod chat;
 pub mod chatter;
 pub mod config;
+pub mod companion_edit;
 pub mod companion_paths;
 pub mod companion_squad;
 pub mod companion_store;
