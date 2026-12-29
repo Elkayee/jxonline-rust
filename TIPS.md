@@ -13,8 +13,8 @@ Tài liệu này tổng hợp các quy trình đã kiểm chứng thực tế đ
 ### Các bước thực hiện
 
 1. **Tra cứu thông tin map**
-   - Tìm `<map_id>` và đường dẫn thư mục `<rel_path>` trong `data/server/settings/MapList.ini` (file dùng encoding **UTF-8 BOM**, ví dụ `179=江南区\罗霄山\罗霄山`).
-   - Tra tọa độ trên bản đồ thế giới `<map_id>_MapPos=x,y` trong `/home/serenity/server1/settings/maplist.ini` (lưu ý: đôi khi cần tinh chỉnh vài pixel cho khớp với ảnh `剑侠大地图2.spr`).
+   - Tìm `<map_id>` và đường dẫn thư mục `<rel_path>` trong `data/server/settings/MapList.ini` (file dùng encoding **UTF-8 BOM**, giá trị là đường dẫn với tên gốc; tên mới tra trong `crates/jx-data/src/ten_file.tsv`).
+   - Tra tọa độ trên bản đồ thế giới `<map_id>_MapPos=x,y` trong `/home/serenity/server1/settings/maplist.ini` (lưu ý: đôi khi cần tinh chỉnh vài pixel cho khớp với ảnh `kiem_hiep_dai_dia_do_2.spr`).
    - Kiểm tra `<map_id>` đã được bật trong `data/server/maps/WorldSet.ini` (nếu chưa, thêm `World<N>=<map_id>` và tăng `Count`).
 
 2. **Copy dữ liệu Server (`Region_S` + `.wor`)**
@@ -42,7 +42,7 @@ Tài liệu này tổng hợp các quy trình đã kiểm chứng thực tế đ
      map	id:<map_id>	<Tên tiếng Việt>
      map	<Tên chữ Hán>	<Tên tiếng Việt>
      ```
-   - (Tùy chọn) Cập nhật tên map trong `bins/gameserver/src/quest_guide.rs` nếu có nhiệm vụ dẫn đường tới map này.
+   - (Tùy chọn) Cập nhật tên map trong `packs/jx/server/settings/map_names.txt` nếu map cần tên tiếng Việt riêng.
 
 5. **Kiểm tra & xác nhận**
    - Chạy `cargo check -p gameserver -p client` và `cargo test -p client minimap`.

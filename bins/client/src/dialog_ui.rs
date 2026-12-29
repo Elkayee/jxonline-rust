@@ -6,12 +6,12 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::rich_text::{self, RichLine, Slider, SliderPart};
 use crate::ui::{Ini, Rect4};
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use crate::ui_manager::{HeldClickGuard, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
 /// Font size and line height of both lists.
-const FONT: u32 = 14;
+const FONT: u32 = UiFont::SM;
 const LINE_H: f32 = 15.0;
 /// The black of the art has an alpha of 98 of 255, which the original blends without
 /// linear light. This makes the window as dark as there.
@@ -108,7 +108,7 @@ fn rows_of(r: Rect4) -> usize {
     (r.h / LINE_H) as usize
 }
 
-/// `滚动选择界面.ini`
+/// `con_dong_tuyen_trach_gioi_dien.ini`
 #[derive(Resource, Clone)]
 pub struct DialogLayout {
     panel: Rect4,
@@ -122,7 +122,7 @@ pub struct DialogLayout {
 
 impl DialogLayout {
     fn load(files: &crate::files::Files) -> Self {
-        let ini = Ini::load(files, "滚动选择界面");
+        let ini = Ini::load(files, "con_dong_tuyen_trach_gioi_dien");
         let thumb = ini.rect("Select_Scroll_Btn");
         Self {
             panel: ini.rect("Main"),
@@ -186,8 +186,8 @@ pub fn spawn_dialog_ui(
     images: &mut Assets<Image>,
 ) {
     let layout = DialogLayout::load(files);
-    let art = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\NPC对话条\滚动选择对话条-小2.spr", 0);
-    let thumb = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\好友qq\通用拖动条.spr", 0);
+    let art = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\npc_doi_thoai_dieu\con_dong_tuyen_trach_doi_thoai_dieu-tieu_2.spr", 0);
+    let thumb = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\hao_huu_qq\thong_dung_tha_dong_dieu.spr", 0);
     let at = |r: Rect4| Node {
         position_type: PositionType::Absolute,
         left: Val::Px(r.x),
@@ -293,7 +293,7 @@ pub fn spawn_dialog_ui(
                     ))
                     .with_children(|hdr| {
                         hdr.spawn((
-                            BitmapText::label("Bạn đã trọng thương", 18.0, Color::srgb_u8(255, 198, 128)),
+                            BitmapText::label("Bạn đã trọng thương", UiFont::XL_F32, Color::srgb_u8(255, 198, 128)),
                         ));
                     });
 
@@ -312,7 +312,7 @@ pub fn spawn_dialog_ui(
                     ))
                     .with_children(|body| {
                         body.spawn((
-                            BitmapText::label("Nhân vật đã kiệt sức.\nHãy bấm nút bên dưới để về thành dưỡng sức.", 14.0, TEXT_MAIN).wrapped(350.0),
+                            BitmapText::label("Nhân vật đã kiệt sức.\nHãy bấm nút bên dưới để về thành dưỡng sức.", UiFont::SM_F32, TEXT_MAIN).wrapped(350.0),
                             DeathBodyText,
                         ));
                     });
@@ -334,7 +334,7 @@ pub fn spawn_dialog_ui(
                     ))
                     .with_children(|btn| {
                         btn.spawn((
-                            BitmapText::label("Về thành dưỡng sức", 16.0, TEXT_GOLD),
+                            BitmapText::label("Về thành dưỡng sức", UiFont::MD_F32, TEXT_GOLD),
                         ));
                     });
             });
