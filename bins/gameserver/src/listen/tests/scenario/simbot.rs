@@ -584,13 +584,13 @@ fn scenario_simbot_tianwang_route_669() {
     let paths: Vec<String> = manifest["scripts"].as_array().unwrap().iter()
         .filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let maps = [
-        ("天王接引弟子.lua", 11), ("twnpc02.lua", 60), ("twnpc03.lua", 59),
+        ("thien_vuong_tiep_dan_de_tu.lua", 11), ("twnpc02.lua", 60), ("twnpc03.lua", 59),
         ("twnpc04.lua", 59), ("twnpc05.lua", 61), ("twnpc06.lua", 59),
         ("twnpc07.lua", 59), ("twnpc08.lua", 59),
-        ("巴陵县_药店老板对话.lua", 53), ("巴陵县_杂货店老板对话.lua", 53),
+        ("ba_lang_huyen_duoc_diem_lao_ban_doi_thoai.lua", 53), ("ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua", 53),
     ];
     for (i, (name, map)) in maps.iter().enumerate() {
-        let path = paths.iter().find(|p| p.ends_with(name)).unwrap();
+        let path = paths.iter().find(|p| jx_data::ten_file::to_new(p).ends_with(name)).unwrap();
         let mut npc = test_npc(*map, 9000 + i as u32, 1000, 1000, name);
         npc.kind = 3;
         npc.script = format!("\\\\{}", path.replace('/', "\\"));
