@@ -1,16 +1,17 @@
 //! Quest Guide & Task Journal window (`F12`), matching JX Online `KUiTaskNote`
-//! (`Ui/ui3/任务记事.ini` and its `System`/`Personal` sub-pages).
+//! (`Ui/ui3/nhiem_vu_ky_su.ini` and its `System`/`Personal` sub-pages).
 
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
     HudActions, UiBlocker, BG_CLOSE, BG_PANEL, BORDER_GOLD, TEXT_GOLD, TEXT_MUTED,
 };
+use crate::module::{add_lines, ClientSet, EnterGame, LeaveGame, ModuleLines, ServerLine};
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
@@ -18,13 +19,63 @@ use jx_data::quest_coord::{self, Waypoint};
 use crate::jx_features::WorldMapState;
 use crate::minimap::MinimapState;
 
+pub const ID: &str = "quest-guide";
+
+pub fn plugin(app: &mut App) {
+    add_lines(app, ID, &["quest", "note", "quests_end"]);
+    app.init_resource::<QuestJournalState>()
+        .add_systems(ServerLine, read_line.after(crate::network))
+        .add_systems(EnterGame, spawn)
+        .add_systems(LeaveGame, |mut state: ResMut<QuestJournalState>| *state = QuestJournalState::default())
+        .add_systems(
+            Update,
+            (
+                // Before the bag: this window takes the mouse first where they lie over each other.
+                update_quest_input
+                    .in_set(ClientSet::Input)
+                    .after(crate::ktc_ui::update_ktc)
+                    .before(crate::inv_ui::update_inventory_ui),
+                sync_quest_ui
+                    .in_set(ClientSet::Draw)
+                    .after(crate::chat_ui::sync_chat_ui)
+                    .before(crate::esc_menu::sync_esc_menu),
+            ),
+        );
+}
+
+fn read_line(
+    lines: Res<ModuleLines>,
+    time: Res<Time>,
+    stats: Res<crate::hud_ui::PlayerStats>,
+    mut state: ResMut<QuestJournalState>,
+    mut sysmsg: ResMut<crate::sysmsg_ui::SysMsgState>,
+) {
+    let Some(line) = lines.of(ID) else { return };
+    if let Some(rest) = line.strip_prefix("quest ") {
+        state.push_incoming_quest(rest);
+    } else if let Some(rest) = line.strip_prefix("note ") {
+        state.push_incoming_note(rest);
+    } else if line == "quests_end" {
+        let prev_dirty = state.dirty;
+        let prev_len = state.entries.len();
+        state.commit_incoming();
+        if stats.synced && state.dirty && !prev_dirty && state.entries.len() >= prev_len && !state.entries.is_empty() {
+            sysmsg.push_mission_notice("Nhật ký nhiệm vụ (F12) có cập nhật mới!", time.elapsed_secs_f64());
+        }
+    }
+}
+
+fn spawn(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
+    spawn_quest_panel(&mut commands, &files, &mut images);
+}
+
 const TEXT_JADE: Color = Color::srgb_u8(140, 228, 168);
 const TEXT_AMBER: Color = Color::srgb_u8(255, 206, 92);
 const TEXT_CYAN: Color = Color::srgb_u8(126, 214, 245);
 
-const INI_MAIN: &str = "任务记事";
-const INI_SYSTEM: &str = "任务记事-系统任务分页";
-const INI_PERSONAL: &str = "任务记事-个人记事分页";
+const INI_MAIN: &str = "nhiem_vu_ky_su";
+const INI_SYSTEM: &str = "nhiem_vu_ky_su-he_thong_nhiem_vu_trang";
+const INI_PERSONAL: &str = "nhiem_vu_ky_su-ca_nhan_ky_su_trang";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum QuestTab {
@@ -152,7 +203,7 @@ impl QuestLayout {
         let main_img = main_ini
             .find("Main")
             .and_then(|s| s.str("Image"))
-            .unwrap_or(r"\Spr\Ui3\任务记事\任务记事.spr")
+            .unwrap_or(r"\Spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su.spr")
             .to_string();
 
         let page = sys_ini
@@ -163,7 +214,7 @@ impl QuestLayout {
         let page_img = sys_ini
             .find("Main")
             .and_then(|s| s.str("Image"))
-            .unwrap_or(r"\Spr\Ui3\任务记事\任务记事－分页.spr")
+            .unwrap_or(r"\Spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-trang.spr")
             .to_string();
 
         let list_outer = sys_ini.find("List").map(|s| s.rect()).unwrap_or_else(|| rect4(2.0, 2.0, 395.0, 233.0));
@@ -178,15 +229,15 @@ impl QuestLayout {
         Self {
             main,
             main_img,
-            close: read_btn(&main_ini, "CloseBtn", rect4(209.0, 277.0, 205.0, 19.0), r"\spr\Ui3\任务记事\任务记事－关闭.spr", false),
-            bulletin: read_btn(&main_ini, "BulletinBtn", rect4(19.0, 24.0, 133.0, 18.0), r"\spr\Ui3\任务记事\游戏更新历史.spr", true),
-            system: read_btn(&main_ini, "SystemBtn", rect4(152.0, 24.0, 129.0, 18.0), r"\spr\Ui3\任务记事\游戏任务记录.spr", true),
-            personal: read_btn(&main_ini, "PersonalBtn", rect4(281.0, 24.0, 129.0, 18.0), r"\spr\Ui3\任务记事\个人游戏记事.spr", true),
+            close: read_btn(&main_ini, "CloseBtn", rect4(209.0, 277.0, 205.0, 19.0), r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-quan_be.spr", false),
+            bulletin: read_btn(&main_ini, "BulletinBtn", rect4(19.0, 24.0, 133.0, 18.0), r"\spr\Ui3\nhiem_vu_ky_su\du_hy_canh_tan_lich_su.spr", true),
+            system: read_btn(&main_ini, "SystemBtn", rect4(152.0, 24.0, 129.0, 18.0), r"\spr\Ui3\nhiem_vu_ky_su\du_hy_nhiem_vu_ky_luc.spr", true),
+            personal: read_btn(&main_ini, "PersonalBtn", rect4(281.0, 24.0, 129.0, 18.0), r"\spr\Ui3\nhiem_vu_ky_su\ca_nhan_du_hy_ky_su.spr", true),
             page,
             page_img,
             list,
-            delete: read_btn(&sys_ini, "DeleteBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\任务记事\任务记事－删除.spr", false),
-            save: read_btn(&per_ini, "SaveBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\任务记事\任务记事－保存.spr", false),
+            delete: read_btn(&sys_ini, "DeleteBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-san_tru.spr", false),
+            save: read_btn(&per_ini, "SaveBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-bao_ton.spr", false),
         }
     }
 }
@@ -357,7 +408,7 @@ fn spawn_coord_buttons(
                 .with_children(|button| {
                     button.spawn(BitmapText::label(
                         format!("({}, {})", target.coord.0, target.coord.1),
-                        11.5,
+                        UiFont::XS_F32,
                         if same { TEXT_CYAN } else { TEXT_MUTED },
                     ));
                 })
@@ -424,7 +475,7 @@ fn spawn_spr_btn(
     ));
 }
 
-pub fn spawn_quest_panel(
+fn spawn_quest_panel(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
@@ -524,7 +575,7 @@ fn activate_coord(
     }
 }
 
-pub fn update_quest_input(
+fn update_quest_input(
     hotkeys: crate::hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
@@ -715,7 +766,7 @@ fn status_badge(status: &str) -> (&'static str, Color) {
     }
 }
 
-pub fn sync_quest_ui(
+fn sync_quest_ui(
     mut commands: Commands,
     f: Res<Form>,
     mut state: ResMut<QuestJournalState>,
@@ -793,7 +844,7 @@ pub fn sync_quest_ui(
 
             if active_entries.is_empty() {
                 body.spawn((
-                    BitmapText::label("Hiện không có nhiệm vụ nào chưa hoàn thành.", 12.0, list_green)
+                    BitmapText::label("Hiện không có nhiệm vụ nào chưa hoàn thành.", UiFont::SM_F32, list_green)
                         .wrapped(wrap_w),
                 ));
             } else {
@@ -810,19 +861,19 @@ pub fn sync_quest_ui(
                     ))
                     .with_children(|card| {
                         card.spawn((
-                            BitmapText::label(format!("{badge} {}", q.title), 12.0, badge_color)
+                            BitmapText::label(format!("{badge} {}", q.title), UiFont::SM_F32, badge_color)
                                 .wrapped(wrap_w),
                         ));
                         if !q.location.is_empty() {
                             card.spawn((
-                                BitmapText::label(format!("Vị trí: {}", q.location), 11.5, TEXT_GOLD)
+                                BitmapText::label(format!("Vị trí: {}", q.location), UiFont::SM_F32, TEXT_GOLD)
                                     .wrapped(wrap_w),
                             ));
                         }
                         spawn_coord_buttons(card, &q.location, &q.waypoints, &ctx);
                         if !q.desc.is_empty() {
                             card.spawn((
-                                BitmapText::label(q.desc.clone(), 11.5, list_green)
+                                BitmapText::label(q.desc.clone(), UiFont::SM_F32, list_green)
                                     .wrapped(wrap_w),
                             ));
                             spawn_coord_buttons(card, &q.desc, &[], &ctx);
@@ -834,13 +885,13 @@ pub fn sync_quest_ui(
         QuestTab::Personal => {
             if state.notes.is_empty() {
                 body.spawn((
-                    BitmapText::label("Chưa có ghi chú cá nhân nào.", 12.0, list_green)
+                    BitmapText::label("Chưa có ghi chú cá nhân nào.", UiFont::SM_F32, list_green)
                         .wrapped(wrap_w),
                 ));
             } else {
                 for note in &state.notes {
                     body.spawn((
-                        BitmapText::label(note.clone(), 12.0, list_green)
+                        BitmapText::label(note.clone(), UiFont::SM_F32, list_green)
                             .wrapped(wrap_w),
                     ));
                     spawn_coord_buttons(body, note, &[], &ctx);
@@ -855,13 +906,13 @@ pub fn sync_quest_ui(
                 .collect();
             if done_entries.is_empty() {
                 body.spawn((
-                    BitmapText::label("Chưa có nhiệm vụ nào hoàn thành.", 12.0, list_green)
+                    BitmapText::label("Chưa có nhiệm vụ nào hoàn thành.", UiFont::SM_F32, list_green)
                         .wrapped(wrap_w),
                 ));
             } else {
                 for q in done_entries {
                     body.spawn((
-                        BitmapText::label(format!("[Hoàn thành] {}", q.title), 12.0, TEXT_CYAN)
+                        BitmapText::label(format!("[Hoàn thành] {}", q.title), UiFont::SM_F32, TEXT_CYAN)
                             .wrapped(wrap_w),
                     ));
                 }
