@@ -1410,5 +1410,6 @@ mod pack_scripts;
 mod pvp;
 #[cfg(feature = "simbot")]
 mod simbot;
+mod tangmen;
 mod tianren;
 mod wudang;
