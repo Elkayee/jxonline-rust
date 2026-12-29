@@ -487,7 +487,10 @@ pub fn strike_detailed(
             (tb.melee_ret_pct + target.status.curse_melee_return_p(now)).max(0),
         )
     } else {
-        (tb.range_ret, tb.range_ret_pct)
+        (
+            tb.range_ret,
+            (tb.range_ret_pct + target.status.curse_range_return_p(now)).max(0),
+        )
     };
     let ret_channels = [phys, m_cold, m_fire, m_light, m_poison];
     let ab = attacker.stats.compute_equip_bonuses();

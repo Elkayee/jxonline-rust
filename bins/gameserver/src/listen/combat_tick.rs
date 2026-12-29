@@ -1328,7 +1328,9 @@ fn spawn_skill_missiles_inner(
                 let half = if side == 1 { 0 } else { side as i32 * 32 / 2 };
                 let px = (rx - half + (i % side) as i32 * 32) as f64;
                 let py = (ry - half + (i / side) as i32 * 32) as f64;
-                (px, py, base_angle, px, py, 0.0)
+                // `KMissle::OnFly` (`MISSLE_MMK_Circle`, `KMissle.c:1244`): orbit radius = `nMoveSpeed + 50` px.
+                let r = if sdef.missle_move_kind == 3 { speed + 50.0 } else { 0.0 };
+                (px, py, base_angle, px, py, r)
             }
             // 0: SKILL_MF_Wall — perpendicular wall across aim direction
             0 => {
@@ -1371,7 +1373,7 @@ fn spawn_skill_missiles_inner(
                 let ang = std::f64::consts::TAU * (i as f64 / count as f64);
                 let (sa, ca) = ang.sin_cos();
                 let r = if sdef.missle_move_kind == 3 {
-                    first_step.max(48.0)
+                    speed + 50.0
                 } else {
                     first_step
                 };
@@ -1409,7 +1411,7 @@ fn spawn_skill_missiles_inner(
                 base_angle,
                 origin_x as f64,
                 origin_y as f64,
-                first_step,
+                if sdef.missle_move_kind == 3 { speed + 50.0 } else { first_step },
             ),
             _ => (
                 origin_x as f64 + base_angle.cos() * first_step,
@@ -1421,6 +1423,14 @@ fn spawn_skill_missiles_inner(
             ),
         };
         let (sa, ca) = angle.sin_cos();
+        let relative_pos_type = if sdef.missle_relative_pos_type != 0 {
+            sdef.missle_relative_pos_type
+        } else if sdef.missles_form == 7 && sdef.missle_move_kind == 3 {
+            // `AtFirer` orbit missile tracks launcher live position (`KMissle::GetRelativePos`, `0x0808c030`).
+            2
+        } else {
+            0
+        };
         let mid = if drawn { NEXT_MISSILE_ID.fetch_add(1, Ordering::Relaxed) } else { 0 };
         if drawn {
             let line = format!(
@@ -1431,9 +1441,14 @@ fn spawn_skill_missiles_inner(
                 sa * speed,
                 sdef.missle_move_kind,
             );
-            // What the client needs to fly the same path: whom to follow, or how fast to rise.
-            // Positive `arg` tracks an NPC id; negative `arg` encodes `-(fnv1a(target_acct))` for a player.
+            // What the client needs to fly the same path: whom to follow, orbit radius (+ = live caster),
+            // or how fast to rise.
+            // Positive `arg` for `MOVE_FOLLOW` tracks an NPC id; negative `arg` encodes `-(fnv1a(target_acct))`.
             let arg = match sdef.missle_move_kind {
+                3 => {
+                    let r = orbit_r.round().max(1.0) as i64;
+                    if relative_pos_type == 2 { r } else { -r }
+                }
                 MOVE_FOLLOW => {
                     if let Some(tid) = target_npc_id {
                         tid as i64
@@ -1480,14 +1495,7 @@ fn spawn_skill_missiles_inner(
             vy: sa * speed,
             speed,
             move_kind: sdef.missle_move_kind,
-            relative_pos_type: if sdef.missle_relative_pos_type != 0 {
-                sdef.missle_relative_pos_type
-            } else if sdef.missles_form == 7 && sdef.missle_move_kind == 3 {
-                // `AtFirer` orbit missile tracks launcher live position (`KMissle::GetRelativePos`, `0x0808c030`).
-                2
-            } else {
-                0
-            },
+            relative_pos_type,
             angle,
             orbit_radius: orbit_r,
             rolled_back: false,

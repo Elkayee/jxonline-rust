@@ -4831,6 +4831,18 @@ impl CharacterStats {
     /// - Ordinary skills (`KNpc::DoOrdinSkill`) and `DoBlurAttack` (`0x0809bed0`):
     ///   `(base_frame * 100) / max(speed + 100, 1)`.
     pub fn action_frames(&self, tables: &PlayerTables, skill_id: u16) -> i32 {
+        self.action_frames_with_curse(tables, skill_id, 0)
+    }
+
+    /// Like `action_frames`, folding active `castspeed_v` curses (`KNpcAttribModify::CastSpeedV`
+    /// `0x080ae680` / `KNpc::DoMagic` `0x08096e80`, e.g. Côn Lôn 175 Khi Hàn Ngạo Tuyết) into
+    /// inner/magic skill cast speed.
+    pub fn action_frames_with_curse(
+        &self,
+        tables: &PlayerTables,
+        skill_id: u16,
+        curse_cast_speed_v: i32,
+    ) -> i32 {
         if !Self::is_basic_attack(skill_id) {
             if let Some(d) = tables.skill_def(skill_id) {
                 if d.skill_style == 1 && d.missles_form == 12 {
@@ -4844,13 +4856,23 @@ impl CharacterStats {
         if is_phys {
             action_total_frames(tables.attack_frame, eb.attack_speed)
         } else {
-            action_total_frames(tables.cast_frame, eb.cast_speed)
+            action_total_frames(tables.cast_frame, eb.cast_speed + curse_cast_speed_v)
         }
     }
 
     /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).
     pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16) -> u128 {
-        (self.action_frames(tables, skill_id) as u128 * 1000) / 18
+        self.attack_interval_ms_with_curse(tables, skill_id, 0)
+    }
+
+    /// Like `attack_interval_ms`, folding active `castspeed_v` curses (`KNpc::DoMagic` `0x08096e80`).
+    pub fn attack_interval_ms_with_curse(
+        &self,
+        tables: &PlayerTables,
+        skill_id: u16,
+        curse_cast_speed_v: i32,
+    ) -> u128 {
+        (self.action_frames_with_curse(tables, skill_id, curse_cast_speed_v) as u128 * 1000) / 18
     }
 
     /// Authentic JX1 per-skill cooldown in 18 FPS frames (`KSkill::GetDelayPerCast` `0x08107e90`).
