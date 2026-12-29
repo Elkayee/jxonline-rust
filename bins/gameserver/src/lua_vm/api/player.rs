@@ -313,7 +313,7 @@ lua_cb!(cb_add_own_exp, |ctx, lib, l| {
     0
 });
 
-/// Deliver a script message to the current player's party.
+// Deliver a script message to the current player's party.
 lua_cb!(cb_msg2team, |ctx, lib, l| {
     let Some(msg) = read_str(lib, l, 1).filter(|s| !s.trim().is_empty()) else { return 0 };
     let Some(player) = ctx.cur_player(l) else { return 0 };
@@ -363,7 +363,7 @@ lua_cb!(cb_set_task, |ctx, lib, l| {
 });
 
 // `LuaGetTempTaskValue` (`0x081303f0`): reads `lua_tonumber(L, lua_gettop(L))` (last arg).
-// Needed because `月老.lua` calls `OtherPlayer(His_ID, GetTaskTemp, 0, 5)` -> `GetTaskTemp(0, 5)`.
+// Needed because `nguyet_lao.lua` calls `OtherPlayer(His_ID, GetTaskTemp, 0, 5)` -> `GetTaskTemp(0, 5)`.
 lua_cb!(cb_get_task_temp, |ctx, lib, l| {
     let Some(p) = ctx.cur_player(l) else {
         (lib.pushinteger)(l, 0);

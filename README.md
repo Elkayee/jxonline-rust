@@ -27,22 +27,11 @@ JX_ADMIN_CARD_ACCOUNTS=ten_account_admin ./start.sh
 cargo run -p client -- data/client
 ```
 
-## Chơi một mình
-
-Không cần server, cổng mạng hay mật khẩu. Một chương trình mở cửa sổ game và chạy luôn thế giới:
-
-```bash
-cargo run --release -p solo
-```
-
-- `solo [thư mục gói] [thư mục dữ liệu]`, ví dụ `cargo run --release -p solo -- packs/jx`. Mặc định là gói `packs/jx` và thư mục `data`, có `client/` và `server/`.
-- Nhân vật được lưu trong thư mục dữ liệu người dùng của hệ điều hành, mỗi gói một chỗ: `jxonline/saves/<id của gói>`. `data/roledb` không bị dùng tới.
-- Đóng cửa sổ hoặc thoát thì game lưu nhân vật rồi mới dừng.
-
 ## Bot simbot
 
 Chép `data/simbot/config.example.json` thành `data/simbot/config.json` rồi đặt `enabled` là `true`. Bot chỉ gửi lệnh như người chơi: luyện cấp, đi tiệm và làm nhiệm vụ thật.
 
+- `pk_ai_enabled`: bật AI PK trong vùng chiến đấu. Mặc định tắt. Khi bật, bot có thể chuyển sang chế độ PK và tấn công người chơi có quan hệ thù địch theo luật server.
 - `quests`: nhiệm vụ của bot. `max_concurrent` là số bot làm cùng lúc, `stuck_minutes` là số phút không có tiến độ thì báo kẹt, `wait_hours` là số giờ chờ trước khi thử lại.
 - `quests.da_tau`: điều kiện nhận Dã Tẩu (`min_level`, `min_cash`), số nhiệm vụ mỗi ngày (`daily_max`), giới hạn thời gian (`limit_minutes`) và các loại được làm (`types`, từ 1 đến 6).
 - `chat_events`: bot kể chuyện trên kênh thế giới. `bot_secs` và `server_secs` là khoảng cách giữa hai câu của một bot và của cả server.
