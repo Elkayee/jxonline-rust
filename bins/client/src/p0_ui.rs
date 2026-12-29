@@ -611,6 +611,17 @@ pub enum P0Btn {
     AutoFilterDel,
     AutoFilterDelAll,
     AutoToggleReturn,
+    AutoToggleStashItems,
+    AutoToggleStashMoney,
+    AutoToggleWithdrawMoney,
+    AutoToggleSortBag,
+    AutoToggleRepair,
+    AutoToggleSellTrash,
+    AutoCycleSaveTrashPrice,
+    AutoToggleBuyHp,
+    AutoCycleBuyHpTarget,
+    AutoToggleBuyMp,
+    AutoCycleBuyMpTarget,
     AutoTogglePortal,
     AutoFocusPresetInput,
     AutoExportConfig,
@@ -1432,8 +1443,19 @@ pub fn rebuild_p0_panels(
                         );
                     }
                     AutoPlayTab::Other => {
-                        page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
+                        page.spawn(BitmapText::label("Thiết lập hậu cần & rương", 12.0, Color::srgb_u8(245, 232, 164)));
                         row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
+                        row_item(page, "Cất đồ vào rương:", if a.config.stash_items { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashItems, a.config.stash_items);
+                        row_item(page, "Cất bạc (giữ 5 vạn):", if a.config.stash_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashMoney, a.config.stash_money);
+                        row_item(page, "Rút bạc (tối thiểu 2 vạn):", if a.config.withdraw_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleWithdrawMoney, a.config.withdraw_money);
+                        row_item(page, "Xếp hành trang định kỳ:", if a.config.sort_bag { format!("{}s", a.config.sort_bag_interval_secs) } else { "Tắt".into() }, P0Btn::AutoToggleSortBag, a.config.sort_bag);
+                        row_item(page, "Sửa đồ khi về thành:", if a.config.auto_repair { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleRepair, a.config.auto_repair);
+                        row_item(page, "Bán rác (trừ đồ quý):", if a.config.sell_trash { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleSellTrash, a.config.sell_trash);
+                        row_item(page, "Giữ trang bị giá >:", if a.config.save_trash_price > 0 { format!("{}l", a.config.save_trash_price) } else { "Tắt".into() }, P0Btn::AutoCycleSaveTrashPrice, a.config.save_trash_price > 0);
+                        row_item(page, "Mua máu (SL):", if a.config.buy_hp_enabled { format!("Giữ {}", a.config.buy_hp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyHp, a.config.buy_hp_enabled);
+                        row_item(page, "Số lượng máu giữ:", format!("{}", a.config.buy_hp_target), P0Btn::AutoCycleBuyHpTarget, a.config.buy_hp_enabled);
+                        row_item(page, "Mua nội lực (NL):", if a.config.buy_mp_enabled { format!("Giữ {}", a.config.buy_mp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyMp, a.config.buy_mp_enabled);
+                        row_item(page, "Số lượng NL giữ:", format!("{}", a.config.buy_mp_target), P0Btn::AutoCycleBuyMpTarget, a.config.buy_mp_enabled);
 
                         page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
                         let preset_display = if a.preset_editing {
@@ -1956,6 +1978,17 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::AutoFilterDel
         | P0Btn::AutoFilterDelAll
         | P0Btn::AutoToggleReturn
+        | P0Btn::AutoToggleStashItems
+        | P0Btn::AutoToggleStashMoney
+        | P0Btn::AutoToggleWithdrawMoney
+        | P0Btn::AutoToggleSortBag
+        | P0Btn::AutoToggleRepair
+        | P0Btn::AutoToggleSellTrash
+        | P0Btn::AutoCycleSaveTrashPrice
+        | P0Btn::AutoToggleBuyHp
+        | P0Btn::AutoCycleBuyHpTarget
+        | P0Btn::AutoToggleBuyMp
+        | P0Btn::AutoCycleBuyMpTarget
         | P0Btn::AutoTogglePortal
         | P0Btn::AutoFocusPresetInput
         | P0Btn::AutoExportConfig
@@ -2552,6 +2585,78 @@ pub fn handle_p0_buttons_and_keys(
             }
             P0Btn::AutoToggleReturn => {
                 p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashItems => {
+                p0.auto.config.stash_items = !p0.auto.config.stash_items;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashMoney => {
+                p0.auto.config.stash_money = !p0.auto.config.stash_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleWithdrawMoney => {
+                p0.auto.config.withdraw_money = !p0.auto.config.withdraw_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSortBag => {
+                p0.auto.config.sort_bag = !p0.auto.config.sort_bag;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleRepair => {
+                p0.auto.config.auto_repair = !p0.auto.config.auto_repair;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSellTrash => {
+                p0.auto.config.sell_trash = !p0.auto.config.sell_trash;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSaveTrashPrice => {
+                p0.auto.config.save_trash_price = match p0.auto.config.save_trash_price {
+                    0 => 1_000,
+                    1..=2_000 => 5_000,
+                    2_001..=10_000 => 20_000,
+                    _ => 0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuyHp => {
+                p0.auto.config.buy_hp_enabled = !p0.auto.config.buy_hp_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuyHpTarget => {
+                p0.auto.config.buy_hp_target = match p0.auto.config.buy_hp_target {
+                    0..=20 => 40,
+                    21..=50 => 80,
+                    51..=100 => 150,
+                    101..=180 => 200,
+                    _ => 20,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuyMp => {
+                p0.auto.config.buy_mp_enabled = !p0.auto.config.buy_mp_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuyMpTarget => {
+                p0.auto.config.buy_mp_target = match p0.auto.config.buy_mp_target {
+                    0..=20 => 40,
+                    21..=50 => 80,
+                    51..=100 => 150,
+                    101..=180 => 200,
+                    _ => 20,
+                };
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }

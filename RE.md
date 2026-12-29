@@ -1967,6 +1967,27 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 40 - Auto hậu cần: sửa đồ, bán rác và mua thuốc (`#680`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherRepairEqCK`, `OtherSellTrashCK`, `SaveTrashPrice`, `VTMuaThuoc*`) của VLOFFLINE:
+
+- **Mặc định an toàn:** toàn bộ công tắc `auto_repair`, `sell_trash`, `buy_hp_enabled`, `buy_mp_enabled` mặc định tắt (`false`).
+- **Bảo vệ tuyệt đối khi bán rác (`is_protected_from_sell`):** không bao giờ bán đồ đang mặc (`is_equipped`), đồ khóa (`is_locked`), vật phẩm nhiệm vụ (`is_quest`), đồ Hoàng Kim (`quality >= 2`), đồ khớp bộ lọc thuộc tính (`matches_filter`), vật phẩm không phải trang bị (`genre != 0`), và trang bị có `price > save_trash_price` khi bật.
+- **Sửa đồ (`plan_repairs`):** chỉ sửa trang bị đang mặc bị giảm độ bền (`durability < max_durability`).
+- **Mua thuốc (`plan_buy_potions`):** giới hạn số lượng giữ `1..=200`, chỉ mua khi dưới ngưỡng; thiếu bạc thì dừng bước mua và trả `MSG_LOGISTICS_NO_MONEY`, không lặp vô hạn.
+
+---
+
+## Phần 41 - Auto cất đồ, rút bạc và xếp hành trang (`#681`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherInventoryItemCK`, `OtherInventoryMoneyCK`, `RutTienBoxCK`, `SortEquipmentCK`) của VLOFFLINE:
+
+- **Không lưu mật khẩu rương:** `AutoConfig` tuyệt đối không chứa trường mật khẩu rương. Khi rương đang khóa (`stash_locked == true`), `plan_stash` dừng toàn bộ thao tác và trả `MSG_STASH_LOCKED`.
+- **Cất đồ & cất/rút bạc (`plan_stash`):** cất vật phẩm theo chỗ trống còn lại (dừng và báo `MSG_STASH_FULL` khi đầy); cất bạc vượt `stash_keep_money` hoặc rút bạc lên tối đa `withdraw_target_money` (bảo toàn tổng bạc giữa túi và rương).
+- **Xếp hành trang (`can_sort_bag`):** chỉ cho phép khi `fight_state == 0`, không giao dịch, không mở cửa sổ modal và hết cooldown.
+
+---
+
 ## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
 
 - Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.

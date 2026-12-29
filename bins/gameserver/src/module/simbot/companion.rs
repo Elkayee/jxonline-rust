@@ -26,6 +26,7 @@ pub const COMMANDS: &[&str] = &[
     "simbot_addstat",
     "simbot_addskill",
     "simbot_addskill_fill",
+    "simbot_set_level",
     "simbot_reset_stats",
     "simbot_reset_skills",
     "simbot_gear",
@@ -35,7 +36,7 @@ pub const COMMANDS: &[&str] = &[
 
 const FACTION_LEVEL: i32 = 10;
 const MIN_LEVEL: i32 = 1;
-const MAX_LEVEL: i32 = 99;
+const MAX_LEVEL: i32 = 200;
 const MAX_SHXT_SKILL_REQ: i32 = 90;
 
 /// Vietnamese display names for the 10 SHXT sects (order matches `admin_card::FACTIONS`).
@@ -72,6 +73,7 @@ pub fn handle_command(world: &World, call: &Call) -> Option<String> {
         "simbot_addstat" => Some(cmd_addstat(world, call.args)),
         "simbot_addskill" => Some(cmd_addskill(world, call.args, false)),
         "simbot_addskill_fill" => Some(cmd_addskill(world, call.args, true)),
+        "simbot_set_level" => Some(cmd_set_level(world, call.account, call.args)),
         "simbot_reset_stats" => Some(cmd_reset_stats(world, call.args)),
         "simbot_reset_skills" => Some(cmd_reset_skills(world, call.args)),
         "simbot_gear" => Some(cmd_gear(world, call.account, call.args)),
@@ -262,6 +264,9 @@ fn build_custom_companion(
         }
         // Grant the full level-based pool of free skill points: (level - 1).
         role.stats.skill_points = (role.stats.level - 1).max(0);
+        // SHXT level-90 skills default to max level when companion level >= 90
+        // (they are proficiency/exp-based and do not consume skill_points).
+        max_default_90_skills(&mut role, &world.player_tables);
     }
 
     super::birth::dress(&mut role, world, None, None, bot_id);
@@ -277,6 +282,37 @@ fn build_custom_companion(
     role.is_simbot = true;
     let _ = world.next_uid.load(Ordering::Relaxed);
     role
+}
+
+fn is_default_90_skill(req: i32, is_exp_skill: bool) -> bool {
+    req == MAX_SHXT_SKILL_REQ || (req >= 80 && req <= MAX_SHXT_SKILL_REQ && is_exp_skill)
+}
+
+/// Set SHXT level-90/9x skills (`req_level == 90`, or `req_level >= 80` with `is_exp_skill`)
+/// to their max level by default once the companion reaches level 90+.
+/// Does not consume `skill_points`.
+fn max_default_90_skills(role: &mut Role, tables: &crate::player::PlayerTables) {
+    if role.stats.level < MAX_SHXT_SKILL_REQ {
+        return;
+    }
+    let to_max: Vec<(u16, i32)> = role
+        .stats
+        .skills
+        .iter()
+        .filter_map(|sk| {
+            let def = tables.skill_def(sk.id)?;
+            let (req, max) = tables.skill_limits(sk.id);
+            let max_lv = max.max(1);
+            if is_default_90_skill(req, def.is_exp_skill) && sk.level < max_lv {
+                Some((sk.id, max_lv))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, max_lv) in to_max {
+        role.stats.learn_magic(id, max_lv);
+    }
 }
 
 fn random_companion_name(world: &World, bot_id: u32) -> String {
@@ -851,6 +887,56 @@ fn cmd_addskill(world: &World, args: &[&str], fill: bool) -> String {
     out
 }
 
+fn cmd_set_level(world: &World, caller_acct: &str, args: &[&str]) -> String {
+    let Some(id_str) = args.first() else {
+        return "fail simbot_set_level <bot_id> <level>\n".into();
+    };
+    let Some(bot_id) = id_str.parse::<u32>().ok() else {
+        return "fail bad_bot_id\n".into();
+    };
+    let Some(raw_lv) = args.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+        return "fail bad_level\n".into();
+    };
+    let new_lv = raw_lv.clamp(MIN_LEVEL, MAX_LEVEL);
+    let key = format!("{BOT_ACCOUNT_PREFIX}{bot_id}");
+    let (stat_out, skill_out, saved_data, name) = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts
+            .get_mut(&key)
+            .and_then(|a| a.role.as_mut())
+            .filter(|r| r.is_simbot)
+        else {
+            return "fail companion_not_found\n".into();
+        };
+        role.stats.set_level(new_lv, &world.player_tables);
+        max_default_90_skills(role, &world.player_tables);
+        role.stats.recalc_equip_bonuses(&world.player_tables);
+        role.stats.life = role.stats.life_max;
+        role.stats.mana = role.stats.mana_max;
+        role.stat_dirty = true;
+        (
+            format_stat(bot_id, role),
+            format_skills(bot_id, role, world),
+            role.to_role_data(&key),
+            role.name.clone(),
+        )
+    };
+    if let Some(host) = lock_host(world).as_mut() {
+        if let Some(profile) = host.snapshot.bots.iter_mut().find(|b| b.bot_id == bot_id) {
+            profile.level = new_lv as u16;
+            profile.set_role(saved_data);
+            host.dirty = true;
+        }
+    }
+    let mut out = String::new();
+    out.push_str(&stat_out);
+    out.push_str(&skill_out);
+    out.push_str(&format!("companion_msg Đã đổi cấp {name} thành Lv.{new_lv}.\n"));
+    out.push_str(&cmd_list(world, caller_acct));
+    out.push_str(&format!("ok simbot_set_level {bot_id} {new_lv}\n"));
+    out
+}
+
 fn cmd_reset_stats(world: &World, args: &[&str]) -> String {
     let Some(id_str) = args.first() else {
         return "fail simbot_reset_stats <bot_id>\n".into();
@@ -1371,6 +1457,65 @@ mod tests {
         assert!(attack.contains("companion_order follow attack"), "{attack}");
         assert!(orders_for_owner("player_ord").attack);
         assert!(cmd_order(&world, "player_ord", &["bogus"]).starts_with("fail "));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn set_level_allows_200_and_clamps_above() {
+        let world = test_world();
+        let rec = cmd_recruit(&world, "player1", &["wudang", "60"]);
+        assert!(rec.contains("ok simbot_recruit 1"), "{rec}");
+
+        let ok200 = cmd_set_level(&world, "player1", &["1", "200"]);
+        assert!(ok200.contains("ok simbot_set_level 1 200"), "{ok200}");
+        let clamped = cmd_set_level(&world, "player1", &["1", "250"]);
+        assert!(clamped.contains("ok simbot_set_level 1 200"), "{clamped}");
+        let key = format!("{BOT_ACCOUNT_PREFIX}1");
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(&key).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.level, 200);
+        let skills90: Vec<_> = role
+            .stats
+            .skills
+            .iter()
+            .filter(|sk| {
+                world.player_tables.skill_def(sk.id).is_some_and(|def| {
+                    is_default_90_skill(world.player_tables.skill_limits(sk.id).0, def.is_exp_skill)
+                })
+            })
+            .collect();
+        assert!(!skills90.is_empty(), "wudang should have level-90/9x skills");
+        for sk in skills90 {
+            let max_lv = world.player_tables.skill_limits(sk.id).1.max(1);
+            assert_eq!(sk.level, max_lv, "skill {} should be maxed after leveling to 200", sk.id);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn recruit_level_90_maxes_90_skills_without_spending_points() {
+        let world = test_world();
+        let rec = cmd_recruit(&world, "player1", &["wudang", "90"]);
+        assert!(rec.contains("ok simbot_recruit 1"), "{rec}");
+        let key = format!("{BOT_ACCOUNT_PREFIX}1");
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(&key).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.skill_points, 89, "90 skills must not consume skill_points");
+        let skills90: Vec<_> = role
+            .stats
+            .skills
+            .iter()
+            .filter(|sk| {
+                world.player_tables.skill_def(sk.id).is_some_and(|def| {
+                    is_default_90_skill(world.player_tables.skill_limits(sk.id).0, def.is_exp_skill)
+                })
+            })
+            .collect();
+        assert!(!skills90.is_empty(), "wudang should have level-90/9x skills");
+        for sk in skills90 {
+            let max_lv = world.player_tables.skill_limits(sk.id).1.max(1);
+            assert_eq!(sk.level, max_lv, "skill {} should default to max level {}", sk.id, max_lv);
+        }
     }
 
     #[test]
