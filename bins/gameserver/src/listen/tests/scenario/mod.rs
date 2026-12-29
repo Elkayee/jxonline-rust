@@ -1406,6 +1406,7 @@ mod auto;
 mod buffs;
 mod cuiyan;
 mod emei;
+mod kunlun_curses;
 mod late_maps;
 mod pack_scripts;
 mod pvp;
