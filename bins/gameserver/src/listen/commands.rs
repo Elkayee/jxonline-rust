@@ -5501,7 +5501,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
-                            if d.skill_style == 2 && !d.lvl_set_script.is_empty() {
+                            if (d.skill_style == 2 || d.skill_style == 0) && !d.lvl_set_script.is_empty() {
                                 let (bonus, frames) =
                                     crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
