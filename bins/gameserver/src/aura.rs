@@ -256,6 +256,7 @@ pub(crate) fn extract_timed_bonus_from_attrs(
         return_res_p: get("returnres_p", &mut max_f),
         fatally_strike_res: get("fatallystrikeres_p", &mut max_f),
     };
+    let _ = get("addphysicsdamage_p", &mut max_f);
     (bonus, max_f)
 }
 

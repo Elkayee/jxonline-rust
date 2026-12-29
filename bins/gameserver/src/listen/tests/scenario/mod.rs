@@ -1409,6 +1409,7 @@ mod late_maps;
 mod pack_scripts;
 mod pvp;
 #[cfg(feature = "simbot")]
+mod ally_buffs;
 mod simbot;
 mod tianren;
 mod wudang;
