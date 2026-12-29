@@ -558,9 +558,44 @@ pub enum P0Btn {
     CloseModals,
     // Auto settings
     AutoCycleRadius,
+    AutoToggleKillNpc,
+    AutoToggleFightNear,
+    AutoCycleFightNearDist,
+    AutoToggleFollowTarget,
+    AutoToggleOverTarget,
+    AutoToggleAnchorRadius,
+    AutoCycleKeepDistance,
+    AutoCycleOpenerSkill,
+    AutoCycleBossSkill,
+    AutoCycleCombatSkill(u8),
+    AutoToggleLife,
     AutoCycleHpPct,
+    AutoCycleLifeCd,
+    AutoToggleMana,
     AutoCycleMpPct,
+    AutoCycleManaCd,
+    AutoToggleComboLife,
+    AutoCycleComboStop,
+    AutoCycleComboGap,
+    AutoToggleAntiPoison,
+    AutoToggleTpLife,
+    AutoToggleTpMana,
+    AutoToggleTpNoBlood,
+    AutoToggleTpNoMana,
+    AutoToggleTpHighMoney,
+    AutoToggleTpDamageEquip,
+    AutoToggleTpBagFull,
+    AutoToggleReturnPortal,
+    AutoCycleReturnPortalSecs,
     AutoToggleBuff,
+    AutoCycleBuffMode,
+    AutoCycleSupportSkill(u8),
+    AutoCycleSupportRepeat(u8),
+    AutoCycleAuraSkill(u8),
+    AutoCycleAuraRepeat(u8),
+    AutoToggleLifeRep,
+    AutoCycleLifeRepPct,
+    AutoCycleLifeRepSkill,
     AutoCyclePickup,
     AutoTogglePickMoney,
     AutoTogglePickEquip,
@@ -917,6 +952,7 @@ impl P0UiArt {
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
     files: Res<Files>,
@@ -1051,10 +1087,106 @@ pub fn rebuild_p0_panels(
 
                 match active_tab {
                     AutoPlayTab::Recovery => {
-                        page.spawn(BitmapText::label("Tự dùng dược phẩm & thoát hiểm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, true);
-                        row_item(page, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, true);
-                        row_item(page, "Tự Thổ Địa Phù (HP<18%):", if a.config.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.config.auto_portal);
+                        let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
+                            parent
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|r| {
+                                    for (lbl, val, act, active) in items {
+                                        r.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|cell| {
+                                            cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
+                                            spawn_btn(
+                                                cell,
+                                                val,
+                                                act,
+                                                if active { BTN_ACTIVE } else { BTN_BG },
+                                                TEXT_MAIN,
+                                                10.5,
+                                            );
+                                        });
+                                    }
+                                });
+                        };
+                        let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
+
+                        // [LifeGuide] Tự dùng dược phẩm (% / ms)
+                        page.spawn(BitmapText::label("Tự dùng dược phẩm (% / ms)", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bơm SL", on_off(a.config.life_enabled), P0Btn::AutoToggleLife, a.config.life_enabled),
+                                ("%", format!("{}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, a.config.life_enabled),
+                                ("ms", format!("{}", a.config.life_cd_ms), P0Btn::AutoCycleLifeCd, a.config.life_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bơm NL", on_off(a.config.mana_enabled), P0Btn::AutoToggleMana, a.config.mana_enabled),
+                                ("%", format!("{}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, a.config.mana_enabled),
+                                ("ms", format!("{}", a.config.mana_cd_ms), P0Btn::AutoCycleManaCd, a.config.mana_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("3 ô", on_off(a.config.combo_life_enabled), P0Btn::AutoToggleComboLife, a.config.combo_life_enabled),
+                                ("Dừng", format!("{}%", a.config.combo_life_stop_pct), P0Btn::AutoCycleComboStop, a.config.combo_life_enabled),
+                                ("Gap", format!("{}ms", a.config.combo_life_gap_ms), P0Btn::AutoCycleComboGap, a.config.combo_life_enabled),
+                            ],
+                        );
+
+                        // [TownPortalGuide] Tự dùng Thổ Địa Phù
+                        page.spawn(BitmapText::label("Tự dùng Thổ Địa Phù", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("S/L <", if a.config.tp_life_less { format!("{}", a.config.tp_life_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpLife, a.config.tp_life_less),
+                                ("N/L <", if a.config.tp_mana_less { format!("{}", a.config.tp_mana_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpMana, a.config.tp_mana_less),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hết bình SL", on_off(a.config.tp_no_blood), P0Btn::AutoToggleTpNoBlood, a.config.tp_no_blood),
+                                ("Hết bình NL", on_off(a.config.tp_no_mana), P0Btn::AutoToggleTpNoMana, a.config.tp_no_mana),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Tiền>(v)", if a.config.tp_high_money { format!("{}v", a.config.tp_high_money_van) } else { "Tắt".into() }, P0Btn::AutoToggleTpHighMoney, a.config.tp_high_money),
+                                ("Đồ hư<", if a.config.tp_damage_equip { format!("{}", a.config.tp_damage_dur) } else { "Tắt".into() }, P0Btn::AutoToggleTpDamageEquip, a.config.tp_damage_equip),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hết chỗ túi", on_off(a.config.tp_bag_full), P0Btn::AutoToggleTpBagFull, a.config.tp_bag_full),
+                                ("Nguy<18%", on_off(a.config.auto_portal), P0Btn::AutoTogglePortal, a.config.auto_portal),
+                            ],
+                        );
+
+                        // [OtherGuide] Tự động thực hiện
+                        page.spawn(BitmapText::label("Tự động thực hiện", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Giải độc", on_off(a.config.anti_poison), P0Btn::AutoToggleAntiPoison, a.config.anti_poison),
+                                ("Trở lại", on_off(a.config.return_from_portal), P0Btn::AutoToggleReturnPortal, a.config.return_from_portal),
+                                ("Chờ", format!("{}s", a.config.return_from_portal_secs), P0Btn::AutoCycleReturnPortalSecs, a.config.return_from_portal),
+                            ],
+                        );
                     }
                     AutoPlayTab::Pick => {
                         const FILTER_ATTRS: &[(u16, &str)] = &[
@@ -1176,10 +1308,128 @@ pub fn rebuild_p0_panels(
                         );
                     }
                     AutoPlayTab::Fight => {
-                        page.spawn(BitmapText::label("Thiết lập chiến đấu", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Trạng thái Auto:", if a.state.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.state.enabled);
-                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.config.radius as i32), P0Btn::AutoCycleRadius, false);
-                        row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
+                        let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
+                            parent
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|r| {
+                                    for (lbl, val, act, active) in items {
+                                        r.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|cell| {
+                                            cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
+                                            spawn_btn(
+                                                cell,
+                                                val,
+                                                act,
+                                                if active { BTN_ACTIVE } else { BTN_BG },
+                                                TEXT_MAIN,
+                                                10.5,
+                                            );
+                                        });
+                                    }
+                                });
+                        };
+                        let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
+                        let skill_lbl = |sid: u16| -> String {
+                            if sid == 0 {
+                                "Trống".to_string()
+                            } else if let Some(m) = catalog.0.get(&sid) {
+                                m.name.clone()
+                            } else {
+                                format!("#{sid}")
+                            }
+                        };
+
+                        page.spawn(BitmapText::label("Tự động luyện công", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đánh quái", on_off(a.config.kill_npc), P0Btn::AutoToggleKillNpc, a.config.kill_npc),
+                                ("Tiếp cận", if a.config.fight_near { format!("{}px", a.config.fight_near_dist as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFightNear, a.config.fight_near),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đuổi theo", on_off(a.config.follow_target), P0Btn::AutoToggleFollowTarget, a.config.follow_target),
+                                ("Phạm vi", format!("{}px", a.config.radius as i32), P0Btn::AutoCycleRadius, true),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bỏ bận", on_off(a.config.over_target), P0Btn::AutoToggleOverTarget, a.config.over_target),
+                                ("Quanh điểm", on_off(a.config.anchor_radius_enabled), P0Btn::AutoToggleAnchorRadius, a.config.anchor_radius_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Giữ KC", if a.config.keep_distance > 0.0 { format!("{}px", a.config.keep_distance as i32) } else { "Tắt".into() }, P0Btn::AutoCycleKeepDistance, a.config.keep_distance > 0.0),
+                                ("Tự Buff", on_off(a.config.auto_buff), P0Btn::AutoToggleBuff, a.config.auto_buff),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Gần", format!("{}px", a.config.fight_near_dist as i32), P0Btn::AutoCycleFightNearDist, a.config.fight_near),
+                                ("Auto", if a.state.enabled { "CHẠY".into() } else { "Tắt".into() }, P0Btn::ToggleAuto, a.state.enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Chế độ", a.config.buff_mode.label().into(), P0Btn::AutoCycleBuffMode, a.config.buff_mode == jx_auto::BuffMode::BuffOnly),
+                                ("Mở đầu", skill_lbl(a.config.opener_skill), P0Btn::AutoCycleOpenerSkill, a.config.opener_skill != 0),
+                                ("Boss", skill_lbl(a.config.boss_skill), P0Btn::AutoCycleBossSkill, a.config.boss_skill != 0),
+                            ],
+                        );
+                        for i in 0..5 {
+                            let sid = a.config.combat_skills[i];
+                            row_item(
+                                page,
+                                &format!("Chiêu {}:", i + 1),
+                                skill_lbl(sid),
+                                P0Btn::AutoCycleCombatSkill(i as u8),
+                                sid != 0,
+                            );
+                        }
+                        page.spawn(BitmapText::label("Hỗ trợ 1-3 & Hào quang 1-3 (giây)", 11.5, Color::srgb_u8(245, 232, 164)));
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HT", skill_lbl(a.config.support_skills[i]), P0Btn::AutoCycleSupportSkill(i as u8), a.config.support_skills[i] != 0),
+                                    ("Lặp", format!("{}s", a.config.support_repeat_ms[i] / 1000), P0Btn::AutoCycleSupportRepeat(i as u8), a.config.support_skills[i] != 0),
+                                ],
+                            );
+                        }
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HQ", skill_lbl(a.config.aura_skills[i]), P0Btn::AutoCycleAuraSkill(i as u8), a.config.aura_skills[i] != 0),
+                                    ("Lặp", format!("{}s", a.config.aura_repeat_ms[i] / 1000), P0Btn::AutoCycleAuraRepeat(i as u8), a.config.aura_skills[i] != 0),
+                                ],
+                            );
+                        }
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hồi máu ĐĐ", if a.config.life_rep_enabled { format!("<{}%", a.config.life_rep_pct) } else { "Tắt".into() }, P0Btn::AutoToggleLifeRep, a.config.life_rep_enabled),
+                                ("%", format!("{}%", a.config.life_rep_pct), P0Btn::AutoCycleLifeRepPct, a.config.life_rep_enabled),
+                                ("Skill", if a.config.life_rep_skill == 0 { "Auto".into() } else { format!("#{}", a.config.life_rep_skill) }, P0Btn::AutoCycleLifeRepSkill, a.config.life_rep_enabled),
+                            ],
+                        );
                     }
                     AutoPlayTab::Other => {
                         page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
@@ -1653,9 +1903,44 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         },
         P0Btn::AutoTab(_)
         | P0Btn::AutoCycleRadius
+        | P0Btn::AutoToggleKillNpc
+        | P0Btn::AutoToggleFightNear
+        | P0Btn::AutoCycleFightNearDist
+        | P0Btn::AutoToggleFollowTarget
+        | P0Btn::AutoToggleOverTarget
+        | P0Btn::AutoToggleAnchorRadius
+        | P0Btn::AutoCycleKeepDistance
+        | P0Btn::AutoCycleOpenerSkill
+        | P0Btn::AutoCycleBossSkill
+        | P0Btn::AutoCycleCombatSkill(_)
+        | P0Btn::AutoToggleLife
         | P0Btn::AutoCycleHpPct
+        | P0Btn::AutoCycleLifeCd
+        | P0Btn::AutoToggleMana
         | P0Btn::AutoCycleMpPct
+        | P0Btn::AutoCycleManaCd
+        | P0Btn::AutoToggleComboLife
+        | P0Btn::AutoCycleComboStop
+        | P0Btn::AutoCycleComboGap
+        | P0Btn::AutoToggleAntiPoison
+        | P0Btn::AutoToggleTpLife
+        | P0Btn::AutoToggleTpMana
+        | P0Btn::AutoToggleTpNoBlood
+        | P0Btn::AutoToggleTpNoMana
+        | P0Btn::AutoToggleTpHighMoney
+        | P0Btn::AutoToggleTpDamageEquip
+        | P0Btn::AutoToggleTpBagFull
+        | P0Btn::AutoToggleReturnPortal
+        | P0Btn::AutoCycleReturnPortalSecs
         | P0Btn::AutoToggleBuff
+        | P0Btn::AutoCycleBuffMode
+        | P0Btn::AutoCycleSupportSkill(_)
+        | P0Btn::AutoCycleSupportRepeat(_)
+        | P0Btn::AutoCycleAuraSkill(_)
+        | P0Btn::AutoCycleAuraRepeat(_)
+        | P0Btn::AutoToggleLifeRep
+        | P0Btn::AutoCycleLifeRepPct
+        | P0Btn::AutoCycleLifeRepSkill
         | P0Btn::AutoCyclePickup
         | P0Btn::AutoTogglePickMoney
         | P0Btn::AutoTogglePickEquip
@@ -1694,6 +1979,8 @@ pub fn handle_p0_buttons_and_keys(
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
     mut p0: ResMut<P0State>,
+    stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     mut inv: ResMut<InventoryState>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -1864,12 +2151,115 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoToggleKillNpc => {
+                p0.auto.config.kill_npc = !p0.auto.config.kill_npc;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFightNear => {
+                p0.auto.config.fight_near = !p0.auto.config.fight_near;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFightNearDist => {
+                p0.auto.config.fight_near_dist = match p0.auto.config.fight_near_dist as i32 {
+                    0..=180 => 220.0,
+                    181..=280 => 320.0,
+                    _ => 150.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollowTarget => {
+                p0.auto.config.follow_target = !p0.auto.config.follow_target;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleOverTarget => {
+                p0.auto.config.over_target = !p0.auto.config.over_target;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAnchorRadius => {
+                p0.auto.config.anchor_radius_enabled = !p0.auto.config.anchor_radius_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleKeepDistance => {
+                p0.auto.config.keep_distance = match p0.auto.config.keep_distance as i32 {
+                    0 => 180.0,
+                    1..=200 => 280.0,
+                    201..=320 => 380.0,
+                    _ => 0.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleOpenerSkill
+            | P0Btn::AutoCycleBossSkill
+            | P0Btn::AutoCycleCombatSkill(_) => {
+                // Only show learned combat skills capped at level 9x (SHXT scope).
+                let mut learned: Vec<u16> = vec![0];
+                for sk in &stats.skills {
+                    if sk.level < 1 || sk.req_level > 90 {
+                        continue;
+                    }
+                    if matches!(sk.id, 210 | 710 | 40 | 713) {
+                        continue;
+                    }
+                    if let Some(meta) = catalog.0.get(&sk.id) {
+                        if meta.skill_style != 2 && meta.skill_style != 3 && !meta.is_aura {
+                            learned.push(sk.id);
+                        }
+                    }
+                }
+                let next_skill = |cur: u16| -> u16 {
+                    let pos = learned.iter().position(|&id| id == cur).unwrap_or(0);
+                    learned[(pos + 1) % learned.len()]
+                };
+                match btn {
+                    P0Btn::AutoCycleOpenerSkill => {
+                        p0.auto.config.opener_skill = next_skill(p0.auto.config.opener_skill);
+                    }
+                    P0Btn::AutoCycleBossSkill => {
+                        p0.auto.config.boss_skill = next_skill(p0.auto.config.boss_skill);
+                    }
+                    P0Btn::AutoCycleCombatSkill(idx) => {
+                        if let Some(slot) = p0.auto.config.combat_skills.get_mut(idx as usize) {
+                            *slot = next_skill(*slot);
+                        }
+                    }
+                    _ => {}
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoCycleHpPct => {
                 p0.auto.config.hp_pct = match p0.auto.config.hp_pct {
                     0..=55 => 65,
                     56..=72 => 80,
                     _ => 50,
                 };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleLife => {
+                p0.auto.config.life_enabled = !p0.auto.config.life_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeCd => {
+                p0.auto.config.life_cd_ms = match p0.auto.config.life_cd_ms {
+                    0..=500 => 850,
+                    501..=1000 => 1500,
+                    1001..=2000 => 3000,
+                    _ => 500,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleMana => {
+                p0.auto.config.mana_enabled = !p0.auto.config.mana_enabled;
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -1882,8 +2272,200 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoCycleManaCd => {
+                p0.auto.config.mana_cd_ms = match p0.auto.config.mana_cd_ms {
+                    0..=500 => 850,
+                    501..=1000 => 1500,
+                    1001..=2000 => 3000,
+                    _ => 500,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleComboLife => {
+                p0.auto.config.combo_life_enabled = !p0.auto.config.combo_life_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleComboStop => {
+                p0.auto.config.combo_life_stop_pct = match p0.auto.config.combo_life_stop_pct {
+                    0..=75 => 85,
+                    76..=90 => 95,
+                    _ => 70,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleComboGap => {
+                p0.auto.config.combo_life_gap_ms = match p0.auto.config.combo_life_gap_ms {
+                    0..=200 => 300,
+                    201..=400 => 600,
+                    _ => 150,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAntiPoison => {
+                p0.auto.config.anti_poison = !p0.auto.config.anti_poison;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpLife => {
+                p0.auto.config.tp_life_less = !p0.auto.config.tp_life_less;
+                if p0.auto.config.tp_life_less && p0.auto.config.tp_life_val <= 0 {
+                    p0.auto.config.tp_life_val = 500;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpMana => {
+                p0.auto.config.tp_mana_less = !p0.auto.config.tp_mana_less;
+                if p0.auto.config.tp_mana_less && p0.auto.config.tp_mana_val <= 0 {
+                    p0.auto.config.tp_mana_val = 150;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpNoBlood => {
+                p0.auto.config.tp_no_blood = !p0.auto.config.tp_no_blood;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpNoMana => {
+                p0.auto.config.tp_no_mana = !p0.auto.config.tp_no_mana;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpHighMoney => {
+                p0.auto.config.tp_high_money = !p0.auto.config.tp_high_money;
+                if p0.auto.config.tp_high_money && p0.auto.config.tp_high_money_van <= 0 {
+                    p0.auto.config.tp_high_money_van = 100;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpDamageEquip => {
+                p0.auto.config.tp_damage_equip = !p0.auto.config.tp_damage_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpBagFull => {
+                p0.auto.config.tp_bag_full = !p0.auto.config.tp_bag_full;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleReturnPortal => {
+                p0.auto.config.return_from_portal = !p0.auto.config.return_from_portal;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleReturnPortalSecs => {
+                p0.auto.config.return_from_portal_secs = match p0.auto.config.return_from_portal_secs {
+                    0..=5 => 10,
+                    6..=15 => 20,
+                    16..=30 => 45,
+                    _ => 5,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoToggleBuff => {
                 p0.auto.config.auto_buff = !p0.auto.config.auto_buff;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuffMode => {
+                p0.auto.config.buff_mode = p0.auto.config.buff_mode.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.support_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.support_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=10_000 => 15_000,
+                        10_001..=20_000 => 24_000,
+                        20_001..=35_000 => 45_000,
+                        _ => 10_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.aura_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.aura_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=5_000 => 10_000,
+                        5_001..=12_000 => 15_000,
+                        12_001..=20_000 => 30_000,
+                        _ => 5_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleLifeRep => {
+                p0.auto.config.life_rep_enabled = !p0.auto.config.life_rep_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepPct => {
+                p0.auto.config.life_rep_pct = match p0.auto.config.life_rep_pct {
+                    0..=55 => 75,
+                    56..=80 => 90,
+                    _ => 50,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepSkill => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                let pos = list.iter().position(|&id| id == p0.auto.config.life_rep_skill).unwrap_or(0);
+                p0.auto.config.life_rep_skill = list[(pos + 1) % list.len()];
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -2105,13 +2687,22 @@ pub fn tick_auto_play(
                 id: sk.id,
                 is_aura: meta.is_aura,
                 is_physical: meta.is_physical,
+                remaining_secs: stats
+                    .skill_states
+                    .iter()
+                    .find(|s| s.skill_id == sk.id)
+                    .map(|s| s.remaining_secs)
+                    .unwrap_or(0.0),
             })
         })
         .collect();
 
     let mut combat_candidates: Vec<jx_auto::CombatCandidate> = Vec::new();
     let mut push_combat = |sid: u16| {
-        if matches!(sid, 210 | 710 | 40 | 713) {
+        if sid == 0 || matches!(sid, 210 | 710 | 40 | 713) {
+            return;
+        }
+        if combat_candidates.iter().any(|c| c.id == sid) {
             return;
         }
         let usable = if let Some(meta) = catalog.0.get(&sid) {
@@ -2125,6 +2716,11 @@ pub fn tick_auto_play(
         };
         combat_candidates.push(jx_auto::CombatCandidate { id: sid, usable });
     };
+    push_combat(p0.auto.config.boss_skill);
+    push_combat(p0.auto.config.opener_skill);
+    for sid in p0.auto.config.combat_skills {
+        push_combat(sid);
+    }
     if let Some(rs) = stats.right_skill {
         push_combat(rs);
     }
@@ -2159,8 +2755,29 @@ pub fn tick_auto_play(
             hp_max: n.hp_max,
             alive: n.action != crate::npcres::NpcAction::Dead,
             is_monster: n.kind == 0,
+            is_boss: false,
+            is_contested: false,
         })
         .collect();
+
+    let min_equip_durability = inv
+        .equipped
+        .iter()
+        .flatten()
+        .filter(|it| it.max_durability > 0 && it.durability >= 0)
+        .map(|it| it.durability)
+        .min();
+    let occupied_cells: i32 = inv
+        .bag
+        .iter()
+        .filter(|it| it.grid_tab == 0)
+        .map(|it| (it.width.max(1) as i32) * (it.height.max(1) as i32))
+        .sum();
+    let bag_free_cells = (60 - occupied_cells).max(0);
+    let anti_poison_slot = stats.quick_potions.iter().enumerate().find_map(|(i, q)| {
+        let (genre, detail, _, _) = (*q)?;
+        (genre == 1 && detail == 2 && stats.potions[i] > 0).then_some((i + 1) as u8)
+    });
 
     let player_snap = jx_auto::AutoPlayer {
         pos: [p.pos.x, p.pos.y],
@@ -2170,6 +2787,11 @@ pub fn tick_auto_play(
         mp_max: stats.mp_max,
         fight_state: stats.fight_state.clamp(0, 255) as u8,
         potions: [stats.potions[0], stats.potions[1], stats.potions[2]],
+        is_poisoned: false,
+        anti_poison_slot,
+        money: stats.cash,
+        min_equip_durability,
+        bag_free_cells,
         is_jumping: p.jump.is_some(),
         attack_cd: p.attack_cd,
         attack_target: p.attack_target,
@@ -2188,6 +2810,7 @@ pub fn tick_auto_play(
             basic_skill: stats.basic_skill_id(),
             npcs: &npcs,
             drops: &drops,
+            allies: &[],
         };
         jx_auto::tick(&mut auto.auto.state, &input)
     };
@@ -2196,6 +2819,10 @@ pub fn tick_auto_play(
         match act {
             AutoAction::UsePortal => {
                 let _ = net.tx.send("use_portal".into());
+                p0.ui_dirty = true;
+            }
+            AutoAction::ReturnFromPortal => {
+                let _ = net.tx.send("return_portal".into());
                 p0.ui_dirty = true;
             }
             AutoAction::UsePotion(slot) => {
@@ -2210,6 +2837,14 @@ pub fn tick_auto_play(
                 if !is_aura {
                     p.attack_cd = stats.attack_cycle_secs(is_physical);
                 }
+                let _ = net.tx.send(format!("cast {skill_id}"));
+            }
+            AutoAction::HealAlly {
+                target_id: _,
+                skill_id,
+            } => {
+                actions.pending_buffs.push(skill_id);
+                p.attack_cd = stats.attack_cycle_secs(false);
                 let _ = net.tx.send(format!("cast {skill_id}"));
             }
             AutoAction::PickDrop(did) => {
@@ -2227,6 +2862,10 @@ pub fn tick_auto_play(
                 p.attack_target = Some(target_id);
                 p.attack_skill = skill_id;
                 p.talk_target = None;
+            }
+            AutoAction::MoveAway(pos) => {
+                p.sitting = false;
+                p.target = Some(Vec2::new(pos[0], pos[1]));
             }
             AutoAction::MoveToAnchor(pos) => {
                 p.sitting = false;
