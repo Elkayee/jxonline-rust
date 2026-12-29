@@ -666,6 +666,9 @@ fn emit_script_outcome_inner(
     if outcome.open_enchase {
         out.push_str("enchase_open\n");
     }
+    if outcome.open_tong_create {
+        out.push_str("tong_create_open\n");
+    }
     if outcome.open_datau {
         emit_datau_lines(role, true, out);
     }
@@ -7589,6 +7592,364 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
         }
+        "tong_open" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            let tong_name = role.stats.tong_name.clone();
+            drop(accounts);
+            let mgr = world.tongs.lock().expect("tongs");
+            if tong_name.is_empty() {
+                "tong_none\nok tong_open\n".to_string()
+            } else {
+                let mut out = mgr.format_state_lines(&tong_name).join("\n");
+                out.push_str("\nok tong_open\n");
+                out
+            }
+        }
+        "tong_create" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(camp) = parts.next().and_then(|s| s.parse::<i32>().ok()) else {
+                return "msg Cú pháp: tong_create <1|2|3> <tên bang>\nfail tong_create_usage\n".to_string();
+            };
+            let raw_name = parts.collect::<Vec<_>>().join(" ");
+            let tong_name = crate::tong::decode_wire_name(&raw_name);
+            let trading = world.modules.is_busy(&name);
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.create_tong(goddess.as_deref(), role, camp, &tong_name, trading) {
+                Ok(t) => {
+                    let mut out = mgr.format_state_lines(&t.name).join("\n");
+                    out.push_str(&format!("\nmsg Đã thành lập bang hội [{}]!\nok tong_create\n", t.name));
+                    out
+                }
+                Err(err) => format!("msg {err}\nfail tong_create {}\n", err.code),
+            }
+        }
+        "tong_apply" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_name = parts.collect::<Vec<_>>().join(" ");
+            let tong_name = crate::tong::decode_wire_name(&raw_name);
+            let trading = world.modules.is_busy(&name);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            let applicant_name = role.name.clone();
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.apply_join(&tong_name, role, trading) {
+                Ok(()) => {
+                    let officers: Vec<String> = mgr
+                        .get(&tong_name)
+                        .map(|t| {
+                            t.members
+                                .iter()
+                                .filter(|m| crate::tong::can_manage_applications(m.figure))
+                                .map(|m| m.name.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let snap = mgr.format_state_lines(&tong_name).join("\n");
+                    drop(mgr);
+                    for officer in officers {
+                        if let Some(oa) = crate::tong::find_online_acct_by_name(&accounts, &officer) {
+                            if let Some(orole) = accounts.get_mut(&oa).and_then(|a| a.role.as_mut()) {
+                                orole.pending_events.push(snap.clone());
+                                orole.pending_msgs.push(format!("[{applicant_name}] xin gia nhập bang hội."));
+                            }
+                        }
+                    }
+                    format!("msg Đã gửi đơn xin gia nhập bang [{tong_name}].\nok tong_apply\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_apply {}\n", err.code),
+            }
+        }
+        "tong_approve" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_target = parts.collect::<Vec<_>>().join(" ");
+            let target_name = crate::tong::decode_wire_name(&raw_target);
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong, actor_world)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone(), r.world))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let Some(target_acct) = crate::tong::find_online_acct_by_name(&accounts, &target_name) else {
+                return "msg Người chơi này hiện không trực tuyến!\nfail target_offline\n".to_string();
+            };
+            let target_trading = world.modules.is_busy(&target_acct);
+            let Some(target_role) = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()) else {
+                return "fail target_offline\n".to_string();
+            };
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.approve_apply(
+                goddess.as_deref(),
+                &actor_name,
+                &actor_tong,
+                &target_name,
+                target_role,
+                target_trading,
+                actor_world,
+            ) {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                mr.pending_events.push(snap.clone());
+                            }
+                        }
+                    }
+                    if let Some(tr) = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()) {
+                        tr.pending_msgs.push(format!("Bạn đã gia nhập bang hội [{}]!", t.name));
+                    }
+                    format!("{snap}\nok tong_approve\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_approve {}\n", err.code),
+            }
+        }
+        "tong_reject" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_target = parts.collect::<Vec<_>>().join(" ");
+            let target_name = crate::tong::decode_wire_name(&raw_target);
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            drop(accounts);
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.reject_apply(&actor_name, &actor_tong, &target_name) {
+                Ok(()) => {
+                    let snap = mgr.format_state_lines(&actor_tong).join("\n");
+                    format!("{snap}\nok tong_reject\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_reject {}\n", err.code),
+            }
+        }
+        "tong_leave" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.leave_tong(goddess.as_deref(), role) {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                mr.pending_events.push(snap.clone());
+                            }
+                        }
+                    }
+                    "tong_none\nmsg Bạn đã rời khỏi bang hội.\nok tong_leave\n".to_string()
+                }
+                Err(err) => format!("msg {err}\nfail tong_leave {}\n", err.code),
+            }
+        }
+        "tong_kick" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_target = parts.collect::<Vec<_>>().join(" ");
+            let target_name = crate::tong::decode_wire_name(&raw_target);
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let target_acct = crate::tong::find_online_acct_by_name(&accounts, &target_name);
+            let mut mgr = world.tongs.lock().expect("tongs");
+            let res = if let Some(ta) = target_acct.as_deref() {
+                let target_role = accounts.get_mut(ta).and_then(|a| a.role.as_mut());
+                mgr.kick_member(goddess.as_deref(), &actor_name, &actor_tong, &target_name, target_role)
+            } else {
+                mgr.kick_member(goddess.as_deref(), &actor_name, &actor_tong, &target_name, None)
+            };
+            match res {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    if let Some(ta) = target_acct.as_deref() {
+                        if let Some(tr) = accounts.get_mut(ta).and_then(|a| a.role.as_mut()) {
+                            tr.pending_events.push("tong_none".to_string());
+                            tr.pending_msgs.push(format!("Bạn đã bị mời rời khỏi bang [{}].", t.name));
+                        }
+                    }
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                mr.pending_events.push(snap.clone());
+                            }
+                        }
+                    }
+                    format!("{snap}\nok tong_kick\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_kick {}\n", err.code),
+            }
+        }
+        "tong_appoint" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(target_tok) = parts.next() else {
+                return "fail tong_appoint_usage\n".to_string();
+            };
+            let Some(rank_u8) = parts.next().and_then(|s| s.parse::<u8>().ok()) else {
+                return "fail tong_appoint_usage\n".to_string();
+            };
+            let Some(new_fig) = jx_role::TongFigure::from_u8(rank_u8) else {
+                return "msg Chức vụ không hợp lệ!\nfail invalid_figure\n".to_string();
+            };
+            let target_name = crate::tong::decode_wire_name(target_tok);
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let target_acct = crate::tong::find_online_acct_by_name(&accounts, &target_name);
+            let mut mgr = world.tongs.lock().expect("tongs");
+            let res = if let Some(ta) = target_acct.as_deref() {
+                let target_role = accounts.get_mut(ta).and_then(|a| a.role.as_mut());
+                mgr.appoint_member(goddess.as_deref(), &actor_name, &actor_tong, &target_name, new_fig, None, target_role)
+            } else {
+                mgr.appoint_member(goddess.as_deref(), &actor_name, &actor_tong, &target_name, new_fig, None, None)
+            };
+            match res {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                mr.pending_events.push(snap.clone());
+                            }
+                        }
+                    }
+                    format!("{snap}\nok tong_appoint\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_appoint {}\n", err.code),
+            }
+        }
+        "tong_transfer" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_target = parts.collect::<Vec<_>>().join(" ");
+            let target_name = crate::tong::decode_wire_name(&raw_target);
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(actor_tong) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.stats.tong_name.clone())
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let target_acct = crate::tong::find_online_acct_by_name(&accounts, &target_name);
+            let mut mgr = world.tongs.lock().expect("tongs");
+            let res = if let Some(ta) = target_acct.as_deref().filter(|ta| *ta != name.as_str()) {
+                let [Some(actor_acc), Some(target_acc)] = accounts.get_disjoint_mut([name.as_str(), ta]) else {
+                    return "fail enter first\n".to_string();
+                };
+                let (Some(actor_role), target_role) = (actor_acc.role.as_mut(), target_acc.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                mgr.transfer_master(goddess.as_deref(), actor_role, &actor_tong, &target_name, target_role)
+            } else {
+                let Some(actor_role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                mgr.transfer_master(goddess.as_deref(), actor_role, &actor_tong, &target_name, None)
+            };
+            match res {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                mr.pending_events.push(snap.clone());
+                            }
+                        }
+                    }
+                    format!("{snap}\nok tong_transfer\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_transfer {}\n", err.code),
+            }
+        }
+        "tong_recruit" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(flag) = parts.next().and_then(|s| match s {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            }) else {
+                return "fail tong_recruit_usage\n".to_string();
+            };
+            let goddess = world.goddess.clone();
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            drop(accounts);
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.set_recruiting(goddess.as_deref(), &actor_name, &actor_tong, flag) {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    format!("{snap}\nok tong_recruit\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_recruit {}\n", err.code),
+            }
+        }
         "friend_list" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -8357,7 +8718,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     Vec::new()
                 }
                 "tong" => {
-                    return "msg Kênh trò chuyện này chưa mở!\nfail channel_closed\n".to_string();
+                    let my_tong = accounts
+                        .get(&name)
+                        .and_then(|a| a.role.as_ref())
+                        .map(|r| r.stats.tong_name.clone())
+                        .unwrap_or_default();
+                    if my_tong.is_empty() {
+                        return "msg Bạn chưa gia nhập bang hội!\nfail no_tong\n".to_string();
+                    }
+                    Vec::new()
                 }
                 _ => Vec::new(),
             };
@@ -8371,14 +8740,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction/whisper share a 20-tick counter.
-            if matches!(channel, "near" | "team" | "faction" | "whisper")
+            if matches!(channel, "near" | "team" | "faction" | "whisper" | "tong")
                 && last_chat_tick.is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS)
             {
                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
             }
             if channel == "world" {
                 crate::listen::record_world_chat_tick(world, &name, now);
-            } else if matches!(channel, "near" | "team" | "faction" | "whisper") {
+            } else if matches!(channel, "near" | "team" | "faction" | "whisper" | "tong") {
                 if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     me.last_chat_tick = Some(now);
                 }
@@ -8408,6 +8777,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 Some(payload) => format!("chatlink {channel} {role_name} {payload}"),
                 None => format!("chat {channel} {role_name} {clean}"),
             };
+            let my_tong = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.stats.tong_name.clone())
+                .unwrap_or_default();
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
                 if (other.muted_channels & channel_bit) != 0 {
@@ -8417,6 +8791,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     "near" => other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y),
                     "team" => team.contains(acct_name),
                     "faction" => other.stats.faction == faction,
+                    "tong" => !my_tong.is_empty() && other.stats.tong_name == my_tong,
                     _ => true,
                 };
                 if reads {

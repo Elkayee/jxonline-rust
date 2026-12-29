@@ -84,7 +84,6 @@ end
 nt_getTask = function(id) return GetTask(id) end
 nt_setTask = function(id, v) return SetTask(id, v) end
 nt_getCamp = function() return GetCamp() end
-GetTong = function() return "", 0 end
 HaveBeginWar = function() return 0 end
 WhichWarBegin = function() return 0 end
 PARTNER_Count = function() return 0 end
@@ -194,7 +193,6 @@ DynamicExecuteByPlayer = function(_, path, _func, ...)
     error("DynamicExecuteByPlayer: " .. tostring(path))
 end
 GetAccount = function() return "" end
-GetTongName = function() return "", 0 end
 WriteLog = function() end
 ITEM_GetLatestItemVersion = function() return 0 end
 LV120_SKILL_STATE = 2450
@@ -977,6 +975,12 @@ pub struct ScriptOutcome {
     pub open_box: bool,
     /// `FoundryItem()`: the client opens the khảm nạm window.
     pub open_enchase: bool,
+    /// `CreateTong()` / `OpenTong()`: the client opens the guild creation prompt (`tong_create_open`).
+    pub open_tong_create: bool,
+    /// `ForceLeaveTong()` was called; the caller removes the player from the guild.
+    pub force_leave_tong: bool,
+    /// `Msg2Tong(msg)` messages to broadcast to online guild members.
+    pub tong_messages: Vec<String>,
     pub open_datau: bool,
     /// `KillPlayer()` killed the player while in fight mode.
     pub killed_player: bool,
@@ -1307,6 +1311,8 @@ struct ScriptCtx<'a> {
     rand_seed: u64,
     /// Items on the enchasing table; only set while a script of `script/item/compound` runs.
     bench: Option<enchase::Bench<'a>>,
+    /// Read-only snapshot of guilds for `GetTongCamp`, `GetTongMaster`, `GetTongMemberCount`.
+    tongs: HashMap<String, api::tong::ScriptTongInfo>,
 }
 
 impl<'a> ScriptCtx<'a> {
@@ -1530,6 +1536,16 @@ fn register_jx_api(st: &LuaState) {
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
         ("Msg2Team", cb_msg2team),
+        ("Msg2Tong", cb_msg2tong),
+        ("CreateTong", cb_open_tong),
+        ("OpenTong", cb_open_tong),
+        ("GetTong", cb_get_tong),
+        ("GetTongName", cb_get_tong_name),
+        ("GetTongCamp", cb_get_tong_camp),
+        ("GetTongFigure", cb_get_tong_figure),
+        ("GetTongMaster", cb_get_tong_master),
+        ("GetTongMemberCount", cb_get_tong_member_count),
+        ("ForceLeaveTong", cb_force_leave_tong),
         ("Msg2SubWorld", cb_msg2subworld),
         ("AddGlobalNews", cb_add_global_news),
         ("AddGlobalCountNews", cb_add_global_count_news),
@@ -2058,6 +2074,7 @@ fn run_loaded_script_multi(
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: None,
+        tongs: api::tong::current_tong_snapshot(),
     };
     ctx.included
         .insert(script_cache_key(script_vpath));
