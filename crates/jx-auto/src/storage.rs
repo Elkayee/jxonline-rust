@@ -148,6 +148,16 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
     let mut missing: Vec<&'static str> = Vec::new();
     let mut invalid: Vec<&'static str> = Vec::new();
 
+    let parse_bool = |key: &'static str, out: &mut bool, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_bool() {
+                Some(b) => *out = b,
+                None => invalid.push(key),
+            },
+        }
+    };
+
     match obj.get("radius") {
         None => missing.push("radius"),
         Some(v) => match v.as_f64() {
@@ -186,11 +196,59 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
         },
     }
 
-    match obj.get("auto_buff") {
-        None => missing.push("auto_buff"),
-        Some(v) => match v.as_bool() {
-            Some(b) => cfg.auto_buff = b,
-            None => invalid.push("auto_buff"),
+    parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
+    match obj.get("support_skills") {
+        None => missing.push("support_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 3]>(v.clone()) {
+            Ok(s) => cfg.support_skills = s,
+            Err(_) => invalid.push("support_skills"),
+        },
+    }
+    match obj.get("support_repeat_ms") {
+        None => missing.push("support_repeat_ms"),
+        Some(v) => match serde_json::from_value::<[u32; 3]>(v.clone()) {
+            Ok(s) => cfg.support_repeat_ms = s.map(|n| n.clamp(1000, 300_000)),
+            Err(_) => invalid.push("support_repeat_ms"),
+        },
+    }
+    match obj.get("aura_skills") {
+        None => missing.push("aura_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 3]>(v.clone()) {
+            Ok(s) => cfg.aura_skills = s,
+            Err(_) => invalid.push("aura_skills"),
+        },
+    }
+    match obj.get("aura_repeat_ms") {
+        None => missing.push("aura_repeat_ms"),
+        Some(v) => match serde_json::from_value::<[u32; 3]>(v.clone()) {
+            Ok(s) => cfg.aura_repeat_ms = s.map(|n| n.clamp(1000, 300_000)),
+            Err(_) => invalid.push("aura_repeat_ms"),
+        },
+    }
+    match obj.get("buff_mode") {
+        None => missing.push("buff_mode"),
+        Some(v) => match serde_json::from_value::<crate::BuffMode>(v.clone()) {
+            Ok(m) => cfg.buff_mode = m,
+            Err(_) => invalid.push("buff_mode"),
+        },
+    }
+    parse_bool("life_rep_enabled", &mut cfg.life_rep_enabled, &mut missing, &mut invalid);
+    match obj.get("life_rep_pct") {
+        None => missing.push("life_rep_pct"),
+        Some(v) => match v.as_i64() {
+            Some(p) if p >= MIN_PCT as i64 && p <= MAX_PCT as i64 => cfg.life_rep_pct = p as i32,
+            Some(p) => {
+                cfg.life_rep_pct = (p as i32).clamp(MIN_PCT, MAX_PCT);
+                invalid.push("life_rep_pct");
+            }
+            None => invalid.push("life_rep_pct"),
+        },
+    }
+    match obj.get("life_rep_skill") {
+        None => missing.push("life_rep_skill"),
+        Some(v) => match v.as_u64() {
+            Some(n) if n <= u16::MAX as u64 => cfg.life_rep_skill = n as u16,
+            _ => invalid.push("life_rep_skill"),
         },
     }
 
@@ -392,6 +450,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: false,
             auto_portal: true,
+            ..AutoConfig::default()
         };
         let cfg_b = AutoConfig {
             radius: 450.0,
@@ -401,6 +460,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: true,
             auto_portal: false,
+            ..AutoConfig::default()
         };
 
         // Two characters on the same account with accented vs unaccented Vietnamese names must never collide.
@@ -472,6 +532,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: false,
             auto_portal: false,
+            ..AutoConfig::default()
         };
         let preset_cfg = AutoConfig {
             radius: 1100.0,
@@ -481,6 +542,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: true,
             auto_portal: true,
+            ..AutoConfig::default()
         };
 
         save_character(&dir, "huy", "NgaMi", &old_cfg).unwrap();

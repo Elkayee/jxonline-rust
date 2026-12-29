@@ -557,6 +557,14 @@ pub enum P0Btn {
     AutoCycleHpPct,
     AutoCycleMpPct,
     AutoToggleBuff,
+    AutoCycleBuffMode,
+    AutoCycleSupportSkill(u8),
+    AutoCycleSupportRepeat(u8),
+    AutoCycleAuraSkill(u8),
+    AutoCycleAuraRepeat(u8),
+    AutoToggleLifeRep,
+    AutoCycleLifeRepPct,
+    AutoCycleLifeRepSkill,
     AutoCyclePickup,
     AutoToggleReturn,
     AutoTogglePortal,
@@ -900,6 +908,7 @@ impl P0UiArt {
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
     files: Res<Files>,
@@ -1044,10 +1053,90 @@ pub fn rebuild_p0_panels(
                         row_item(page, "Tự Nhặt vật phẩm & bạc:", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off);
                     }
                     AutoPlayTab::Fight => {
-                        page.spawn(BitmapText::label("Thiết lập chiến đấu", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Trạng thái Auto:", if a.state.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.state.enabled);
-                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.config.radius as i32), P0Btn::AutoCycleRadius, false);
-                        row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
+                        let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
+                            parent
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|r| {
+                                    for (lbl, val, act, active) in items {
+                                        r.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|cell| {
+                                            cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
+                                            spawn_btn(
+                                                cell,
+                                                val,
+                                                act,
+                                                if active { BTN_ACTIVE } else { BTN_BG },
+                                                TEXT_MAIN,
+                                                10.5,
+                                            );
+                                        });
+                                    }
+                                });
+                        };
+                        let skill_lbl = |sid: u16| -> String {
+                            if sid == 0 {
+                                "Trống".to_string()
+                            } else if let Some(m) = catalog.0.get(&sid) {
+                                m.name.clone()
+                            } else {
+                                format!("#{sid}")
+                            }
+                        };
+
+                        page.spawn(BitmapText::label("Thiết lập chiến đấu & hỗ trợ", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Auto", if a.state.enabled { "CHẠY".into() } else { "Tắt".into() }, P0Btn::ToggleAuto, a.state.enabled),
+                                ("Phạm vi", format!("{}px", a.config.radius as i32), P0Btn::AutoCycleRadius, false),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Tự Buff", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff),
+                                ("Chế độ", a.config.buff_mode.label().into(), P0Btn::AutoCycleBuffMode, a.config.buff_mode == jx_auto::BuffMode::BuffOnly),
+                            ],
+                        );
+
+                        page.spawn(BitmapText::label("Hỗ trợ 1-3 & Hào quang 1-3 (giây)", 11.5, Color::srgb_u8(245, 232, 164)));
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HT", skill_lbl(a.config.support_skills[i]), P0Btn::AutoCycleSupportSkill(i as u8), a.config.support_skills[i] != 0),
+                                    ("Lặp", format!("{}s", a.config.support_repeat_ms[i] / 1000), P0Btn::AutoCycleSupportRepeat(i as u8), a.config.support_skills[i] != 0),
+                                ],
+                            );
+                        }
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HQ", skill_lbl(a.config.aura_skills[i]), P0Btn::AutoCycleAuraSkill(i as u8), a.config.aura_skills[i] != 0),
+                                    ("Lặp", format!("{}s", a.config.aura_repeat_ms[i] / 1000), P0Btn::AutoCycleAuraRepeat(i as u8), a.config.aura_skills[i] != 0),
+                                ],
+                            );
+                        }
+
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hồi máu ĐĐ", if a.config.life_rep_enabled { format!("<{}%", a.config.life_rep_pct) } else { "Tắt".into() }, P0Btn::AutoToggleLifeRep, a.config.life_rep_enabled),
+                                ("%", format!("{}%", a.config.life_rep_pct), P0Btn::AutoCycleLifeRepPct, a.config.life_rep_enabled),
+                                ("Skill", if a.config.life_rep_skill == 0 { "Auto".into() } else { format!("#{}", a.config.life_rep_skill) }, P0Btn::AutoCycleLifeRepSkill, a.config.life_rep_enabled),
+                            ],
+                        );
                     }
                     AutoPlayTab::Other => {
                         page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
@@ -1524,6 +1613,14 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::AutoCycleHpPct
         | P0Btn::AutoCycleMpPct
         | P0Btn::AutoToggleBuff
+        | P0Btn::AutoCycleBuffMode
+        | P0Btn::AutoCycleSupportSkill(_)
+        | P0Btn::AutoCycleSupportRepeat(_)
+        | P0Btn::AutoCycleAuraSkill(_)
+        | P0Btn::AutoCycleAuraRepeat(_)
+        | P0Btn::AutoToggleLifeRep
+        | P0Btn::AutoCycleLifeRepPct
+        | P0Btn::AutoCycleLifeRepSkill
         | P0Btn::AutoCyclePickup
         | P0Btn::AutoToggleReturn
         | P0Btn::AutoTogglePortal
@@ -1549,6 +1646,8 @@ pub fn handle_p0_buttons_and_keys(
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
     mut p0: ResMut<P0State>,
+    stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     mut inv: ResMut<InventoryState>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -1742,6 +1841,101 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoCycleBuffMode => {
+                p0.auto.config.buff_mode = p0.auto.config.buff_mode.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.support_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.support_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=10_000 => 15_000,
+                        10_001..=20_000 => 24_000,
+                        20_001..=35_000 => 45_000,
+                        _ => 10_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.aura_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.aura_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=5_000 => 10_000,
+                        5_001..=12_000 => 15_000,
+                        12_001..=20_000 => 30_000,
+                        _ => 5_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleLifeRep => {
+                p0.auto.config.life_rep_enabled = !p0.auto.config.life_rep_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepPct => {
+                p0.auto.config.life_rep_pct = match p0.auto.config.life_rep_pct {
+                    0..=55 => 75,
+                    56..=80 => 90,
+                    _ => 50,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepSkill => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                let pos = list.iter().position(|&id| id == p0.auto.config.life_rep_skill).unwrap_or(0);
+                p0.auto.config.life_rep_skill = list[(pos + 1) % list.len()];
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoCyclePickup => {
                 p0.auto.config.pickup = p0.auto.config.pickup.next();
                 p0.auto.save_current(&mut chat);
@@ -1884,6 +2078,12 @@ pub fn tick_auto_play(
                 id: sk.id,
                 is_aura: meta.is_aura,
                 is_physical: meta.is_physical,
+                remaining_secs: stats
+                    .skill_states
+                    .iter()
+                    .find(|s| s.skill_id == sk.id)
+                    .map(|s| s.remaining_secs)
+                    .unwrap_or(0.0),
             })
         })
         .collect();
@@ -1964,6 +2164,7 @@ pub fn tick_auto_play(
             basic_skill: stats.basic_skill_id(),
             npcs: &npcs,
             drops: &drops,
+            allies: &[],
         };
         jx_auto::tick(&mut auto.auto.state, &input)
     };
@@ -1986,6 +2187,14 @@ pub fn tick_auto_play(
                 if !is_aura {
                     p.attack_cd = stats.attack_cycle_secs(is_physical);
                 }
+                let _ = net.tx.send(format!("cast {skill_id}"));
+            }
+            AutoAction::HealAlly {
+                target_id: _,
+                skill_id,
+            } => {
+                actions.pending_buffs.push(skill_id);
+                p.attack_cd = stats.attack_cycle_secs(false);
                 let _ = net.tx.send(format!("cast {skill_id}"));
             }
             AutoAction::PickDrop(did) => {
