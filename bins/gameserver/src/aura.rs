@@ -212,65 +212,7 @@ fn resolve_aura_spec(
 }
 
 /// Extracts generic timed stat bonuses and max duration (frames) from any skill Lua script.
-pub(crate) fn extract_timed_bonus_from_attrs(
-    attrs: &HashMap<String, (i32, i32, i32)>,
-) -> (crate::player::AuraStateBonus, i32) {
-    let mut max_f = 0i32;
-    let get = |k: &str, mf: &mut i32| -> i32 {
-        if let Some(&(v, f, _)) = attrs.get(k) {
-            if v != 0 && f > 0 {
-                *mf = (*mf).max(f);
-            }
-            v
-        } else {
-            0
-        }
-    };
-    let (add_physics_dmg_p, add_physics_dmg_weapon) =
-        if let Some(&(v, f, w)) = attrs.get("addphysicsdamage_p") {
-            if v != 0 && f > 0 {
-                max_f = max_f.max(f);
-            }
-            (v, w)
-        } else {
-            (0, 0)
-        };
-    let bonus = crate::player::AuraStateBonus {
-        speed_pct: get("fastwalkrun_p", &mut max_f),
-        life_max_pct: get("lifemax_p", &mut max_f),
-        all_res_p: get("allres_p", &mut max_f),
-        rphy: get("physicsres_p", &mut max_f),
-        rcold: get("coldres_p", &mut max_f),
-        rfire: get("fireres_p", &mut max_f),
-        rlight: get("lightingres_p", &mut max_f),
-        rpois: get("poisonres_p", &mut max_f),
-        hit_recover: get("fasthitrecover_v", &mut max_f),
-        freeze_reduce: get("freezetimereduce_p", &mut max_f),
-        poison_reduce: get("poisontimereduce_p", &mut max_f),
-        stun_reduce: get("stuntimereduce_p", &mut max_f),
-        add_def: get("adddefense_v", &mut max_f),
-        ar_pct: get("attackratingenhance_p", &mut max_f),
-        attack_speed: get("attackspeed_v", &mut max_f),
-        cast_speed: get("castspeed_v", &mut max_f),
-        add_fire_dmg: get("addfiredamage_v", &mut max_f),
-        add_fire_magic: get("addfiremagic_v", &mut max_f),
-        fire_enhance_p: get("fireenhance_p", &mut max_f),
-        melee_ret_pct: get("meleedamagereturn_p", &mut max_f),
-        range_ret_pct: get("rangedamagereturn_p", &mut max_f),
-        mana_shield_pct: get("manashield_p", &mut max_f),
-        dynamic_magic_shield: get("dynamicmagicshield_v", &mut max_f) + get("magicshield", &mut max_f),
-        mana_max_pct: get("manamax_p", &mut max_f),
-        // An aura gives mana on its own beat (`heal_mana`).
-        mana_regen: 0,
-        return_res_p: get("returnres_p", &mut max_f),
-        fatally_strike_res: get("fatallystrikeres_p", &mut max_f),
-        add_physics_dmg_p,
-        add_physics_dmg_weapon,
-        add_cold_dmg_v: get("addcolddamage_v", &mut max_f),
-        deadly_strike_p: get("deadlystrikeenhance_p", &mut max_f),
-    };
-    (bonus, max_f)
-}
+pub(crate) use crate::player::extract_timed_bonus_from_attrs;
 
 fn apply_aura_poison(
     npc: &mut NpcInstance,
