@@ -107,6 +107,8 @@ struct Form {
     notice: Option<Notice>,
     /// The only account of a game for one player, which has no list of servers and no login screen.
     local: Option<String>,
+    /// Where a script puts a new character
+    start_map: i32,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -804,7 +806,12 @@ impl Drop for Leave {
     }
 }
 
+/// Ba Lăng Huyện
+const DEFAULT_START_MAP: i32 = 53;
+
 fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
+    let start_map = pack.as_ref().map_or(DEFAULT_START_MAP, |pack| pack.start.map);
+    let name = pack.as_ref().map(|pack| pack.name.clone());
     let (upper, modules) = match pack {
         Some(pack) => (pack.client, Some(pack.modules)),
         None => (Vec::new(), None),
@@ -823,6 +830,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let mut form = Form {
         bishop_addr: addr,
         local: account,
+        start_map,
         ..default()
     };
     if form.local.is_some() {
@@ -845,7 +853,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let (window_mode, window_size) = options.start_window(forced_size);
 
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
-    let mut initial_chat = chat_ui::ChatState::default();
+    let mut initial_chat = chat_ui::ChatState::welcome(name.as_deref().unwrap_or("Võ Lâm Truyền Kỳ"));
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
@@ -854,7 +862,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
             ..default()
         }).set(WindowPlugin {
             primary_window: Some(Window {
-                title: "JX Online".into(),
+                title: name.clone().unwrap_or_else(|| "JX Online".into()),
                 resolution: window_size.into(),
                 mode: window_mode,
                 resizable: true,
@@ -2125,7 +2133,7 @@ fn network(
                     let rname = char_ui::default_role_name(&f.account);
                     f.notice = Some(Notice::busy(format!("Tự động tạo nhân vật {rname}...")));
                     char_ui.busy = true;
-                    let _ = net.tx.send(format!("create {rname} 1 0 53"));
+                    let _ = net.tx.send(format!("create {rname} 1 0 {}", f.start_map));
                 }
             } else {
                 if char_ui.roles.is_empty() {
