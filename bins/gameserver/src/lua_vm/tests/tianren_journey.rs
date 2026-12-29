@@ -174,6 +174,9 @@ fn tianren_continuous_journey_580() {
     w.call(TRNPC03, "main");
     for cb in ["L20_get_fail", "L20_get_pre", "L20_get_yes"] {
         w.call(TRNPC03, cb);
+        if cb != "L20_get_yes" {
+            tier!(20, "active", "Ô Hợp Tát");
+        }
     }
     tier!(20, "active", "đứa bé");
     w.call(TRNPC04, "no");

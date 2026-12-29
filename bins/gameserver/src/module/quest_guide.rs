@@ -2454,6 +2454,10 @@ impl QuestGuideIndex {
                     "Tiểu Nam Hài", 45, "Ngoài Thiên Nhẫn Giáo"),
                 "Gặp Tiểu Nam Hài lấy lại Nhật Nguyệt Song Luân.".into(),
             ),
+            20 if step == 10 || step == 20 => (
+                return_loc.to_string(),
+                "Gặp lại Ô Hợp Tát trả lời câu đố và nhận nhiệm vụ.".into(),
+            ),
             20 if has("125") && has("126") => (
                 self.npc_or_fallback(
                     cur_world,
@@ -2569,13 +2573,8 @@ impl QuestGuideIndex {
                 }
             }
             60 if step >= 50 && stats.tasks.get(&28).copied().unwrap_or(0) & 15 == 15 => (
-                self.target_or_fallback(cur_world, 
-                    "Thánh Động 1",
-                    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_thanh_dong_1\npc\trenemy06_1\trenemy06_1.lua",
-                    "Thiên Nhẫn Thánh Động 1",
-                ),
-                "Vào Thiên Nhẫn Thánh Động 1 đánh bại 4 thủ vệ lấy đủ 4 câu khẩu quyết xuống tầng 2."
-                    .into(),
+                self.format_world_target(cur_world, 52),
+                "Đã đủ 4 khẩu quyết. Qua cửa từ Thánh Động 1 xuống tầng 2.".into(),
             ),
             60 if step >= 50 => {
                 let bits = stats.tasks.get(&28).copied().unwrap_or(0) & 15;
