@@ -2697,8 +2697,9 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    actions.add_stat = Some(stat);
-                    actions.add_stat_fill = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+                    use crate::store_box_layout::{MoneyMove, MoneyPrompt};
+                    p0.money_box = Some(MoneyPrompt::new(MoneyMove::Stat(stat), stats.attr_pts));
+                    ui_pointer.consume_left();
                 }
             }
         }
@@ -3122,7 +3123,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plus_adds_one_point_and_with_ctrl_asks_for_the_number() {
+    fn a_plus_opens_number_prompt_capped_by_attr_pts() {
         use crate::store_box_layout::{MoneyMove, MoneyPrompt};
         use bevy::ecs::system::RunSystemOnce;
         for (key, points) in [(None, 9), (Some(KeyCode::ControlLeft), 9), (Some(KeyCode::ControlRight), 9), (None, 0)] {
@@ -3165,10 +3166,9 @@ mod tests {
                 world.resource::<HudActions>().add_stat_fill,
                 world.resource::<crate::p0_ui::P0State>().money_box,
             );
-            let want = match (key, points) {
-                (_, 0) => (None, false, None),
-                (None, _) => (Some("dex"), false, None),
-                (Some(_), _) => (Some("dex"), true, None),
+            let want = match points {
+                0 => (None, false, None),
+                n => (None, false, Some(MoneyPrompt::new(MoneyMove::Stat("dex"), n))),
             };
             assert_eq!((added, fill, asked), want, "{key:?} with {points} points");
         }
