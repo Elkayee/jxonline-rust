@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use jx_spr::Spr;
 
@@ -1052,6 +1053,32 @@ impl P0UiArt {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[derive(Component)]
+pub struct AutoPageScroll;
+
+pub fn scroll_auto_page(
+    pointer: Res<UiPointerState>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut q: Query<&mut ScrollPosition, With<AutoPageScroll>>,
+) {
+    if !pointer.allows(UiSurfaceKind::AutoSettingsPanel) {
+        wheel.clear();
+        return;
+    }
+    let mut dy = 0.0f32;
+    for ev in wheel.read() {
+        dy += match ev.unit {
+            MouseScrollUnit::Line => ev.y * 28.0,
+            MouseScrollUnit::Pixel => ev.y,
+        };
+    }
+    if dy.abs() > f32::EPSILON {
+        for mut sp in &mut q {
+            sp.y = (sp.y - dy).max(0.0);
+        }
+    }
+}
+
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
@@ -1161,19 +1188,58 @@ pub fn rebuild_p0_panels(
                 });
             }
 
-            // Page container at exact [Page] rect
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.page.x),
-                top: Val::Px(al.page.y),
-                width: Val::Px(al.page.w),
-                height: Val::Px(al.page.h),
-                padding: UiRect::all(Val::Px(12.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                ..default()
-            })
+            // Subtle horizontal hairline divider under the 4 tabs
+            col.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(al.page.x + 8.0),
+                    top: Val::Px(al.page.y - 2.0),
+                    width: Val::Px((al.page.w - 16.0).max(0.0)),
+                    height: Val::Px(1.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.76, 0.58, 0.28, 0.55)),
+            ));
+
+            // Page container at exact [Page] rect (scrollable with mouse wheel)
+            col.spawn((
+                AutoPageScroll,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(al.page.x),
+                    top: Val::Px(al.page.y),
+                    width: Val::Px(al.page.w),
+                    height: Val::Px(al.page.h),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+                ScrollPosition::default(),
+            ))
             .with_children(|page| {
+                let section_header = |parent: &mut ChildSpawnerCommands, title: &str, top_gap: f32| {
+                    parent
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            margin: UiRect::top(Val::Px(top_gap)),
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|h| {
+                            h.spawn(BitmapText::label(title, 11.5, Color::srgb_u8(245, 226, 148)));
+                            h.spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    height: Val::Px(1.0),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.76, 0.58, 0.28, 0.42)),
+                            ));
+                        });
+                };
                 let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
                     parent
                         .spawn(Node {
@@ -1223,7 +1289,7 @@ pub fn rebuild_p0_panels(
                         let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
 
                         // [LifeGuide] Tự dùng dược phẩm (% / ms)
-                        page.spawn(BitmapText::label("Tự dùng dược phẩm (% / ms)", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự dùng dược phẩm (% / ms)", 0.0);
                         compact_row(
                             page,
                             vec![
@@ -1250,7 +1316,7 @@ pub fn rebuild_p0_panels(
                         );
 
                         // [TownPortalGuide] Tự dùng Thổ Địa Phù
-                        page.spawn(BitmapText::label("Tự dùng Thổ Địa Phù", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự dùng Thổ Địa Phù", 6.0);
                         compact_row(
                             page,
                             vec![
@@ -1281,7 +1347,7 @@ pub fn rebuild_p0_panels(
                         );
 
                         // [OtherGuide] Tự động thực hiện
-                        page.spawn(BitmapText::label("Tự động thực hiện", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự động thực hiện", 6.0);
                         compact_row(
                             page,
                             vec![
@@ -1341,7 +1407,7 @@ pub fn rebuild_p0_panels(
                         let (cur_attr_id, cur_attr_lbl) = FILTER_ATTRS[a.filter_attr_idx % FILTER_ATTRS.len()];
                         let _ = cur_attr_id;
 
-                        page.spawn(BitmapText::label("Tự động nhặt đồ", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự động nhặt đồ", 0.0);
                         compact_row(
                             page,
                             vec![
@@ -1371,7 +1437,7 @@ pub fn rebuild_p0_panels(
                             ],
                         );
 
-                        page.spawn(BitmapText::label("Lọc thuộc tính trang bị", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Lọc thuộc tính trang bị", 6.0);
                         compact_row(
                             page,
                             vec![
@@ -1452,7 +1518,7 @@ pub fn rebuild_p0_panels(
                             }
                         };
 
-                        page.spawn(BitmapText::label("Tự động luyện công", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự động luyện công", 0.0);
                         compact_row(
                             page,
                             vec![
@@ -1506,7 +1572,7 @@ pub fn rebuild_p0_panels(
                                 sid != 0,
                             );
                         }
-                        page.spawn(BitmapText::label("Hỗ trợ 1-3 & Hào quang 1-3 (giây)", 11.5, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Hỗ trợ 1-3 & Hào quang 1-3 (giây)", 6.0);
                         for i in 0..3 {
                             compact_row(
                                 page,
@@ -1535,12 +1601,13 @@ pub fn rebuild_p0_panels(
                         );
                     }
                     AutoPlayTab::Other => {
-                        page.spawn(BitmapText::label("Thiết lập hậu cần & rương", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Hành trang & Rương", 0.0);
                         row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
                         row_item(page, "Cất đồ vào rương:", if a.config.stash_items { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashItems, a.config.stash_items);
                         row_item(page, "Cất bạc (giữ 5 vạn):", if a.config.stash_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashMoney, a.config.stash_money);
                         row_item(page, "Rút bạc (tối thiểu 2 vạn):", if a.config.withdraw_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleWithdrawMoney, a.config.withdraw_money);
                         row_item(page, "Xếp hành trang định kỳ:", if a.config.sort_bag { format!("{}s", a.config.sort_bag_interval_secs) } else { "Tắt".into() }, P0Btn::AutoToggleSortBag, a.config.sort_bag);
+                        section_header(page, "Theo sau & Di chuyển", 6.0);
                         row_item(page, "Theo sau:", if a.config.follow_enabled { format!("{}px", a.config.follow_radius as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFollow, a.config.follow_enabled);
                         row_item(page, "Phạm vi theo sau:", format!("{}px", a.config.follow_radius as i32), P0Btn::AutoCycleFollowRadius, a.config.follow_enabled);
                         row_item(page, "Đi theo tọa độ:", if a.config.move_waypoints_enabled { format!("{} điểm", a.config.move_waypoints.len()) } else { "Tắt".into() }, P0Btn::AutoToggleMoveWaypoints, a.config.move_waypoints_enabled);
@@ -1555,9 +1622,11 @@ pub fn rebuild_p0_panels(
                             spawn_btn(r, "Thêm tọa độ", P0Btn::AutoWaypointAdd, BTN_ACTIVE, TEXT_MAIN, 11.0);
                             spawn_btn(r, "Xóa hết", P0Btn::AutoWaypointDelAll, BTN_DANGER, TEXT_MAIN, 11.0);
                         });
+                        section_header(page, "Tổ đội & Ngựa", 6.0);
                         row_item(page, "Tổ đội tự động:", if a.config.party_enabled { a.config.party_kind.label().into() } else { "Tắt".into() }, P0Btn::AutoToggleParty, a.config.party_enabled);
                         row_item(page, "Chế độ tổ đội:", a.config.party_kind.label().into(), P0Btn::AutoCyclePartyKind, a.config.party_enabled);
                         row_item(page, "Tự lên/xuống ngựa:", if a.config.auto_horse { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleAutoHorse, a.config.auto_horse);
+                        section_header(page, "Sửa đồ / Bán rác / Mua thuốc", 6.0);
                         row_item(page, "Sửa đồ khi về thành:", if a.config.auto_repair { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleRepair, a.config.auto_repair);
                         row_item(page, "Bán rác (trừ đồ quý):", if a.config.sell_trash { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleSellTrash, a.config.sell_trash);
                         row_item(page, "Giữ trang bị giá >:", if a.config.save_trash_price > 0 { format!("{}l", a.config.save_trash_price) } else { "Tắt".into() }, P0Btn::AutoCycleSaveTrashPrice, a.config.save_trash_price > 0);
@@ -1566,7 +1635,7 @@ pub fn rebuild_p0_panels(
                         row_item(page, "Mua nội lực (NL):", if a.config.buy_mp_enabled { format!("Giữ {}", a.config.buy_mp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyMp, a.config.buy_mp_enabled);
                         row_item(page, "Số lượng NL giữ:", format!("{}", a.config.buy_mp_target), P0Btn::AutoCycleBuyMpTarget, a.config.buy_mp_enabled);
 
-                        page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Lưu / Xuất / Nhập cấu hình", 6.0);
                         let preset_display = if a.preset_editing {
                             format!("{}|", a.preset_name)
                         } else if a.preset_name.is_empty() {
