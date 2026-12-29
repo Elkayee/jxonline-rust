@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod datau;
 pub mod storage;
 
 pub const MSG_EMERGENCY_PORTAL: &str =
