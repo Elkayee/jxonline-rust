@@ -6,7 +6,7 @@ pub(super) mod item;
 pub(super) mod misc;
 pub(super) mod mission;
 pub(super) mod player;
-pub(super) mod tong;
+pub(crate) mod tong;
 pub(super) mod world;
 
 pub(super) use battle::*;
