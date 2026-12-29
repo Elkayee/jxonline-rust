@@ -18,6 +18,7 @@ jx-item = { path = "../../crates/jx-item" }
 jx-lua = { path = "../../crates/jx-lua" }
 jx-pak = { path = "../../crates/jx-pak" }
 jx-player = { path = "../../crates/jx-player" }
+jx-pk = { path = "../../crates/jx-pk" }
 jx-role = { path = "../../crates/jx-role" }
 jx-simbot = { path = "../../crates/jx-simbot", optional = true }
 jx-nav = { path = "../../crates/jx-nav", optional = true }
