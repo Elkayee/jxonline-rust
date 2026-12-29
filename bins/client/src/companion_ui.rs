@@ -22,7 +22,7 @@ pub const PANEL_H: f32 = 266.0;
 const PANEL_H_RECRUIT: f32 = 448.0;
 const COMP_ROWS: usize = 6;
 const MIN_LEVEL: i32 = 1;
-const MAX_LEVEL: i32 = 99;
+const MAX_LEVEL: i32 = 200;
 const MAX_COMPANIONS: usize = 7;
 
 /// All 10 SHXT sects with their Vietnamese labels and Five-Element accent color.
@@ -439,6 +439,7 @@ enum CompBtn {
     OpenSkills,
     ResetStats,
     ResetSkills,
+    SetLevel,
     DeleteSelected,
     BackToPlayer,
 }
@@ -695,8 +696,9 @@ fn spawn(mut commands: Commands) {
                     v.spawn((ViewingBannerText, text_node("", UiFont::SM_F32, TEXT_GREEN, Align::Left).0, Node::default()));
                     v.spawn(Node { width: Val::Percent(100.0), column_gap: Val::Px(4.0), ..default() })
                         .with_children(|r| {
-                            spawn_btn(r, CompBtn::ResetStats, "Reset TN", BG_BTN_DANGER, BORDER_DIM, 118.0, 21.0, TEXT_MAIN);
-                            spawn_btn(r, CompBtn::ResetSkills, "Reset KN", BG_BTN_DANGER, BORDER_DIM, 116.0, 21.0, TEXT_MAIN);
+                            spawn_btn(r, CompBtn::ResetStats, "Reset TN", BG_BTN_DANGER, BORDER_DIM, 76.0, 21.0, TEXT_MAIN);
+                            spawn_btn(r, CompBtn::ResetSkills, "Reset KN", BG_BTN_DANGER, BORDER_DIM, 76.0, 21.0, TEXT_MAIN);
+                            spawn_btn(r, CompBtn::SetLevel, "Đổi cấp", BG_BTN, BORDER_GOLD, 78.0, 21.0, TEXT_GOLD);
                         });
                     v.spawn(Node { width: Val::Percent(100.0), column_gap: Val::Px(4.0), ..default() })
                         .with_children(|r| {
@@ -839,7 +841,7 @@ fn handle_hotkey(
             (KeyCode::Numpad9, '9'),
         ];
         for (kc, ch) in digits {
-            if keys.just_pressed(kc) && state.level_buf.len() < 2 {
+            if keys.just_pressed(kc) && state.level_buf.len() < 3 {
                 state.level_buf.push(ch);
             }
         }
@@ -983,6 +985,14 @@ fn handle_buttons(
             CompBtn::ResetSkills => {
                 if let Some(id) = state.viewing_id.or(state.selected_id) {
                     let _ = net.tx.send(format!("simbot_reset_skills {id}"));
+                }
+            }
+            CompBtn::SetLevel => {
+                if state.level_editing {
+                    state.commit_level_buf();
+                }
+                if let Some(id) = state.viewing_id.or(state.selected_id) {
+                    let _ = net.tx.send(format!("simbot_set_level {id} {}", state.pick_level));
                 }
             }
             CompBtn::DeleteSelected => {
@@ -1138,7 +1148,9 @@ mod tests {
     fn parses_companion_wire_protocol_and_view_snapshot() {
         let mut s = CompanionState::default();
         s.set_level(200);
-        assert_eq!(s.pick_level, 99);
+        assert_eq!(s.pick_level, 200);
+        s.set_level(250);
+        assert_eq!(s.pick_level, 200);
         s.set_level(-5);
         assert_eq!(s.pick_level, 1);
 

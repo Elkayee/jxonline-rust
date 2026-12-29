@@ -81,6 +81,7 @@ impl ServerModule for SimbotModule {
             "simbot_addstat",
             "simbot_addskill",
             "simbot_addskill_fill",
+            "simbot_set_level",
             "simbot_reset_stats",
             "simbot_reset_skills",
             "simbot_gear",
