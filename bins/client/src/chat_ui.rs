@@ -94,12 +94,12 @@ pub struct Channel {
 }
 
 pub const CHANNELS: [Channel; 6] = [
-    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", icon: "the_gioi", open: true },
-    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", icon: "phu_can", open: true },
-    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "doi_ngu", open: true },
-    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "mon_phai", open: true },
+    Channel { key: "world", label: "Thế giới", short: "Công", ini: "世界", icon: "the_gioi", open: true },
+    Channel { key: "near", label: "Gần", short: "Gần", ini: "附近玩家", icon: "phu_can", open: true },
+    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "队伍", icon: "doi_ngu", open: true },
+    Channel { key: "faction", label: "Phái", short: "Phái", ini: "同门", icon: "mon_phai", open: true },
     Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", icon: "mat_nhan", open: true },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "thanh_thi", open: true },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "同帮", icon: "thanh_thi", open: true },
 ];
 
 /// Color tone for private (`whisper`) lines in `[MSNRoom]` (`KUiMsgCentrePad::MSNMessageArrival`,
