@@ -334,7 +334,31 @@ impl Life {
         let Some(leader) = scene.leaders.get(me.key) else {
             return Act::Pass;
         };
-        if leader != me.key {
+        let is_custom = me.bot.archetype == "custom";
+        let orders = if is_custom {
+            super::companion::orders_for_team(scene.world, me.role.team_id)
+        } else {
+            super::companion::SquadOrders::default()
+        };
+        if is_custom && !orders.follow {
+            if let Some((aw, ax, ay)) = orders.stay_anchor {
+                if aw == me.role.world && scene_dist(me.role.x, me.role.y, ax, ay) > 280.0 {
+                    self.minds.entry(me.bot.bot_id).or_default().prey = None;
+                    return match self.walker.step(
+                        scene.world,
+                        me.bot.bot_id,
+                        me.at(),
+                        (ax, ay),
+                        me.reach(scene.now),
+                    ) {
+                        WalkStep::Move { x, y, dir } => Act::Cmd(run_to(x, y, dir)),
+                        WalkStep::Searching | WalkStep::PathNotFound | WalkStep::Arrived => {
+                            Act::Wait
+                        }
+                    };
+                }
+            }
+        } else if leader != me.key {
             if let Some(&(map, x, y)) = scene.positions.get(leader) {
                 if map == me.role.world && scene_dist(me.role.x, me.role.y, x, y) > 280.0 {
                     self.minds.entry(me.bot.bot_id).or_default().prey = None;
@@ -353,7 +377,7 @@ impl Life {
                 }
             }
         }
-        if me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
+        if !is_custom && me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
             return Act::Pass;
         }
         let Some(target) = scene
@@ -367,10 +391,18 @@ impl Life {
             return Act::Pass;
         }
         let tables = &scene.world.player_tables;
-        let Some(arch) = me.archetype(scene.cfg) else {
-            return Act::Pass;
+        let candidate_ids: Vec<u16> = if let Some(arch) = me.archetype(scene.cfg) {
+            arch.skill_priority.clone()
+        } else {
+            me.role
+                .stats
+                .skills
+                .iter()
+                .filter(|s| s.level > 0)
+                .map(|s| s.id)
+                .collect()
         };
-        let skill = arch.skill_priority.iter().copied().find(|&id| {
+        let skill = candidate_ids.iter().copied().find(|&id| {
             let Some(d) = tables.skill_def(id) else {
                 return false;
             };
@@ -686,12 +718,14 @@ impl Life {
         let tables = &scene.world.player_tables;
         let mind = self.minds.entry(me.bot.bot_id).or_default();
         let skill = mind.attack.map_or(PLAIN_ATTACK, |a| a.skill);
-        if s.attr_points > 0 {
-            return Act::Cmd(format!("addstat {} {}", stat_to_raise(s, tables, skill), s.attr_points.min(5)));
-        }
-        if s.skill_points > 0 {
-            if let Some(id) = skill_to_raise(s, tables, me.archetype(scene.cfg)) {
-                return Act::Cmd(format!("addskill {id}"));
+        if me.bot.archetype != "custom" {
+            if s.attr_points > 0 {
+                return Act::Cmd(format!("addstat {} {}", stat_to_raise(s, tables, skill), s.attr_points.min(5)));
+            }
+            if s.skill_points > 0 {
+                if let Some(id) = skill_to_raise(s, tables, me.archetype(scene.cfg)) {
+                    return Act::Cmd(format!("addskill {id}"));
+                }
             }
         }
         let gear = gear::gear_key(s, skill);
@@ -705,7 +739,7 @@ impl Life {
     }
 
     fn travel_to_training(&mut self, scene: &Scene, me: &mut Me) -> Act {
-        if me.role.team_id != 0 { return Act::Pass; }
+        if me.role.team_id != 0 || me.bot.archetype == "custom" { return Act::Pass; }
         let id = me.bot.bot_id;
         let quest = self.quests.hunt_at(id);
         let band = || jx_simbot::select_train_map(me.role.stats.level.max(1) as u16, scene.bands).map(band_place);
@@ -812,6 +846,12 @@ impl Life {
 
     /// Fight the monster of the last decision, or choose the best near one.
     fn hunt(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.bot.archetype == "custom"
+            && me.role.team_id != 0
+            && !super::companion::orders_for_team(scene.world, me.role.team_id).attack
+        {
+            return Act::Pass;
+        }
         let id = me.bot.bot_id;
         let mind = self.minds.entry(id).or_default();
         let prey = mind.prey.take().filter(|p| {
