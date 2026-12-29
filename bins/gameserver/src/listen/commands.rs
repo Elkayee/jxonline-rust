@@ -2865,12 +2865,28 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 existing.stats.task_temps.clear();
                 // New login session resets death revival point back to login `rev_pos`.
                 existing.stats.death_rev_pos = None;
+                let mut relocated = false;
+                if existing.stats.logout_rv {
+                    // `KPlayer::SavePlayerBaseInfo` (`0x080d7b60`) / `KPlayer::Load` (`0x080d8a90`):
+                    // `SetLogoutRV(1)` forces login back at `m_sLoginRevivalPos` with `fight_state = 0`.
+                    let safe = world.resolve_revive_pos(
+                        existing.stats.rev_pos.0,
+                        existing.stats.rev_pos.1,
+                        existing.world,
+                    );
+                    existing.world = safe.0;
+                    existing.x = safe.1;
+                    existing.y = safe.2;
+                    existing.last_trap_id = 0;
+                    existing.stats.fight_state = 0;
+                    existing.stats.logout_rv = false;
+                    relocated = true;
+                }
                 let min_cells = if world.indoor_worlds.contains(&existing.world) {
                     1
                 } else {
                     MIN_OUTDOOR_OPEN_CELLS
                 };
-                let mut relocated = false;
                 if !is_open_walkable_pos(&world.obstacles, existing.world, existing.x, existing.y, min_cells) {
                     let safe = world.resolve_revive_pos(
                         existing.stats.rev_pos.0,
@@ -3162,7 +3178,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     &world.obstacles,
                     default_spawn,
                 );
-                world.map_rules.apply(data.world, &mut r.stats);
+                world.map_rules.apply(r.world, &mut r.stats);
                 {
                     let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
                     if pending.get(&r.name).is_some_and(|d| d == &r.stats.mate_name) {

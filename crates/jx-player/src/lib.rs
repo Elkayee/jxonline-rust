@@ -1497,6 +1497,12 @@ pub struct PlayerTables {
 
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
 pub const TASK_REPUTE: i32 = 100;
+/// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) / `SetDisabledFuncFlag` (`0x080c0720`) task slot (`0x87`).
+pub const TASK_DISABLED_FUNC_FLAG: i32 = 135;
+pub const DISABLED_FUNC_TEAM: i32 = 0x0000_0400;
+pub const DISABLED_FUNC_STALL: i32 = 0x0000_0800;
+pub const DISABLED_FUNC_TOWN_P: i32 = 0x0010_0000;
+pub const DISABLED_FUNC_HEART: i32 = 0x0020_0000;
 pub const MAX_LEVEL: i32 = 200;
 /// `PLAYER_LEVEL_ADD_ATTRIBUTE`
 const ATTR_POINTS_PER_LEVEL: i32 = 5;
@@ -2315,8 +2321,13 @@ pub struct CharacterStats {
     /// Timed life recovery from healing missiles (269 Băng Tâm Trái Ảnh).
     pub life_replenish: crate::replenish::LifeReplenish,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0010_0000`.
     pub disabled_use_town_p: bool,
-    /// `KPlayer::GetDisabledFuncFlag` bit `0x0400`: blocks `CreateTeam` / `InviteAdd`.
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0020_0000`: blocks `Tâm Tâm Tương Ánh Phù`.
+    pub disabled_use_heart: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0800`: blocks player stall (bày sạp).
+    pub disabled_stall: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0400`: blocks `CreateTeam` / `InviteAdd`.
     pub disabled_team: bool,
     /// Active player `KTimerTaskFun` id (0 = none).
     pub timer_task_id: u32,
@@ -2548,6 +2559,8 @@ impl CharacterStats {
             passive_bonuses: Vec::new(),
             life_replenish: Default::default(),
             disabled_use_town_p: false,
+            disabled_use_heart: false,
+            disabled_stall: false,
             disabled_team: false,
             timer_task_id: 0,
             timer_rest_frames: 0,
@@ -2560,6 +2573,50 @@ impl CharacterStats {
             forbid_enmity: false,
             allow_create_team: true,
             chat_forbidden: false,
+        }
+    }
+
+    /// Mirrors `KPlayer::SetDisabledFuncFlag` (`0x080c0720`, Task 135 bitfield).
+    pub fn set_disabled_func_bit(&mut self, bit: i32, disabled: bool) {
+        match bit {
+            DISABLED_FUNC_TEAM => self.disabled_team = disabled,
+            DISABLED_FUNC_STALL => self.disabled_stall = disabled,
+            DISABLED_FUNC_TOWN_P => self.disabled_use_town_p = disabled,
+            DISABLED_FUNC_HEART => self.disabled_use_heart = disabled,
+            _ => {}
+        }
+        let mut mask = self.tasks.get(&TASK_DISABLED_FUNC_FLAG).copied().unwrap_or(0);
+        if disabled {
+            mask |= bit;
+        } else {
+            mask &= !bit;
+        }
+        if mask == 0 {
+            self.tasks.remove(&TASK_DISABLED_FUNC_FLAG);
+        } else {
+            self.tasks.insert(TASK_DISABLED_FUNC_FLAG, mask);
+        }
+    }
+
+    /// Synchronizes `disabled_*` booleans from saved `RoleData` flags and Task 135 bits.
+    pub fn restore_disabled_func_flags(
+        &mut self,
+        town_p: bool,
+        heart: bool,
+        stall: bool,
+    ) {
+        let mask = self.tasks.get(&TASK_DISABLED_FUNC_FLAG).copied().unwrap_or(0);
+        self.disabled_use_town_p = town_p || (mask & DISABLED_FUNC_TOWN_P) != 0;
+        self.disabled_use_heart = heart || (mask & DISABLED_FUNC_HEART) != 0;
+        self.disabled_stall = stall || (mask & DISABLED_FUNC_STALL) != 0;
+        self.disabled_team = self.disabled_team || (mask & DISABLED_FUNC_TEAM) != 0;
+        let mut synced = mask;
+        if self.disabled_use_town_p { synced |= DISABLED_FUNC_TOWN_P; }
+        if self.disabled_use_heart { synced |= DISABLED_FUNC_HEART; }
+        if self.disabled_stall { synced |= DISABLED_FUNC_STALL; }
+        if self.disabled_team { synced |= DISABLED_FUNC_TEAM; }
+        if synced != 0 {
+            self.tasks.insert(TASK_DISABLED_FUNC_FLAG, synced);
         }
     }
 
