@@ -51,6 +51,7 @@ mod six_sects;
 mod tianren;
 mod tianren_30_50;
 mod tianren_disciple;
+mod tianren_graduation;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
