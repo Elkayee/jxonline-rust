@@ -962,6 +962,8 @@ pub struct ScriptOutcome {
     pub dismissed_offline_mates: Vec<(String, String)>,
     /// `(captain_name, member_name)` pairs emitted by `DoMarry(team_id)` to clear stale pending dismissals.
     pub married_pairs: Vec<(String, String)>,
+    /// Newly sworn brothers to add to this player’s client list.
+    pub brothers_added: Vec<String>,
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub ladder_boards: Vec<usize>,
@@ -1450,6 +1452,8 @@ fn register_jx_api(st: &LuaState) {
         ("GetMateName", cb_get_mate_name),
         ("SearchPlayer", cb_search_player),
         ("DoMarry", cb_do_marry),
+        ("SwearBrother", cb_swear_brother),
+        ("MakeEnemy", cb_lua_make_enemy),
         ("UnMarry", cb_un_marry),
         ("GetCurServerTime", cb_get_cur_server_time),
         ("GetCash", cb_get_cash),
@@ -1525,6 +1529,7 @@ fn register_jx_api(st: &LuaState) {
         ("CalcItemCount", cb_calc_item_count),
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
+        ("Msg2Team", cb_msg2team),
         ("Msg2SubWorld", cb_msg2subworld),
         ("AddGlobalNews", cb_add_global_news),
         ("AddGlobalCountNews", cb_add_global_count_news),
@@ -1764,6 +1769,8 @@ pub fn script_may_switch_player_index(root: &DataRoot, script_vpath: &str) -> bo
         if code.contains("PlayerIndex")
             || code.contains("SearchPlayer")
             || code.contains("DoMarry")
+            || code.contains("SwearBrother")
+            || code.contains("Msg2Team")
             || code.contains("UnMarry")
         {
             return true;

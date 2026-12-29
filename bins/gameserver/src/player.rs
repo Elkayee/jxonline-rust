@@ -2101,6 +2101,13 @@ pub struct AuraStateBonus {
     pub return_res_p: i32,
     /// `fatallystrikeres_p` (`KNpcAttribModify::FatallyStrikeResP`, `0xad` = 173).
     pub fatally_strike_res: i32,
+    /// `addphysicsdamage_p` (val, param3 weapon code) for timed buffs/auras (16, 124, 178, 273).
+    pub add_physics_dmg_p: i32,
+    pub add_physics_dmg_weapon: i32,
+    /// `addcolddamage_v` for timed buffs/auras (273).
+    pub add_cold_dmg_v: i32,
+    /// `deadlystrikeenhance_p` for timed buffs/auras (130, 178, 273).
+    pub deadly_strike_p: i32,
 }
 
 /// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
@@ -2916,6 +2923,16 @@ impl CharacterStats {
             b.mp_regen += ab.mana_regen;
             b.return_res_p += ab.return_res_p;
             b.fatally_strike_res += ab.fatally_strike_res;
+            if ab.add_physics_dmg_p != 0
+                && weapon_matches_add_physics_damage_p(
+                    ab.add_physics_dmg_weapon,
+                    self.equipped_weapon_code(),
+                )
+            {
+                b.dmg_pct += ab.add_physics_dmg_p;
+            }
+            b.cold_dmg += ab.add_cold_dmg_v;
+            b.deadly_strike += ab.deadly_strike_p;
         }
         b
     }
@@ -3221,6 +3238,9 @@ impl CharacterStats {
                     add_fire_dmg: 0,
                     add_fire_magic: 0,
                     fire_enhance_p: 0,
+                    add_physics_dmg_p: 0,
+                    add_cold_dmg_v: 0,
+                    deadly_strike_p: 0,
                     mana_regen: attrs.get("manareplenish_v").map_or(0, |v| v.0),
                     ..bonus
                 };

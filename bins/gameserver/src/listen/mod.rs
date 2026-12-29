@@ -438,7 +438,7 @@ impl Role {
     }
 }
 
-fn item_to_data(it: &ItemInstance) -> ItemData {
+pub(crate) fn item_to_data(it: &ItemInstance) -> ItemData {
     ItemData {
         uid: it.uid,
         name: it.name.clone(),
@@ -1062,8 +1062,8 @@ pub(crate) struct World {
     pub(crate) default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
-    map_objs: Vec<MapObjInstance>,
-    /// The maps that open when a player needs them. The online server has none.
+    pub(crate) map_objs: Vec<MapObjInstance>,
+    /// Maps opened when needed.
     pub(crate) late_maps: Option<Arc<LateMaps>>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
     pub(crate) npc_templates: NpcTemplateTable,
@@ -1261,6 +1261,14 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                     let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
                     if next != role.stats.life {
                         role.stats.life = next;
+                        role.stat_dirty = true;
+                    }
+                }
+                let curse_mp = role.status.curse_mana_replenish_v(now);
+                if curse_mp != 0 && !role.stats.is_dead() {
+                    let next = (role.stats.mana + curse_mp).clamp(0, role.stats.mana_max);
+                    if next != role.stats.mana {
+                        role.stats.mana = next;
                         role.stat_dirty = true;
                     }
                 }

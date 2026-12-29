@@ -2448,7 +2448,7 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let expected = crate::player::sect_skill_list("tianren");
     let mut table = String::from("SkillId\tMaxLevel\n");
-    for id in expected.iter().copied().chain([715, 365, 368, 716]) {
+    for id in expected.iter().copied().chain([715, 336, 337, 713, 365, 368, 716]) {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
@@ -2496,15 +2496,15 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     // switching to Tian Ren to exercise the server guard as well as the hidden options.
     {
         let mut accounts = world.accounts.lock().unwrap();
-        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "cuiyan".into();
     }
     assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
     assert!(run("choose 0").contains("Kỹ năng 120"));
-    assert!(run("choose 2").contains("skill 716 1"));
+    assert!(run("choose 2").contains("skill 713 1"));
     for max_choice in [2, 3] {
         {
             let mut accounts = world.accounts.lock().unwrap();
-            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "cuiyan".into();
         }
         run(&use_card);
         run("choose 0");
@@ -4696,6 +4696,7 @@ fn social_friends_groups_blacklist_enemy_presence_relog_727() {
     // 4) PK death (`settle_death`) automatically records killer in victim's enemy list; `enemy_delete` removes.
     {
         let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
         crate::pk::settle_death(&world, &mut accounts, "acct_b", "acct_c", 500);
         let enemies = &accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies;
         assert_eq!(enemies, &vec!["Charlie".to_string()]);

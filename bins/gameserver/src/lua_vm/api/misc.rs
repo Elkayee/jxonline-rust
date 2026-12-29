@@ -4,7 +4,17 @@ lua_cb!(cb_get_last_faction_number, |ctx, lib, l| {
     if (lib.gettop)(l) != 0 {
         (lib.pushinteger)(l, -1);
     } else if let Some(p) = ctx.cur_player(l) {
-        (lib.pushinteger)(l, p.stats.last_faction as i64);
+        // Legacy characters may have graduated from Nga My before last_faction
+        // was persisted. The SHXT check_faction script identifies them by task 1.
+        let task = p.stats.tasks.get(&1).copied().unwrap_or(0);
+        let last = if p.stats.last_faction == -1 && p.stats.faction.is_empty()
+            && task >= 70 * 256 && task != 75 * 256
+        {
+            4
+        } else {
+            p.stats.last_faction
+        };
+        (lib.pushinteger)(l, last as i64);
     } else {
         (lib.pushinteger)(l, -1);
     }
