@@ -3372,7 +3372,7 @@ fn apply_curse_aoe(
             {
                 continue;
             }
-            if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
+            if !crate::combat::in_missile_damage_cells((tx, ty), (other.x, other.y), curse_cells, false) {
                 continue;
             }
             other.apply_curse(now, curse);
@@ -3396,7 +3396,7 @@ fn apply_curse_aoe(
                         && !other.stats.is_dead()
                         && other.stats.fight_state != 0
                         && crate::pk::relation(attacker, other, k) == crate::pk::Relation::Enemy
-                        && crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells)
+                        && crate::combat::in_missile_damage_cells((tx, ty), (other.x, other.y), curse_cells, false)
                 })
                 .map(|(k, _)| k.clone())
                 .collect()
@@ -6305,7 +6305,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         {
                             continue;
                         }
-                        if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
+                        if !crate::combat::in_missile_damage_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells, false) {
                             continue;
                         }
                         let eff_s_phys = apply_curse_phys_dmg(splash_phys, &role.status, now);
