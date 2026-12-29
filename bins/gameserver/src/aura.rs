@@ -226,6 +226,15 @@ pub(crate) fn extract_timed_bonus_from_attrs(
             0
         }
     };
+    let (add_physics_dmg_p, add_physics_dmg_weapon) =
+        if let Some(&(v, f, w)) = attrs.get("addphysicsdamage_p") {
+            if v != 0 && f > 0 {
+                max_f = max_f.max(f);
+            }
+            (v, w)
+        } else {
+            (0, 0)
+        };
     let bonus = crate::player::AuraStateBonus {
         speed_pct: get("fastwalkrun_p", &mut max_f),
         life_max_pct: get("lifemax_p", &mut max_f),
@@ -255,6 +264,10 @@ pub(crate) fn extract_timed_bonus_from_attrs(
         mana_regen: 0,
         return_res_p: get("returnres_p", &mut max_f),
         fatally_strike_res: get("fatallystrikeres_p", &mut max_f),
+        add_physics_dmg_p,
+        add_physics_dmg_weapon,
+        add_cold_dmg_v: get("addcolddamage_v", &mut max_f),
+        deadly_strike_p: get("deadlystrikeenhance_p", &mut max_f),
     };
     (bonus, max_f)
 }

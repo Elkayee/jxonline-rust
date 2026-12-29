@@ -1403,6 +1403,7 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
 }
 
 mod auto;
+mod buffs;
 mod cuiyan;
 mod emei;
 mod late_maps;
