@@ -42,7 +42,41 @@ pub const STUCK_TIMEOUT_SECS: f32 = 4.0;
 pub const BLACKLIST_TTL_SECS: f32 = 12.0;
 pub const ANCHOR_RETURN_DIST: f32 = 180.0;
 pub const PICKUP_MAX_PLAYER_DIST: f32 = 520.0;
+pub const PICKUP_NEAR_DIST: f32 = 160.0;
 pub const PICKUP_MIN_ANCHOR_RADIUS: f32 = 550.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickKind {
+    #[default]
+    All,
+    MagicOrBetter,
+    GoldOnly,
+}
+
+impl PickKind {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::MagicOrBetter,
+            Self::MagicOrBetter => Self::GoldOnly,
+            Self::GoldOnly => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Mọi trang bị",
+            Self::MagicOrBetter => "Xanh trở lên",
+            Self::GoldOnly => "Chỉ Hoàng Kim",
+        }
+    }
+}
+
+/// Minimum magic attribute filter rule (`FilterMagic` in VLOFFLINE `UiAutoPlay.ini`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MagicFilterRule {
+    pub attrib_id: u16,
+    pub min_value: i32,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PickupFilter {
@@ -193,6 +227,25 @@ pub struct AutoConfig {
     /// Skill ID used to heal/buff low-HP allies (`0` = auto-detect Nga My heal 93).
     pub life_rep_skill: u16,
     pub pickup: PickupFilter,
+    // --- Loot & Magic Filter (Tab 2: Nhặt đồ, VLOFFLINE `UiAutoPlay.ini`, #679) ---
+    /// `PickMoneyChecker`.
+    pub pick_money: bool,
+    /// `PickChecker`: pick up equipment (`genre == 0`).
+    pub pick_equip: bool,
+    /// `PickNotEquipChecker`: pick up non-equipment items (potions/materials/etc.).
+    pub pick_not_equip: bool,
+    /// `PickEdit` / `PickKind`: equipment quality gate.
+    pub pick_kind: PickKind,
+    /// `FollowPickCK`: run toward drops up to `PICKUP_MAX_PLAYER_DIST` (else only near `PICKUP_NEAR_DIST`).
+    pub follow_pick: bool,
+    /// `PickFightNoneCK` / `PickFN`: allow picking up while not fighting / in safe zone.
+    pub pick_fight_none: bool,
+    /// `SaveJewelryCK`: keep rings/amulets/pendants from selling.
+    pub save_jewelry: bool,
+    /// `FilterEquipmentCK`: enable attribute filter rules.
+    pub filter_equip_enabled: bool,
+    /// `FilterMagic`: list of `(attrib_id, min_value)` rules (all must match).
+    pub filter_magic: Vec<MagicFilterRule>,
     pub return_to_anchor: bool,
 }
 
@@ -256,6 +309,15 @@ impl Default for AutoConfig {
             life_rep_pct: 75,
             life_rep_skill: 0,
             pickup: PickupFilter::All,
+            pick_money: true,
+            pick_equip: true,
+            pick_not_equip: true,
+            pick_kind: PickKind::All,
+            follow_pick: true,
+            pick_fight_none: false,
+            save_jewelry: true,
+            filter_equip_enabled: false,
+            filter_magic: Vec::new(),
             return_to_anchor: true,
         }
     }
@@ -462,12 +524,86 @@ pub struct AutoNpc {
     pub is_contested: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AutoDrop {
     pub id: u32,
     pub pos: [f32; 2],
     pub is_money: bool,
     pub quality: u8,
+    pub genre: u8,
+    pub detail: u16,
+    pub magics: Vec<(u16, i32)>,
+}
+
+/// Returns `true` for jewelry equipment (ring `3`, amulet `4`, pendant `9`).
+pub fn is_jewelry(genre: u8, detail: u16) -> bool {
+    genre == 0 && matches!(detail, 3 | 4 | 9)
+}
+
+/// Returns `true` if `magics` satisfies every `(attrib_id, min_value)` rule in `rules`.
+pub fn matches_magic_filter(rules: &[MagicFilterRule], magics: &[(u16, i32)]) -> bool {
+    rules.iter().all(|rule| {
+        magics
+            .iter()
+            .any(|&(id, val)| id == rule.attrib_id && val >= rule.min_value)
+    })
+}
+
+/// Shared predicate used by both loot pickup and sell-trash logistics (`#680`) to protect
+/// Hoàng Kim items, jewelry (when `save_jewelry` is enabled), and attribute-filter matches.
+pub fn should_keep_item(
+    cfg: &AutoConfig,
+    quality: u8,
+    genre: u8,
+    detail: u16,
+    magics: &[(u16, i32)],
+) -> bool {
+    if quality >= 2 {
+        return true;
+    }
+    if cfg.save_jewelry && is_jewelry(genre, detail) {
+        return true;
+    }
+    if cfg.filter_equip_enabled && genre == 0 && !cfg.filter_magic.is_empty() {
+        return matches_magic_filter(&cfg.filter_magic, magics);
+    }
+    false
+}
+
+/// Returns `true` if `drop` passes the configured loot toggles and `FilterMagic` rules.
+pub fn should_pick_drop(cfg: &AutoConfig, drop: &AutoDrop) -> bool {
+    if cfg.pickup == PickupFilter::Off {
+        return false;
+    }
+    if drop.is_money {
+        return cfg.pick_money;
+    }
+    // Always pick Hoàng Kim items regardless of attribute filters.
+    if drop.quality >= 2 {
+        return true;
+    }
+    if cfg.pickup == PickupFilter::GoldAndMoney {
+        return drop.quality >= 1;
+    }
+    if drop.genre != 0 {
+        return cfg.pick_not_equip;
+    }
+    if !cfg.pick_equip {
+        return false;
+    }
+    match cfg.pick_kind {
+        PickKind::All => {}
+        PickKind::MagicOrBetter => {
+            if drop.quality < 1 {
+                return false;
+            }
+        }
+        PickKind::GoldOnly => return false,
+    }
+    if cfg.filter_equip_enabled && !cfg.filter_magic.is_empty() {
+        return matches_magic_filter(&cfg.filter_magic, &drop.magics);
+    }
+    true
 }
 
 pub struct AutoInput<'a> {
@@ -782,10 +918,20 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
         }
     }
 
-    // 3. Auto-Pickup nearby drops (All / GoldAndMoney)
-    if cfg.pickup != PickupFilter::Off && p.pickup_target.is_none() && state.pickup_cd <= 0.0 {
+    // 3. Auto-Pickup nearby drops (`PickMoney`, `PickEquip`, `PickNotEquip`, `PickKind`, `FilterMagic`, `FollowPick`, `PickFN`)
+    let can_pick_now = p.fight_state != 0 || cfg.pick_fight_none;
+    if cfg.pickup != PickupFilter::Off
+        && can_pick_now
+        && p.pickup_target.is_none()
+        && state.pickup_cd <= 0.0
+    {
         let anchor = state.anchor.unwrap_or(p.pos);
         let max_anchor_dist = cfg.radius.max(PICKUP_MIN_ANCHOR_RADIUS);
+        let max_player_dist = if cfg.follow_pick {
+            PICKUP_MAX_PLAYER_DIST
+        } else {
+            PICKUP_NEAR_DIST
+        };
         let best_drop = input
             .drops
             .iter()
@@ -793,16 +939,11 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
                 if dist(drop.pos, anchor) > max_anchor_dist {
                     return None;
                 }
-                let ok = match cfg.pickup {
-                    PickupFilter::All => true,
-                    PickupFilter::GoldAndMoney => drop.is_money || drop.quality >= 1,
-                    PickupFilter::Off => false,
-                };
-                ok.then_some((drop.id, dist(drop.pos, p.pos)))
+                should_pick_drop(cfg, drop).then_some((drop.id, dist(drop.pos, p.pos)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((did, d_player)) = best_drop {
-            if d_player <= PICKUP_MAX_PLAYER_DIST {
+            if d_player <= max_player_dist {
                 actions.push(AutoAction::PickDrop(did));
                 state.pickup_cd = PICKUP_COOLDOWN_SECS;
                 return actions;
@@ -1017,6 +1158,15 @@ mod tests {
             life_rep_pct: 70,
             life_rep_skill: 93,
             pickup: PickupFilter::GoldAndMoney,
+            pick_money: true,
+            pick_equip: true,
+            pick_not_equip: false,
+            pick_kind: PickKind::MagicOrBetter,
+            follow_pick: false,
+            pick_fight_none: true,
+            save_jewelry: true,
+            filter_equip_enabled: true,
+            filter_magic: vec![MagicFilterRule { attrib_id: 85, min_value: 100 }],
             return_to_anchor: false,
             auto_portal: true,
             ..AutoConfig::default()
@@ -1029,6 +1179,9 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert!(partial.pick_money);
+        assert!(partial.save_jewelry);
+        assert!(!partial.filter_equip_enabled);
         assert_eq!(partial.buff_mode, BuffMode::BuffThenFight);
         assert!(!partial.life_rep_enabled);
         assert!(partial.kill_npc);
@@ -1116,9 +1269,9 @@ mod tests {
         let mut cfg = AutoConfig::default();
         let p = player();
         let drops = [
-            AutoDrop { id: 1, pos: [100.0, 0.0], is_money: false, quality: 0 }, // white trash, nearest
-            AutoDrop { id: 2, pos: [200.0, 0.0], is_money: true, quality: 0 },  // money
-            AutoDrop { id: 3, pos: [600.0, 0.0], is_money: true, quality: 2 },  // too far (> 520)
+            AutoDrop { id: 1, pos: [100.0, 0.0], is_money: false, quality: 0, genre: 0, detail: 0, magics: vec![] }, // white trash, nearest
+            AutoDrop { id: 2, pos: [200.0, 0.0], is_money: true, quality: 0, genre: 0, detail: 0, magics: vec![] },  // money
+            AutoDrop { id: 3, pos: [600.0, 0.0], is_money: true, quality: 2, genre: 0, detail: 0, magics: vec![] },  // too far (> 520)
         ];
 
         // All picks white trash (closest)
@@ -1250,6 +1403,113 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn filter_magic_matches_values_multiple_rules_and_always_picks_gold() {
+        let mut cfg = AutoConfig::default();
+        cfg.pick_kind = PickKind::MagicOrBetter;
+        cfg.filter_equip_enabled = true;
+        cfg.filter_magic = vec![
+            MagicFilterRule { attrib_id: 85, min_value: 100 }, // Sinh lực >= 100
+            MagicFilterRule { attrib_id: 89, min_value: 50 },  // Nội lực >= 50
+        ];
+
+        // Missing value (HP only 80 < 100) -> rejected
+        let low_val = AutoDrop {
+            id: 1,
+            pos: [50.0, 0.0],
+            is_money: false,
+            quality: 1,
+            genre: 0,
+            detail: 0,
+            magics: vec![(85, 80), (89, 60)],
+        };
+        assert!(!should_pick_drop(&cfg, &low_val));
+        assert!(!should_keep_item(&cfg, 1, 0, 0, &low_val.magics));
+
+        // Only one of two attributes present -> rejected
+        let one_attr = AutoDrop {
+            id: 2,
+            pos: [50.0, 0.0],
+            is_money: false,
+            quality: 1,
+            genre: 0,
+            detail: 0,
+            magics: vec![(85, 120)],
+        };
+        assert!(!should_pick_drop(&cfg, &one_attr));
+
+        // Both attributes meet min_value -> picked AND protected from selling!
+        let good = AutoDrop {
+            id: 3,
+            pos: [50.0, 0.0],
+            is_money: false,
+            quality: 1,
+            genre: 0,
+            detail: 0,
+            magics: vec![(85, 120), (89, 50)],
+        };
+        assert!(should_pick_drop(&cfg, &good));
+        assert!(should_keep_item(&cfg, 1, 0, 0, &good.magics));
+
+        // Hoàng Kim (quality >= 2) is ALWAYS picked & kept even without matching filter attributes
+        let gold = AutoDrop {
+            id: 4,
+            pos: [50.0, 0.0],
+            is_money: false,
+            quality: 2,
+            genre: 0,
+            detail: 0,
+            magics: vec![],
+        };
+        assert!(should_pick_drop(&cfg, &gold));
+        assert!(should_keep_item(&cfg, 2, 0, 0, &[]));
+
+        // Jewelry (detail 3/4/9) protected when save_jewelry is enabled
+        assert!(should_keep_item(&cfg, 1, 0, 3, &[]));
+        cfg.save_jewelry = false;
+        assert!(!should_keep_item(&cfg, 1, 0, 3, &[]));
+    }
+
+    #[test]
+    fn follow_pick_and_pick_fight_none_control_pickup_behavior() {
+        let mut cfg = AutoConfig::default();
+        cfg.follow_pick = false; // only near (<= 160px)
+        let mut p = player();
+        let far_drop = [AutoDrop {
+            id: 1,
+            pos: [300.0, 0.0],
+            is_money: true,
+            quality: 0,
+            genre: 0,
+            detail: 0,
+            magics: vec![],
+        }];
+        let mut st = state_on();
+        assert!(tick(&mut st, &input(&cfg, &p, &[], &far_drop, &[])).is_empty());
+
+        // Safe zone blocks pickup unless pick_fight_none is enabled
+        p.fight_state = 0;
+        let near_drop = [AutoDrop {
+            id: 2,
+            pos: [80.0, 0.0],
+            is_money: true,
+            quality: 0,
+            genre: 0,
+            detail: 0,
+            magics: vec![],
+        }];
+        assert_eq!(
+            tick(&mut st, &input(&cfg, &p, &[], &near_drop, &[])),
+            vec![AutoAction::SystemMessage(MSG_SAFE_ZONE)]
+        );
+        cfg.pick_fight_none = true;
+        let mut st2 = state_on();
+        assert_eq!(
+            tick(&mut st2, &input(&cfg, &p, &[], &near_drop, &[])),
+            vec![AutoAction::PickDrop(2)]
+        );
     }
 
     #[test]

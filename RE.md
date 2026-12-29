@@ -1957,6 +1957,16 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 39 - Auto nhặt đồ và lọc theo thuộc tính (`#679`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 2: `Nhặt đồ`) của VLOFFLINE:
+
+- **Công tắc riêng:** `pick_money` (`PickMoneyChecker`), `pick_equip` (`PickChecker`), `pick_not_equip` (`PickNotEquipChecker`), `pick_kind` (`All` / `MagicOrBetter` / `GoldOnly`), `follow_pick` (`FollowPickCK`, tắt thì chỉ nhặt trong `160px`), `pick_fight_none` (`PickFightNoneCK` / `PickFN`, cho phép nhặt khi `fight_state == 0`), `save_jewelry` (`SaveJewelryCK`, giữ nhẫn `detail=3`, dây chuyền `detail=4`, ngọc bội `detail=9`).
+- **Bộ lọc thuộc tính (`FilterMagic`):** danh sách `MagicFilterRule { attrib_id, min_value }`; hàm `matches_magic_filter` yêu cầu thỏa mọi quy tắc trong danh sách (`all`).
+- **Bảo vệ đồ Hoàng Kim & dùng chung cho hậu cần (`#680`):** `should_pick_drop` và `should_keep_item` luôn nhặt và giữ đồ Hoàng Kim (`quality >= 2`), trang sức khi bật `save_jewelry`, và trang bị đạt bộ lọc `FilterMagic`.
+
+---
+
 ## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
 
 - Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.

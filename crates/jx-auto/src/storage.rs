@@ -284,11 +284,42 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
     parse_bool("anti_poison", &mut cfg.anti_poison, &mut missing, &mut invalid);
     parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
 
+    let parse_bool = |key: &'static str, out: &mut bool, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_bool() {
+                Some(b) => *out = b,
+                None => invalid.push(key),
+            },
+        }
+    };
+
     match obj.get("pickup") {
         None => missing.push("pickup"),
         Some(v) => match serde_json::from_value::<PickupFilter>(v.clone()) {
             Ok(p) => cfg.pickup = p,
             Err(_) => invalid.push("pickup"),
+        },
+    }
+    parse_bool("pick_money", &mut cfg.pick_money, &mut missing, &mut invalid);
+    parse_bool("pick_equip", &mut cfg.pick_equip, &mut missing, &mut invalid);
+    parse_bool("pick_not_equip", &mut cfg.pick_not_equip, &mut missing, &mut invalid);
+    match obj.get("pick_kind") {
+        None => missing.push("pick_kind"),
+        Some(v) => match serde_json::from_value::<crate::PickKind>(v.clone()) {
+            Ok(k) => cfg.pick_kind = k,
+            Err(_) => invalid.push("pick_kind"),
+        },
+    }
+    parse_bool("follow_pick", &mut cfg.follow_pick, &mut missing, &mut invalid);
+    parse_bool("pick_fight_none", &mut cfg.pick_fight_none, &mut missing, &mut invalid);
+    parse_bool("save_jewelry", &mut cfg.save_jewelry, &mut missing, &mut invalid);
+    parse_bool("filter_equip_enabled", &mut cfg.filter_equip_enabled, &mut missing, &mut invalid);
+    match obj.get("filter_magic") {
+        None => missing.push("filter_magic"),
+        Some(v) => match serde_json::from_value::<Vec<crate::MagicFilterRule>>(v.clone()) {
+            Ok(rules) => cfg.filter_magic = rules,
+            Err(_) => invalid.push("filter_magic"),
         },
     }
 
