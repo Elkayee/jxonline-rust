@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
-use crate::files::{full_frame_image, Files};
+use crate::files::{window_image, Files};
 use crate::ui::{Rect4, Section};
 use crate::ui_manager::{
     UiLayer, UiSurface, UiSurfaceKind, BOTTOM_HUD_H,
@@ -222,7 +222,7 @@ impl SkillMeta {
         self.cast_action_mounted(equipped_ranged, false, swing_seq)
     }
 
-    /// Same as [`Self::cast_action`], accounting for horseback weapon tables (`男主角骑马关联表.txt`,
+    /// Same as [`Self::cast_action`], accounting for horseback weapon tables (`nam_chu_giac_ky_ma_quan_lien_bieu.txt`,
     /// where spear `Attack1` is `RideCut` (`HA01`) and `Attack2` is `RidePuncture` (`HA02`)).
     pub fn cast_action_mounted(
         &self,
@@ -235,7 +235,7 @@ impl SkillMeta {
             return PlayerAction::Magic;
         }
         // Mounted spear thrust skills with `HorseLimit != 1` (e.g. `142` Thâu Thiên Hoán Nhật):
-        // `男主角骑马关联表.txt` maps `Attack2` -> `RidePuncture` (`HA02`, đâm thương trên ngựa).
+        // `nam_chu_giac_ky_ma_quan_lien_bieu.txt` maps `Attack2` -> `RidePuncture` (`HA02`, đâm thương trên ngựa).
         if mounted && self.eqt_limit == 3 && self.char_anim_id == 9 && self.horse_limit != 1 {
             return PlayerAction::Attack2;
         }
@@ -454,6 +454,8 @@ impl SkillMeta {
 }
 
 pub fn clean_asset_path(s: &str) -> String {
+    let s = jx_data::ten_file::to_new(s);
+    let s = s.as_ref();
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed == "0" {
         String::new()
@@ -1766,7 +1768,7 @@ pub(crate) fn load_icon(
         return Some(h.clone());
     }
     let spr = files.spr(vpath)?;
-    let img = full_frame_image(&spr, 0)?;
+    let img = window_image(&spr, 0)?;
     let h = images.add(img);
     cache.insert(vpath.to_string(), h.clone());
     Some(h)
@@ -1806,6 +1808,12 @@ const TOOL_BUTTONS: [(&str, Option<HudBtnAction>); 15] = [
     ("ChatRoom", None),
     ("Options", Some(HudBtnAction::OpenSystemMenu)),
 ];
+
+/// The buttons without those of the modules that are off.
+fn tool_buttons(modules: &crate::module::ModulesOn) -> impl Iterator<Item = (&'static str, Option<HudBtnAction>)> {
+    let quests = modules.has(crate::quest_ui::ID);
+    TOOL_BUTTONS.into_iter().filter(move |(_, action)| quests || *action != Some(HudBtnAction::ToggleQuests))
+}
 
 /// The sections of one `Ui/ui3` layout file.
 struct Layout(Vec<Section>);
@@ -2056,6 +2064,7 @@ pub fn spawn_in_game_ui(
     role_name: &str,
     open_panels: bool,
     ui_state: &mut InGameUiState,
+    modules: &crate::module::ModulesOn,
 ) {
     ui_state.status_open = open_panels;
     ui_state.skills_open = open_panels;
@@ -2155,7 +2164,7 @@ pub fn spawn_in_game_ui(
                                 BuffSlotIcon(idx),
                             ));
                             slot.spawn((
-                                BitmapText::label("", 10.0, Color::srgb_u8(255, 224, 102)),
+                                BitmapText::label("", UiFont::XS_F32, Color::srgb_u8(255, 224, 102)),
                                 BuffSlotTimer(idx),
                             ));
                         });
@@ -2197,10 +2206,10 @@ pub fn spawn_in_game_ui(
             ))
             .with_children(|tp| {
                 tp.spawn((
-                    BitmapText::label("", 13.0, TEXT_MAIN),
+                    BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
                     HudTextTag(HudTextKind::TargetTitle),
                 ));
-                spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, 11.0, "");
+                spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, UiFont::XS_F32, "");
             });
         });
 
@@ -2311,7 +2320,7 @@ pub fn spawn_in_game_ui(
                     spawn_ini_btn(frame, files, images, sec, origin, Some(HudBtnAction::OpenShop));
                 }
                 let tools_origin = tools.get("Main").map(|m| m.rect()).map_or(origin, |r| origin + Vec2::new(r.x, r.y));
-                for (name, action) in TOOL_BUTTONS {
+                for (name, action) in tool_buttons(modules) {
                     if let Some(sec) = tools.get(name) {
                         spawn_ini_btn(frame, files, images, sec, tools_origin, action);
                     }
@@ -2572,7 +2581,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{is_action_pressed, HotkeyAction};
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
             && ui_pointer.active_modal.is_none()
@@ -2769,7 +2778,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {
@@ -3619,6 +3628,14 @@ mod tests {
             assert!(r.x + r.w <= skill.x, "slot {i} runs under the left skill");
             assert!(BOTTOM_SOLID.iter().any(|s| s.contains(Vec2::new(r.x, r.y))), "slot {i} lets clicks through");
         }
+    }
+
+    #[test]
+    fn the_quest_button_belongs_to_its_module() {
+        let names = |ids: &[&str]| tool_buttons(&crate::module::ModulesOn::of(ids)).map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names(&["quest-guide"]), TOOL_BUTTONS.map(|(name, _)| name));
+        assert!(!names(&[]).contains(&"Task"));
+        assert_eq!(names(&[]).len(), TOOL_BUTTONS.len() - 1);
     }
 
     #[test]
