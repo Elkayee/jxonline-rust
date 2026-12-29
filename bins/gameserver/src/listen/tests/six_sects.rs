@@ -62,7 +62,7 @@ fn six_sects_admin_hides_blocks_120_and_preserves_saved_skills() {
             }
             // Phát lại menu 120 cũ sau khi đổi phái phải bị chặn ở server.
             for choice in [2, 3] {
-                set("wudang", None);
+                set("", None);
                 run(&open); run("choose 0");
                 set(faction, None);
                 assert!(run(&format!("choose {choice}")).contains("chỉ mở kỹ năng đến cấp 90"));

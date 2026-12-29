@@ -3110,9 +3110,12 @@ pub fn tick_npcs_with_skill_casts(
         npc.prune_curses(now);
         npc.death_calc_exp.active();
 
-        // Mirrors `KNpc::ProcessState` (`jx_linux_y` `0x0809f6f0`): natural life replenish every 10 frames.
-        if now % 10 == 0 && npc.life_replenish != 0 && npc.hp > 0 {
-            npc.hp = (npc.hp + npc.life_replenish).clamp(0, npc.hp_max);
+        // Mirrors `KNpc::ProcessState` (`jx_linux_y` `0x0809f6f0`): natural life replenish + curse_life_replenish_v every 10 frames.
+        if now % 10 == 0 && npc.hp > 0 {
+            let eff = npc.life_replenish + npc.status.curse_life_replenish_v(now);
+            if eff != 0 {
+                npc.hp = (npc.hp + eff).clamp(1, npc.hp_max);
+            }
         }
 
         // Five-Elements Poison DoT (Độc sát) — runs every tick regardless of Hurt/Attack animation
