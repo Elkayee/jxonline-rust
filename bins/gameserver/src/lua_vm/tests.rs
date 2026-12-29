@@ -43,6 +43,7 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 }
 
 mod emei;
+mod emei_disciple;
 mod kunlun;
 mod kunlun_30_40;
 mod kunlun_50_departure;
