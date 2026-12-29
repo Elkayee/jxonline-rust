@@ -659,9 +659,9 @@ impl Role {
             waypoints: self.stats.waypoints.clone(),
             timer_task_id: self.stats.timer_task_id,
             timer_rest_frames: self.stats.timer_rest_frames,
-            tong_name: String::new(),
-            tong_figure: None,
-            tong_joined_at_unix: 0,
+            tong_name: self.stats.tong_name.clone(),
+            tong_figure: self.stats.tong_figure,
+            tong_joined_at_unix: self.stats.tong_joined_at_unix,
             saved_at_unix: 0,
         }
     }
@@ -807,6 +807,9 @@ impl Role {
         stats.set_mate_name(&data.mate_name);
         stats.chat_forbidden = data.chat_forbidden;
         stats.social = data.social.clone();
+        stats.tong_name = data.tong_name.clone();
+        stats.tong_figure = data.tong_figure;
+        stats.tong_joined_at_unix = data.tong_joined_at_unix;
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
@@ -1125,6 +1128,8 @@ pub(crate) struct World {
     pub(crate) pending_dismiss_mates: Mutex<HashMap<String, String>>,
     /// Runtime social state (10-slot pending friend invite rings & offline friend-delete queue).
     pub(crate) social: Mutex<crate::social::SocialRuntime>,
+    /// Guild state (`KPlayerTong`) synchronized with `goddess`.
+    pub(crate) tongs: Mutex<crate::tong::TongManager>,
     /// (world, cell gx, cell gy) -> trap script ID
     pub(crate) traps: ByMap<CellKey, u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -1585,6 +1590,13 @@ fn build_world(
     let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
     let map_info_files = crate::battle::load_map_info_files(&root);
+    let mut tong_mgr = crate::tong::TongManager::with_config(crate::tong::TongConfig::load(&root));
+    if let Some(g) = goddess.as_deref() {
+        match tong_mgr.load_from_goddess(g) {
+            Ok(n) => println!("tong: loaded {n} guilds from goddess"),
+            Err(err) => eprintln!("tong: failed to load guilds from goddess ({err})"),
+        }
+    }
     Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
@@ -1650,6 +1662,7 @@ fn build_world(
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
+        tongs: Mutex::new(tong_mgr),
     })
 }
 

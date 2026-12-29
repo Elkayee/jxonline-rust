@@ -48,6 +48,7 @@ mod quest_walk;
 use jx_player::replenish;
 mod social;
 mod team;
+mod tong;
 mod region;
 #[cfg(test)]
 mod sect_room_tests;

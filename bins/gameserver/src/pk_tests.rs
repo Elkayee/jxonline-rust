@@ -3,12 +3,12 @@ use crate::combat::CombatStatus;
 use crate::item::ItemInstance;
 use std::path::Path;
 
-fn tables() -> PlayerTables {
+pub(crate) fn tables() -> PlayerTables {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     PlayerTables::load(&DataRoot::open(path).expect("server data"))
 }
 
-fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
+pub(crate) fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
     let mut stats = CharacterStats::new_wood(tables);
     stats.camp = camp;
     stats.cur_camp = camp;

@@ -222,6 +222,7 @@ impl ScenarioWorld {
             laid_traps: Default::default(),
             pending_dismiss_mates: Default::default(),
             social: Default::default(),
+            tongs: Default::default(),
             traps: Default::default(),
             trap_scripts: Default::default(),
             map_rules: crate::map_rules::MapRules::of_jx(),
