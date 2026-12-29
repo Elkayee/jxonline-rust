@@ -4,7 +4,7 @@ pub(super) fn clean_line(s: &str) -> String {
     s.replace('\r', "").replace('\n', " ")
 }
 
-pub(super) fn escape_dlg_text(s: &str) -> String {
+pub(crate) fn escape_dlg_text(s: &str) -> String {
     s.replace('\r', "").replace('\n', "\\n")
 }
 
@@ -13,7 +13,7 @@ pub(super) const SYNC_REGION_WIDTH: i32 = 512;
 pub(super) const SYNC_REGION_HEIGHT: i32 = 1024;
 
 /// Kiểm tra tọa độ (ax, ay) có nằm trong vùng 3x3 region quanh (bx, by) hay không (KRegion::m_nConnectRegion[8]).
-pub(super) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+pub(crate) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
     (ax.div_euclid(SYNC_REGION_WIDTH) - bx.div_euclid(SYNC_REGION_WIDTH)).abs() <= 1
         && (ay.div_euclid(SYNC_REGION_HEIGHT) - by.div_euclid(SYNC_REGION_HEIGHT)).abs() <= 1
 }
@@ -8420,9 +8420,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     other.pending_events.push(line.clone());
                 }
             }
-            if channel == "near" {
+            if matches!(channel, "near" | "world") {
                 drop(accounts);
-                world.modules.on_near_chat(world, &name, &bot_text);
+                world.modules.on_chat(world, &name, channel, &bot_text);
             }
             format!("{line}\nok say\n")
         }

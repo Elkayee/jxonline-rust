@@ -437,7 +437,7 @@ impl Role {
     }
 }
 
-fn item_to_data(it: &ItemInstance) -> ItemData {
+pub(crate) fn item_to_data(it: &ItemInstance) -> ItemData {
     ItemData {
         uid: it.uid,
         name: it.name.clone(),
