@@ -109,12 +109,83 @@ fn scenario_shaolin_at_firer_11_14_20_319() {
     let s20 = sc.world.player_tables.skill_def(20).unwrap().resolved_at_level(&root, 20);
     let s22 = sc.world.player_tables.skill_def(22).unwrap();
     let child_ok = s20.start_event_skill_for(20) == Some((22, 1)) && s22.child_skill_num == 32;
+    drop(root);
     report.record(
         "Skill 20 gọi skill con 22 cấp 1 (32 đạn)",
         "Some((22, 1)), child_skill_num=32",
         format!("{:?}, child_skill_num={}", s20.start_event_skill_for(20), s22.child_skill_num),
         child_ok,
         String::new(),
+    );
+
+    // 4. Skill 11 (staff, IsUseAR, radius 4): centers at caster, hits ALL 8 near targets, leaves far untouched.
+    for &id in near_ids.iter().chain(std::iter::once(&far_id)) {
+        let mut npcs = sc.world.npcs.lock().unwrap();
+        if let Some(n) = npcs.iter_mut().find(|n| n.id == id) {
+            n.hp = 50_000;
+        }
+    }
+    sc.with_role_mut("sl", |r| {
+        let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 502).remove(0);
+        w.particular = 2;
+        r.stats.equipped[2] = Some(w);
+        r.stats.dexterity = 500;
+        r.stats.mana = 10_000;
+        r.reset_action_timers();
+    });
+    let out_11 = sc.exec("sl", &format!("cast 11 {} 1000", 1000 + 12 * 32));
+    let mut hit_11_ticks = Vec::new();
+    let mut prev_11 = vec![50_000; near_ids.len()];
+    for t in 1..=25 {
+        sc.tick(1);
+        let cur: Vec<i32> = near_ids.iter().map(|&id| sc.dummy_hp(id)).collect();
+        if cur.iter().zip(prev_11.iter()).any(|(&c, &p)| c < p) {
+            hit_11_ticks.push(t);
+        }
+        prev_11 = cur;
+    }
+    let far_11 = sc.dummy_hp(far_id);
+    let hits_11 = prev_11.iter().filter(|&&hp| hp < 50_000).count();
+    let ok_11 = !out_11.contains("fail ") && hits_11 >= 6 && far_11 == 50_000;
+    report.record(
+        "Skill 11 (IsUseAR) tâm ở người đánh, trúng nhiều mục tiêu quanh mình",
+        "hits >= 6/8; dummy xa giữ nguyên 50000",
+        format!("ticks={hit_11_ticks:?} hits={hits_11}/8 min_max=({}/{}) far={far_11}", prev_11.iter().min().unwrap(), prev_11.iter().max().unwrap()),
+        ok_11,
+        out_11,
+    );
+
+    // 5. Skill 319 (staff, IsUseAR, TargetOnly=1, radius 6): centers at caster, hits near targets, leaves far untouched.
+    for &id in near_ids.iter().chain(std::iter::once(&far_id)) {
+        let mut npcs = sc.world.npcs.lock().unwrap();
+        if let Some(n) = npcs.iter_mut().find(|n| n.id == id) {
+            n.hp = 50_000;
+        }
+    }
+    sc.with_role_mut("sl", |r| {
+        r.stats.mana = 10_000;
+        r.reset_action_timers();
+    });
+    let out_319 = sc.exec("sl", &format!("attack {} 319", near_ids[0]));
+    let mut hit_319_ticks = Vec::new();
+    let mut prev_319 = vec![50_000; near_ids.len()];
+    for t in 1..=25 {
+        sc.tick(1);
+        let cur: Vec<i32> = near_ids.iter().map(|&id| sc.dummy_hp(id)).collect();
+        if cur.iter().zip(prev_319.iter()).any(|(&c, &p)| c < p) {
+            hit_319_ticks.push(t);
+        }
+        prev_319 = cur;
+    }
+    let far_319 = sc.dummy_hp(far_id);
+    let hits_319 = prev_319.iter().filter(|&&hp| hp < 50_000).count();
+    let ok_319 = !out_319.contains("fail ") && hits_319 >= 6 && far_319 == 50_000;
+    report.record(
+        "Skill 319 (IsUseAR, TargetOnly) tâm ở người đánh, trúng nhiều mục tiêu quanh mình",
+        "hits >= 6/8; dummy xa giữ nguyên 50000",
+        format!("ticks={hit_319_ticks:?} hits={hits_319}/8 min_max=({}/{}) far={far_319}", prev_319.iter().min().unwrap(), prev_319.iter().max().unwrap()),
+        ok_319,
+        out_319,
     );
 
     println!("{}", report.to_markdown());
