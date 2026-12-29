@@ -20,23 +20,15 @@ use crate::player::{
 };
 use crate::team::{around, fnv1a, wire_name};
 
-/// `NPCCAMP` in `GameDataDef.h`.
-const CAMP_BEGIN: i32 = 0;
-const CAMP_FREE: i32 = 4;
-const CAMP_EVENT: i32 = 6;
-
-pub use crate::player::pk_config::{PkConfig, Punish, MAX_PK_VALUE};
+pub use crate::player::pk_config::{
+    camp_relation, PkConfig, Punish, Relation, CAMP_BEGIN, CAMP_EVENT, CAMP_FREE, MAX_PK_VALUE,
+};
 /// `PK_ANMITY_TIME`: 10 seconds at 18 ticks per second.
 pub const REVENGE_COUNTDOWN: u64 = 180;
 /// `g_nEquipPower` in the slot order of this server (`EQUIP_SLOT_NAMES`); the horse never falls.
 const EQUIP_DROP_WEIGHT: [u64; crate::item::EQUIP_SLOT_COUNT] = [2, 1, 4, 4, 2, 1, 1, 1, 1, 1, 0];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Relation {
-    None,
-    Ally,
-    Enemy,
-}
+
 
 /// `KPlayerPK` revenge state of one person. The aim has a matching one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,17 +54,7 @@ pub fn base_camp(s: &CharacterStats) -> i32 {
 }
 
 /// `KNpcSet::GenOneRelation` for two players.
-pub fn camp_relation(a: i32, b: i32) -> Relation {
-    if a == CAMP_EVENT || b == CAMP_EVENT {
-        Relation::None
-    } else if a == CAMP_BEGIN || b == CAMP_BEGIN {
-        Relation::Ally
-    } else if a == CAMP_FREE || b == CAMP_FREE || a != b {
-        Relation::Enemy
-    } else {
-        Relation::Ally
-    }
-}
+
 
 /// Relation of attacker `a` to target `b` (account `b_acct`).
 ///
