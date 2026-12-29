@@ -4094,6 +4094,92 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
         return "fail empty\n".to_string();
     };
     match verb {
+        "simbot_swap" => {
+            let Some(cur_acct) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(id_str) = parts.next() else {
+                return "fail simbot_swap <bot_id>\n".to_string();
+            };
+            let Ok(bot_id) = id_str.parse::<u32>() else {
+                return "fail bad_bot_id\n".to_string();
+            };
+            let target_key = format!("simbot:{bot_id}");
+            let home = world
+                .swapped_home
+                .lock()
+                .expect("swapped_home")
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_else(|| cur_acct.clone());
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let target_ok = accounts
+                .get(&target_key)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| r.is_simbot);
+            if !target_ok {
+                return "companion_msg Không tìm thấy đồng đội.\nfail companion_not_found\n".to_string();
+            }
+            if cur_acct != target_key {
+                if let Some(prev) = accounts.get_mut(&cur_acct) {
+                    if prev.active_session == Some(session_id) {
+                        prev.active_session = None;
+                    }
+                }
+                if let Some(next) = accounts.get_mut(&target_key) {
+                    next.active_session = Some(session_id);
+                }
+            }
+            let Some(role) = accounts.get(&target_key).and_then(|a| a.role.as_ref()) else {
+                return "fail companion_not_found\n".to_string();
+            };
+            let mut out = format!("companion_swapped {bot_id} {}\n", role.name);
+            out.push_str(&format!("warp {} {} {}\n", role.world, role.x, role.y));
+            out.push_str(&format!("ok {} {} {} {}\n", role.name, role.world, role.x, role.y));
+            out.push_str(&role.stats.stat_line(&world.player_tables));
+            out.push_str(&role.stats.skill_lines(&world.player_tables));
+            out.push_str("skills_end\n");
+            out.push_str(&role.stats.inv_lines());
+            out.push_str(&format!("companion_msg Đang điều khiển {} (skill, hành trang, thả đồ đầy đủ).\n", role.name));
+            out.push_str(&format!("ok simbot_swap {bot_id}\n"));
+            drop(accounts);
+            world.swapped_home.lock().expect("swapped_home").insert(session_id, home);
+            *account = Some(target_key);
+            return out;
+        }
+        "simbot_unswap" => {
+            let Some(home) = world.swapped_home.lock().expect("swapped_home").remove(&session_id) else {
+                return "companion_unswapped\nok simbot_unswap\n".to_string();
+            };
+            let cur_acct = account.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(prev_key) = cur_acct.as_deref() {
+                if prev_key != home {
+                    if let Some(prev) = accounts.get_mut(prev_key) {
+                        if prev.active_session == Some(session_id) {
+                            prev.active_session = None;
+                        }
+                    }
+                }
+            }
+            if let Some(h) = accounts.get_mut(&home) {
+                h.active_session = Some(session_id);
+            }
+            let mut out = String::from("companion_unswapped\n");
+            if let Some(role) = accounts.get(&home).and_then(|a| a.role.as_ref()) {
+                out.push_str(&format!("warp {} {} {}\n", role.world, role.x, role.y));
+                out.push_str(&format!("ok {} {} {} {}\n", role.name, role.world, role.x, role.y));
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                out.push_str(&role.stats.skill_lines(&world.player_tables));
+                out.push_str("skills_end\n");
+                out.push_str(&role.stats.inv_lines());
+                out.push_str(&format!("companion_msg Đã về nhân vật chính: {}.\n", role.name));
+            }
+            out.push_str("ok simbot_unswap\n");
+            drop(accounts);
+            *account = Some(home);
+            return out;
+        }
         "login" => {
             let Some(name) = parts.next() else {
                 return "fail login <account> <password>\n".to_string();
@@ -4547,12 +4633,49 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail addskill <id>\n".to_string();
             };
+            let fill = matches!(parts.next(), Some("fill"));
             let level_up_script = world
                 .player_tables
                 .skill_def(skill_id)
                 .map(|d| d.level_up_script.clone())
                 .unwrap_or_default();
-            let (reply, should_save) = if !level_up_script.is_empty() {
+            let (reply, should_save) = if fill {
+                let mut last_ok: Option<String> = None;
+                let mut first_fail: Option<String> = None;
+                for _ in 0..200 {
+                    let (r, ok) = if !level_up_script.is_empty() {
+                        add_skill_with_script(world, &name, skill_id, &level_up_script)
+                    } else {
+                        let mut accounts = world.accounts.lock().expect("accounts");
+                        let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                            return "fail enter first\n".to_string();
+                        };
+                        match role.stats.add_skill(skill_id, &world.player_tables) {
+                            Ok(_) => (
+                                format!(
+                                    "{}{}ok addskill {skill_id}\n",
+                                    role.stats.stat_line(&world.player_tables),
+                                    role.stats.skill_lines(&world.player_tables)
+                                ),
+                                true,
+                            ),
+                            Err(reason) => (format!("fail {reason}\n"), false),
+                        }
+                    };
+                    if ok {
+                        last_ok = Some(r);
+                    } else {
+                        if first_fail.is_none() {
+                            first_fail = Some(r);
+                        }
+                        break;
+                    }
+                }
+                match last_ok {
+                    Some(r) => (r, true),
+                    None => (first_fail.unwrap_or_else(|| "fail cannot_add\n".to_string()), false),
+                }
+            } else if !level_up_script.is_empty() {
                 add_skill_with_script(world, &name, skill_id, &level_up_script)
             } else {
                 let mut accounts = world.accounts.lock().expect("accounts");

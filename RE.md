@@ -1923,6 +1923,15 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
+
+- Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.
+- Mỗi cạnh (`MapEdge`) biểu diễn hành động thật của người chơi: `Trap { x, y }`, `XaPhu { npc_name, option_idx }`, hoặc `Portal`, kèm `cost_silver` và `hop_weight`.
+- `WorldGraph::find_route(from, to, max_silver)` dùng Dijkstra tối ưu `(total_weight, total_silver)` và không bao giờ vượt quá ngân sách bạc `max_silver`.
+- `TripTracker` theo dõi tiến trình chuyến đi: bị chặn đủ `3` lần (`MAX_BLOCKED_ATTEMPTS`) thì dừng với `TripStatus::FailedBlocked`; người chơi tự di chuyển thì hủy chuyến (`TripStatus::Cancelled`).
+
+---
+
 ## Phần 44 - Auto Dã Tẩu: vòng nhận/trả và nhiệm vụ mua vật phẩm (`jx-auto::datau`, `#684`)
 
 - Đặt bộ lập kế hoạch Dã Tẩu thuần Rust trong `crates/jx-auto/src/datau.rs` (dùng lại cho Simbot `#665`).
@@ -1938,7 +1947,6 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Địa đồ chí (`MapShard`):** chuyển sang `FarmMapForShard { map_id }`.
 - **Tăng EXP & mảnh Sơn Hà Xã Tắc (`GainExp`, `ShxtPiece`):** luyện cấp tại bãi riêng `bai_spot` (`BaiMap`, `BaiX`, `BaiY`) nếu có chọn, ngược lại dùng bãi luyện hiện tại.
 - **Mục tiêu thủ công (`ManualObjective`: danh vọng, phúc duyên, PK, Tống Kim):** báo cho người chơi và quay về bãi luyện cấp (`FallbackToTrain`).
-
 
 
 
