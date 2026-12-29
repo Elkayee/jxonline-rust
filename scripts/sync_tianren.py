@@ -66,6 +66,7 @@ def patch_skills_table_tr(content: bytes) -> bytes:
 
 TRNPC01 = "script/中原北区/天忍教/天忍教室外/npc/trnpc01/trnpc01.lua"
 TRNPC03 = "script/中原北区/天忍教/天忍教室外/npc/trnpc03/trnpc03.lua"
+TRNPC05 = "script/中原北区/天忍教/天忍教室内3/npc/trnpc05/trnpc05.lua"
 TRNPC08 = "script/中原北区/天忍教/天忍教室内3/npc/trnpc08/trnpc08.lua"
 
 
@@ -146,12 +147,32 @@ def patch_trnpc03_bytes(content: bytes) -> bytes:
     return bom + body
 
 
+def patch_trnpc05_bytes(content: bytes) -> bytes:
+    """Bỏ hook CheckIsCanGet150SkillTask và Include skillbook.lua hậu SHXT, giữ nhánh cấp 30 (#577)."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    body = re.sub(
+        rb'(?m)^[ \t]*Include\("\\\\script\\\\item\\\\skillbook\.lua"\)[; \t]*(?:\r?\n|$)',
+        b"",
+        body,
+    )
+    body = re.sub(
+        rb"(?m)^[ \t]*CheckIsCanGet150SkillTask\(\)[; \t]*(?:--[^\r\n]*)?(?:\r?\n|$)",
+        b"",
+        body,
+    )
+    if b"CheckIsCanGet150SkillTask" in body:
+        raise SyncError(f"{TRNPC05}: còn tham chiếu CheckIsCanGet150SkillTask chưa xử lý; không ghi")
+    return bom + body
+
+
 def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
         (RECRUITER, patch_recruiter_bytes),
         (SKILLS_TABLE, patch_skills_table_tr),
         (TRNPC01, patch_trnpc01_bytes),
         (TRNPC03, patch_trnpc03_bytes),
+        (TRNPC05, patch_trnpc05_bytes),
         (TRNPC08, patch_trnpc08_bytes),
     ]
     writes: dict[Path, bytes] = {}
