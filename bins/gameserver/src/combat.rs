@@ -940,28 +940,10 @@ pub fn apply_hit_element_effects(
     }
 }
 
-/// Cap for poison and stun time reduction in `KNpc::ReceiveDamage` (`0x080a1dd0`, `0x4b = 75%`):
-/// at `>= 75%`, duration is always `frames / 4`.
-pub const POISON_STUN_TIME_REDUCE_MAX: i32 = 75;
-
-/// `g_GlobalSetting.m_nFreezeTimeReduceMax` (`data/server/settings/gamesetting.ini:254`).
-pub const FREEZE_TIME_REDUCE_MAX: i32 = 77;
-
-#[inline]
-pub fn apply_poison_or_stun_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
-    if reduce_pct >= POISON_STUN_TIME_REDUCE_MAX {
-        frames / 4
-    } else {
-        let clamped = reduce_pct.max(-300);
-        ((frames as i128 * (100 - clamped as i128)) / 100).max(0) as u64
-    }
-}
-
-#[inline]
-pub fn apply_freeze_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
-    let clamped = reduce_pct.clamp(-300, FREEZE_TIME_REDUCE_MAX);
-    ((frames as i128 * (100 - clamped as i128)) / 100).max(0) as u64
-}
+pub use crate::player::{
+    apply_freeze_time_reduce, apply_poison_or_stun_time_reduce, FREEZE_TIME_REDUCE_MAX,
+    POISON_STUN_TIME_REDUCE_MAX,
+};
 
 /// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
 pub const MAX_CALC_EXP_NUM: usize = 3;
@@ -2325,18 +2307,7 @@ pub fn roll_stun_frames(pct: i32, base_frames: u64, seed: u64) -> u64 {
     }
 }
 
-pub fn damage_roll(min_dmg: i32, max_dmg: i32, seed: u64) -> i32 {
-    let lo = min_dmg.max(1);
-    let hi = max_dmg.max(lo);
-    if hi == lo {
-        return lo;
-    }
-    let span = (hi - lo + 1) as u64;
-    let mut z = seed.wrapping_add(0xD6E8_FEB8_6659_FD93);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z ^= z >> 27;
-    lo + (z % span) as i32
-}
+pub use crate::player::damage_roll;
 
 pub const SKILL_CELL_SIZE: i32 = 32;
 

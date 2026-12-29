@@ -2407,6 +2407,7 @@ dependencies = [
  "jx-lua",
  "jx-nav",
  "jx-pak",
+ "jx-player",
  "jx-role",
  "jx-simbot",
  "serde_json",
@@ -2938,6 +2939,17 @@ dependencies = [
 [[package]]
 name = "jx-pak"
 version = "0.1.0"
+
+[[package]]
+name = "jx-player"
+version = "0.1.0"
+dependencies = [
+ "jx-data",
+ "jx-item",
+ "jx-lua",
+ "jx-role",
+ "serde_json",
+]
 
 [[package]]
 name = "jx-role"

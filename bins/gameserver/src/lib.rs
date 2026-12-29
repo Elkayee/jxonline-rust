@@ -40,10 +40,12 @@ use jx_events::mission;
 mod module;
 mod pak_overlay;
 mod pk;
-mod player;
+use jx_player as player;
+#[cfg(test)]
+mod player_combat_tests;
 #[cfg(test)]
 mod quest_walk;
-mod replenish;
+use jx_player::replenish;
 mod social;
 mod team;
 mod region;
