@@ -994,6 +994,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         jx_features::update_shop_confirm_ui,
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
+                        p0_ui::scroll_auto_page,
                         (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
