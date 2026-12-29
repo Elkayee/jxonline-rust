@@ -619,9 +619,10 @@ fn emit_script_outcome_inner(
             inv_changed = true;
         }
     }
-    for &(skill_id, level, frames) in &outcome.skill_states {
+    for &(skill_id, level, frames, state_type, keep_on_death) in &outcome.skill_states {
         if skill_id > 0 && skill_id <= u16::MAX as i32 {
-            role.stats.apply_skill_state(skill_id as u16, level, frames);
+            role.stats
+                .apply_skill_state_full(skill_id as u16, level, frames, state_type, false, keep_on_death);
         }
     }
     if outcome.killed_player {

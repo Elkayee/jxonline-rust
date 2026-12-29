@@ -986,8 +986,8 @@ pub struct ScriptOutcome {
     pub ver_items: Vec<(i32, i32, i32, i32)>,
     /// `(item_id, durability)` requested via `SetCurDurability`.
     pub durability_updates: Vec<(i32, i32)>,
-    /// `(skill_id, level, frames)` skill states applied via `AddSkillState`.
-    pub skill_states: Vec<(i32, i32, i32)>,
+    /// `(skill_id, level, frames, state_type, keep_on_death)` skill states applied via `AddSkillState`.
+    pub skill_states: Vec<(i32, i32, i32, i32, bool)>,
     /// `(event_type, callback)` registered via `AddPlayerEvent`.
     pub player_events: Vec<(i32, String)>,
     /// `(title, prompt, callback)` for `GiveItemUI`.
