@@ -1,9 +1,9 @@
 //! A simbot plays through [`BotClient`]; a real character plays through a session (#657).
 
 use super::*;
-use crate::simbot::client::{BotClient, ChooseError, DialogState, TalkStep};
-use crate::simbot::travel::{Travel, TravelStep};
-use crate::simbot::walk::{WalkStep, Walker};
+use crate::module::simbot::client::{BotClient, ChooseError, DialogState, TalkStep};
+use crate::module::simbot::travel::{Travel, TravelStep};
+use crate::module::simbot::walk::{WalkStep, Walker};
 use std::time::{Duration, Instant};
 
 const DA_TAU: u32 = 7001;
@@ -149,7 +149,7 @@ fn wall(sc: &mut ScenarioWorld, x0: i32, x1: i32, y0: i32, y1: i32) {
     for gx in x0..=x1 {
         for gy in y0..=y1 {
             let ((rx, ry), cell) = jx_data::locate(gx * 32 + 16, gy * 32 + 16);
-            sc.world.obstacles.get_mut(&(53, rx, ry)).expect("region")[cell] = 1;
+            sc.world.obstacles.ready.get_mut(&(53, rx, ry)).expect("region")[cell] = 1;
         }
     }
 }
@@ -208,7 +208,7 @@ fn unreachable_goal_gives_path_not_found_and_never_blocks() {
     // A large open map, so that the search is long.
     for rx in 0..30 {
         for ry in 0..12 {
-            sc.world.obstacles.insert((53, rx, ry), Box::new([0u8; 512]));
+            sc.world.obstacles.ready.insert((53, rx, ry), Box::new([0u8; 512]));
         }
     }
     room(&mut sc, 300, 200);
@@ -271,12 +271,12 @@ fn hunting_bot_leaves_a_locked_monster_and_walks_round_a_wall() {
         dir.display()
     );
     std::fs::write(&cfg, json).unwrap();
-    sc.world.simbot = Mutex::new(Some(crate::simbot::SimbotHost::from_config_path(cfg)));
+    sc.world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(Some(crate::module::simbot::SimbotHost::from_config_path(cfg)));
     // A player on the map makes the bot hunt with real commands.
     sc.spawn_player(PlayerCfg { x: 600, y: 200, ..PlayerCfg::new("real", "NguoiThat") });
-    crate::simbot::tick(&sc.world, 1);
+    crate::module::simbot::tick(&sc.world, 1);
     {
-        let mut host = sc.world.simbot.lock().unwrap();
+        let mut host = crate::module::simbot::lock_host(&sc.world);
         let bot = &mut host.as_mut().unwrap().snapshot.bots[0];
         (bot.world, bot.x, bot.y) = (53, 1000, 1000);
     }
@@ -291,7 +291,7 @@ fn hunting_bot_leaves_a_locked_monster_and_walks_round_a_wall() {
     for _ in 0..4000 {
         sc.tick(1);
         let now = sc.world.frames.load(Ordering::Relaxed);
-        crate::simbot::tick(&sc.world, now);
+        crate::module::simbot::tick(&sc.world, now);
         if sc.dummy_hp(behind) < 100_000 {
             break;
         }
@@ -307,7 +307,7 @@ fn hunting_bot_leaves_a_locked_monster_and_walks_round_a_wall() {
 /// Load real maps with their obstacles, exits and talking NPCs. The test region at (1000, 1000) goes away.
 fn load_real_maps(sc: &mut ScenarioWorld, ids: &[i32]) {
     let w = &mut sc.world;
-    w.obstacles.clear();
+    w.obstacles.ready.clear();
     let root = w.root.get_mut().unwrap();
     let slots = crate::world::load_worlds(root);
     let maps: Vec<_> = ids
@@ -321,8 +321,8 @@ fn load_real_maps(sc: &mut ScenarioWorld, ids: &[i32]) {
     (w.revive_positions, w.default_revive) = load_revive_positions(root);
     *w.npcs.get_mut().unwrap() = npcs;
     for m in &maps {
-        w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
-        w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
+        w.traps.ready.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        w.obstacles.ready.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
         w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
     }
     (w.spawn_x, w.spawn_y) = w.revive_positions[&(53, 19)];
@@ -387,7 +387,7 @@ fn cash_of(sc: &ScenarioWorld) -> i32 {
 fn bot_walks_through_an_exit_to_its_training_map() {
     // Nam Nhạc trấn, where the exit script of Ba Lăng huyện puts a player.
     let Some(mut sc) = traveller(&[53, 54], 20, 0) else { return };
-    let script = sc.world.root.lock().unwrap().read_text(r"\script\两湖区\巴陵县\trap\巴陵县to南岳镇.lua").unwrap();
+    let script = sc.world.root.lock().unwrap().read_text(r"\script\luong_ho_khu\ba_lang_huyen\trap\ba_lang_huyen_to_nam_nhac_tran.lua").unwrap();
     let args = script.split("NewWorld").nth(1).unwrap().split(['(', ')']).nth(1).unwrap().to_string();
     let to: Vec<i32> = args.split(',').map(|v| v.trim().parse().unwrap()).collect();
     assert_eq!(to[0], 54);
@@ -407,21 +407,21 @@ fn bot_walks_through_an_exit_to_its_training_map() {
         to[2]
     );
     std::fs::write(&cfg, json).unwrap();
-    sc.world.simbot = Mutex::new(Some(crate::simbot::SimbotHost::from_config_path(cfg)));
-    crate::simbot::tick(&sc.world, 1);
+    sc.world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(Some(crate::module::simbot::SimbotHost::from_config_path(cfg)));
+    crate::module::simbot::tick(&sc.world, 1);
     for (i, bot) in ["simbot:1", "simbot:2"].into_iter().enumerate() {
         sc.with_role_mut(bot, |r| {
             r.stats.level = 20;
             // Without the talisman the only way is the exit.
             r.stats.bag.clear();
         });
-        sc.world.simbot.lock().unwrap().as_mut().unwrap().snapshot.bots[i].level = 20;
+        crate::module::simbot::lock_host(&sc.world).as_mut().unwrap().snapshot.bots[i].level = 20;
     }
 
-    let gates: Vec<(i32, i32)> = ["东", "南", "西", "北"]
+    let gates: Vec<(i32, i32)> = ["dong", "nam", "tay", "bac"]
         .iter()
         .flat_map(|side| {
-            let path = format!(r"\script\两湖区\巴陵县\trap\巴陵县{side}门.lua");
+            let path = format!(r"\script\luong_ho_khu\ba_lang_huyen\trap\ba_lang_huyen_{side}_mon.lua");
             let text = sc.world.root.lock().unwrap().read_text(&path).unwrap();
             text.lines().filter_map(parse_set_pos_args).map(|(x, y)| (x * 32, y * 32)).collect::<Vec<_>>()
         })
@@ -430,7 +430,7 @@ fn bot_walks_through_an_exit_to_its_training_map() {
     let (mut last, mut ticks) = (place_of(&sc, "simbot:1"), 0);
     let run = sc.world.accounts.lock().unwrap()["simbot:1"].role.as_ref().unwrap().stats.run_speed;
     for now in 2..12_000 {
-        crate::simbot::tick(&sc.world, now);
+        crate::module::simbot::tick(&sc.world, now);
         let at = place_of(&sc, "simbot:1");
         if at.0 == 54 {
             break;
@@ -446,14 +446,14 @@ fn bot_walks_through_an_exit_to_its_training_map() {
     let at = place_of(&sc, "simbot:1");
     println!("map {} at {},{} after {ticks} ticks", at.0, at.1, at.2);
     assert_eq!(at.0, 54);
-    let host = sc.world.simbot.lock().unwrap();
+    let host = crate::module::simbot::lock_host(&sc.world);
     let saved = &host.as_ref().unwrap().snapshot.bots[0];
     assert_eq!((saved.world, saved.x, saved.y), at);
     drop(host);
 
     // Both bots walk on to their own place in the area.
     for now in ticks + 2..ticks + 3000 {
-        crate::simbot::tick(&sc.world, now);
+        crate::module::simbot::tick(&sc.world, now);
         std::thread::sleep(Duration::from_micros(200));
     }
     let (a, b) = (place_of(&sc, "simbot:1"), place_of(&sc, "simbot:2"));
@@ -510,7 +510,7 @@ fn bot_uses_its_talisman_like_a_player() {
         } else {
             target
         };
-        let bag = crate::simbot::bot_card::make_bot_talismans(&sc.world);
+        let bag = crate::module::simbot::bot_card::make_bot_talismans(&sc.world);
         sc.with_role_mut("simbot:77", |r| r.stats.bag = bag);
         let (result, sent) = play_trip(&sc, target);
         println!("map {}: {:?}", target.0, menu_cmds(&sent));
@@ -548,18 +548,115 @@ fn bot_saved_outside_the_map_starts_in_the_village() {
         dir.display()
     );
     std::fs::write(&cfg, json).unwrap();
-    let mut host = crate::simbot::SimbotHost::from_config_path(cfg);
+    let mut host = crate::module::simbot::SimbotHost::from_config_path(cfg);
     let (tx, ty) = sc.world.revive_positions[&(78, 29)];
     for (bot_id, x, y) in [(1, 1580, 3240), (2, tx, ty)] {
         let mut bot = jx_simbot::BotProfile::new(bot_id, format!("Bot{bot_id}"), "default".into(), "wudang".into());
         (bot.world, bot.x, bot.y) = (78, x, y);
         host.snapshot.bots.push(bot);
     }
-    sc.world.simbot = Mutex::new(Some(host));
-    crate::simbot::tick(&sc.world, 1);
+    sc.world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(Some(host));
+    crate::module::simbot::tick(&sc.world, 1);
     let (map, x, y) = place_of(&sc, "simbot:1");
     assert_eq!(map, 53);
     assert!(crate::combat::scene_dist(x, y, sc.world.spawn_x, sc.world.spawn_y) < 400.0);
     assert_eq!(place_of(&sc, "simbot:2"), (78, tx, ty));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(feature = "simbot")]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_simbot_tianwang_route_669() {
+    use crate::module::simbot::{life::Scene, quest::Step, sect};
+    use crate::lua_vm::{run_script, ScriptPlayerView};
+    use jx_simbot::{sect::tianwang, SimbotConfig};
+    use std::collections::HashMap;
+
+    let Some(mut sc) = ScenarioWorld::from_server_data(11) else { return };
+    sc.spawn_player(PlayerCfg { level: 40, faction: "", series: 0, camp: 0,
+        ..PlayerCfg::new("simbot:669", "Bot") });
+    sc.with_role_mut("simbot:669", |r| r.stats.cash = 1000);
+    for map in [11, 53, 59, 60, 61, 65, 71, 73, 77] {
+        sc.world.loaded_worlds.insert(map, (1000, 1000));
+    }
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../../../scripts/tianwang_data_manifest.json")).unwrap();
+    let paths: Vec<String> = manifest["scripts"].as_array().unwrap().iter()
+        .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let maps = [
+        ("thien_vuong_tiep_dan_de_tu.lua", 11), ("twnpc02.lua", 60), ("twnpc03.lua", 59),
+        ("twnpc04.lua", 59), ("twnpc05.lua", 61), ("twnpc06.lua", 59),
+        ("twnpc07.lua", 59), ("twnpc08.lua", 59),
+        ("ba_lang_huyen_duoc_diem_lao_ban_doi_thoai.lua", 53), ("ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua", 53),
+    ];
+    for (i, (name, map)) in maps.iter().enumerate() {
+        let path = paths.iter().find(|p| jx_data::ten_file::to_new(p).ends_with(name)).unwrap();
+        let mut npc = test_npc(*map, 9000 + i as u32, 1000, 1000, name);
+        npc.kind = 3;
+        npc.script = format!("\\\\{}", jx_data::ten_file::to_new(path).replace('/', "\\"));
+        sc.world.npcs.lock().unwrap().push(npc);
+    }
+    let plan = tianwang().unwrap();
+    let cfg = SimbotConfig::default();
+    let teams = HashMap::new();
+    let mut commands = 0;
+    let mut kills = 0;
+    let mut done = false;
+    for turn in 0..500 {
+        let step = {
+            let accounts = sc.world.accounts.lock().unwrap();
+            let role = accounts["simbot:669"].role.as_ref().unwrap();
+            let npcs = sc.world.npcs.lock().unwrap();
+            let empty = HashMap::new();
+            let scene = Scene { world: &sc.world, now: turn, cfg: &cfg, bands: &[], teams: &teams,
+                leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
+                npcs: &npcs, ground: &[], pk_targets: &HashMap::new() };
+            sect::next(&plan, &scene, role)
+        };
+        match step {
+            Step::Visit(npcs) => {
+                let npc = npcs.first().expect("NPC của tuyến phải tồn tại");
+                sc.with_role_mut("simbot:669", |r| {
+                    (r.world, r.x, r.y) = npc.place;
+                });
+                let reply = sc.exec("simbot:669", &format!("talk {}", npc.id));
+                assert!(!reply.contains("fail "), "{reply}");
+                commands += 1;
+            }
+            Step::Cmd(cmd) => {
+                let reply = sc.exec("simbot:669", &cmd);
+                assert!(!reply.contains("fail "), "{cmd}: {reply}");
+                commands += 1;
+            }
+            Step::HuntNamed(map, scripts) => {
+                // Travel and combat are simulated here. Each death runs the real Lua OnDeath.
+                for script in scripts {
+                    let path = paths.iter().find(|p| p.ends_with(script.as_str())).unwrap();
+                    let path = format!("\\\\{}", path.replace('/', "\\"));
+                    let mut accounts = sc.world.accounts.lock().unwrap();
+                    let role = accounts.get_mut("simbot:669").unwrap().role.as_mut().unwrap();
+                    role.dialog = None;
+                    role.world = map;
+                    let mut view = ScriptPlayerView { name: role.name.clone(), team: Default::default(),
+                        world: map, x: role.x, y: role.y, stats: role.stats.clone() };
+                    let root = sc.world.root.lock().unwrap();
+                    crate::lua_vm::TEST_RANDOM_SEED.set(Some(turn as i64 + 1));
+                    run_script(&root, &sc.world.player_tables, &HashMap::new(), &path, "OnDeath", &mut view)
+                        .unwrap_or_else(|e| panic!("{path}: {e}"));
+                    crate::lua_vm::TEST_RANDOM_SEED.set(None);
+                    role.stats = view.stats;
+                    kills += 1;
+                }
+            }
+            Step::Done => { done = true; break; }
+            other => panic!("Bước không thực hiện được ở lượt {turn}: {other:?}"),
+        }
+    }
+    let accounts = sc.world.accounts.lock().unwrap();
+    let role = accounts["simbot:669"].role.as_ref().unwrap();
+    println!("Lệnh đối thoại={commands}, lần OnDeath={kills}, task3={:?}, task14={:?}, hoàn tất={done}",
+        role.stats.tasks.get(&3), role.stats.tasks.get(&14));
+    assert!(done);
+    assert_eq!(role.stats.faction, "tianwang");
+    assert_eq!(role.stats.tasks.get(&3), Some(&(50 * 256)));
 }

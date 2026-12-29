@@ -1752,6 +1752,7 @@ dependencies = [
  "bevy",
  "bevy_winit",
  "icu_provider",
+ "jx-auto",
  "jx-data",
  "jx-lua",
  "jx-nav",
@@ -2399,6 +2400,7 @@ dependencies = [
 name = "gameserver"
 version = "0.1.0"
 dependencies = [
+ "jx-auto",
  "jx-data",
  "jx-lua",
  "jx-nav",
@@ -2884,6 +2886,14 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jx-auto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4365,6 +4375,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "solo"
+version = "0.1.0"
+dependencies = [
+ "bishop",
+ "client",
+ "gameserver",
+ "goddess",
+ "jx-data",
+ "jx-role",
 ]
 
 [[package]]

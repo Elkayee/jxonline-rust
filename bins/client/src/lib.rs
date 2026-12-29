@@ -15,7 +15,9 @@ mod nearby_ui;
 mod cursor;
 mod dialog_ui;
 mod esc_menu;
+mod follow;
 mod team_ui;
+mod tong_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;
@@ -27,11 +29,13 @@ mod item_hover;
 mod jx_features;
 mod ktc_ui;
 mod minimap;
+mod module;
 mod options;
 mod options_ui;
 mod npcres;
 mod p0_ui;
 mod pathfind;
+mod pixel_snap;
 mod pregame_ui;
 mod quest_ui;
 mod rank_ui;
@@ -57,7 +61,7 @@ mod world;
 
 use bitmap_font::{recolor, WorldText};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -67,6 +71,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use files::Files;
+use module::ClientSet;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
 use store_box_layout::{MoneyMove, MoneyPrompt};
@@ -77,6 +82,21 @@ pub(crate) struct Net {
     rx: Mutex<Receiver<String>>,
 }
 
+#[cfg(test)]
+impl Net {
+    pub(crate) fn test_pair() -> (Self, Receiver<String>) {
+        let (tx, rx_out) = std::sync::mpsc::channel();
+        let (_tx_in, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                tx,
+                rx: Mutex::new(rx),
+            },
+            rx_out,
+        )
+    }
+}
+
 #[derive(Resource, Default)]
 struct Form {
     account: String,
@@ -85,6 +105,8 @@ struct Form {
     phase: char_ui::LoginPhase,
     /// Message plate shown instead of the current screen.
     notice: Option<Notice>,
+    /// The only account of a game for one player, which has no list of servers and no login screen.
+    local: Option<String>,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -164,6 +186,7 @@ impl JumpMotion {
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
 pub(crate) struct Player {
+    follow: follow::Follow,
     pub(crate) pos: Vec2,
     pub(crate) target: Option<Vec2>,
     path: VecDeque<Vec2>,
@@ -206,6 +229,55 @@ pub(crate) struct Player {
     stealth_t: f32,
     pending_oneshot_sfx: Option<PlayerAction>,
     hovered_npc: Option<u32>,
+}
+
+#[cfg(test)]
+impl Player {
+    pub(crate) fn test_at(pos: Vec2) -> Self {
+        Self {
+            follow: follow::Follow::default(),
+            pos,
+            target: None,
+            path: VecDeque::new(),
+            path_goal: None,
+            path_retries: 0,
+            hold_replan_cd: 0.0,
+            last_click_cell: None,
+            jump: None,
+            jump_cd: 0.0,
+            dir: 0,
+            moving: false,
+            running: false,
+            sitting: false,
+            anim_t: 0.0,
+            prev_action: None,
+            attack_target: None,
+            pvp_target: None,
+            attack_skill: 0,
+            attack_once: false,
+            last_attack_skill: 0,
+            talk_target: None,
+            pickup_target: None,
+            obj_target: None,
+            attack_cd: 0.0,
+            skill_cds: HashMap::new(),
+            attack_anim_t: 0.0,
+            attack_anim_dur: 0.0,
+            attack_anim_init: false,
+            attack_anim_action: None,
+            attack_swing_seq: 0,
+            melee_combo_left: 0,
+            melee_combo_timer: 0.0,
+            melee_combo_interval: 0.0,
+            melee_combo_action: PlayerAction::Attack,
+            melee_blur_t: 0.0,
+            melee_blur_cd: 0.0,
+            hurt_flash_t: 0.0,
+            stealth_t: 0.0,
+            pending_oneshot_sfx: None,
+            hovered_npc: None,
+        }
+    }
 }
 
 /// Live single-frame character ghost snapshot (`KNpcBlur::AddObj`) stamped during melee skills
@@ -268,6 +340,28 @@ pub(crate) struct NpcMark {
     move_speed: f32,
     pub(crate) curse_state_ids: Vec<u16>,
     name: String,
+}
+
+#[cfg(test)]
+impl NpcMark {
+    pub(crate) fn test_monster(id: u32, pos: Vec2, hp: i32, hp_max: i32) -> Self {
+        Self {
+            id,
+            template: 0,
+            kind: 0,
+            level: 1,
+            elite: 0,
+            hp,
+            hp_max,
+            action: NpcAction::Stand,
+            x: pos.x as i32,
+            y: pos.y as i32,
+            render_pos: pos,
+            move_speed: 0.0,
+            curse_state_ids: Vec::new(),
+            name: "Monster".into(),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -669,32 +763,72 @@ impl Sync {
     }
 }
 
-/// Opens the window of the game, and returns when the player closes it.
+/// Opens the window of the online game, and returns when the player closes it.
 pub fn run() {
     let (args, pack) = arguments(std::env::args().skip(1));
     let root = PathBuf::from(args.first().map(String::as_str).unwrap_or("data/client"));
     let addr = given_address().unwrap_or_else(|| "127.0.0.1:5622".into());
-
-    let upper = match pack.map(jx_data::Pack::open) {
-        Some(Ok(pack)) => pack.client,
-        Some(Err(err)) => {
+    let pack = pack.map(|dir| {
+        jx_data::Pack::open(dir).unwrap_or_else(|err| {
             eprintln!("client: {err}");
             std::process::exit(1);
-        }
-        None => Vec::new(),
+        })
+    });
+    open_window(root, pack, addr, None);
+}
+
+/// The servers of a game for one player. They are in the same program.
+pub struct LocalGame {
+    /// Address of the login gateway.
+    pub gateway: String,
+    /// The only account. The world makes the id of the player from it.
+    pub account: String,
+    pub connect: Connect,
+    /// Saves the game. It runs before the program ends, also when the system closes it.
+    pub leave: Box<dyn FnMut() + Send + std::marker::Sync>,
+}
+
+/// Opens the window of a game for one player at the choice of a character.
+pub fn run_local(data: PathBuf, pack: jx_data::Pack, local: LocalGame) {
+    let gateway = local.gateway.clone();
+    open_window(data, Some(pack), gateway, Some(local));
+}
+
+/// Bevy drops its resources on each way out of the program, but not each way returns from `App::run`.
+#[derive(Resource)]
+struct Leave(Box<dyn FnMut() + Send + std::marker::Sync>);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
+    let (upper, modules) = match pack {
+        Some(pack) => (pack.client, Some(pack.modules)),
+        None => (Vec::new(), None),
+    };
+    let (connect, account, leave) = match local {
+        Some(local) => (local.connect, Some(local.account), Some(Leave(local.leave))),
+        None => (Box::new(open_connection) as Connect, None, None),
     };
     let files = Files::scan_layers(&upper, &root);
     vi::load_dict(&files);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
     let thread_addr = addr.clone();
-    std::thread::spawn(move || net_thread(thread_addr, cmd_rx, rep_tx));
+    std::thread::spawn(move || net_thread(thread_addr, connect, cmd_rx, rep_tx));
 
     let mut form = Form {
         bishop_addr: addr,
+        local: account,
         ..default()
     };
-    if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
+    if form.local.is_some() {
+        form.phase = char_ui::LoginPhase::Login;
+        form.auto_enter = auto_enter();
+    } else if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
         if let Some((a, p)) = v.split_once(':') {
             form.auto = Some((a.into(), p.into()));
             form.phase = char_ui::LoginPhase::Login;
@@ -713,8 +847,8 @@ pub fn run() {
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
     let mut initial_chat = chat_ui::ChatState::default();
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
-    App::new()
-        .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
             filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
             ..default()
@@ -768,12 +902,11 @@ pub fn run() {
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
+        .insert_resource(tong_ui::TongState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
         .insert_resource(PreGameEntities::default())
-        .insert_resource(quest_ui::QuestJournalState::default())
-        .init_resource::<rank_ui::RankState>()
         .init_resource::<AfterimageQueue>()
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
@@ -796,6 +929,13 @@ pub fn run() {
         .init_resource::<bitmap_font::WorldTextImages>()
         .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
         .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))
+        .add_systems(
+            PostUpdate,
+            pixel_snap::snap_world_to_pixels
+                .after(TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems)
+                .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+        )
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
         // First, so that no system has a command waiting for an entity that this removes.
         .add_systems(
@@ -821,7 +961,7 @@ pub fn run() {
                     options::resize_window,
                     virtual_res::sync,
                     pregame_ui::update_input,
-                    network,
+                    module::read_server,
                     char_ui::sync_char_screen_lifecycle,
                     char_ui::update_char_select_input,
                     char_ui::animate_char_portraits,
@@ -831,10 +971,11 @@ pub fn run() {
                     pregame_ui::sync_widgets,
                     pregame_ui::hide_menu_under_options,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(ClientSet::Net),
                 enter_game,
                 (
-                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain(),
+                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain().in_set(ClientSet::Pointer),
                     (
                         handle_warp,
                         minimap::sync_minimap_asset,
@@ -844,20 +985,19 @@ pub fn run() {
                         jx_features::update_shop_confirm_ui,
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
-                        (store_box_ui::update_store_box, enchase_ui::update_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>), trade_ui::update_trade, ktc_ui::update_ktc).chain(),
-                        quest_ui::update_quest_input,
+                        (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
-                        rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Input),
                     (
                         ui_manager::enforce_window_exclusivity,
                         item_hover::release_held_item,
@@ -866,44 +1006,50 @@ pub fn run() {
                         send_actions,
                         audio_hotkeys,
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Act),
                     (
-                        p0_ui::rebuild_p0_bar,
-                        p0_ui::rebuild_p0_panels,
-                        p0_ui::animate_elite_auras,
-                    ),
-                    (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
-                    (
-                        hud_ui::sync_top_and_bars,
-                        hud_ui::sync_buff_hud,
-                        hud_ui::sync_status_panel,
-                        status_ui::sync_status_window,
-                        skill_ui::sync_skill_ui,
-                        inv_ui::sync_inventory_ui,
-                        store_box_ui::sync_store_box,
-                        enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
-                        (trade_ui::sync_trade, ktc_ui::sync_ktc),
-                        item_hover::sync_carried_item,
-                        item_hover::sync_item_hover,
+                        (
+                            p0_ui::rebuild_p0_bar,
+                            p0_ui::rebuild_p0_panels,
+                            p0_ui::animate_elite_auras,
+                        ),
+                        (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Sync),
                     (
-                        minimap::sync_minimap_ui,
-                        minimap::sync_minimap_coord_ui,
-                        minimap::sync_minimap_path_dots,
-                        dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
-                        chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
-                        quest_ui::sync_quest_ui,
-                        esc_menu::sync_esc_menu,
-                        team_ui::sync_team_ui,
-                        team_ui::sync_team_panel,
-                        (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
-                        nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
-                        rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
+                        (
+                            hud_ui::sync_top_and_bars,
+                            hud_ui::sync_buff_hud,
+                            hud_ui::sync_status_panel,
+                            status_ui::sync_status_window,
+                            skill_ui::sync_skill_ui,
+                            inv_ui::sync_inventory_ui,
+                            store_box_ui::sync_store_box,
+                            ktc_ui::sync_ktc,
+                            item_hover::sync_carried_item,
+                            item_hover::sync_item_hover,
+                        )
+                            .chain(),
+                        (
+                            minimap::sync_minimap_ui,
+                            minimap::sync_minimap_coord_ui,
+                            minimap::sync_minimap_path_dots,
+                            dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
+                            chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                            esc_menu::sync_esc_menu,
+                            team_ui::sync_team_ui,
+                            team_ui::sync_team_panel,
+                            tong_ui::sync_tong_ui,
+                            (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
+                            nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
+                        )
+                            .chain(),
                     )
-                        .chain(),
-                )
-                    .chain(),
+                        .chain()
+                        .in_set(ClientSet::Draw),
+                ),
                 (
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
@@ -937,7 +1083,13 @@ pub fn run() {
                 (autologin, shot).chain(),
             ),
         )
-        .run();
+        .add_systems(module::ServerLine, network);
+    module::add_modules(&mut app, modules.as_deref());
+    if let Some(leave) = leave {
+        app.insert_resource(leave)
+            .add_systems(Update, pregame_ui::open_local_game.in_set(ClientSet::Net).before(pregame_ui::update_input));
+    }
+    app.run();
 }
 
 fn setup(
@@ -950,12 +1102,20 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    let win_size = win
+    let (win_size, phys_size) = win
         .iter()
         .next()
-        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
-        .unwrap_or(Vec2::new(options.size.0 as f32, options.size.1 as f32));
-    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size);
+        .map(|w| {
+            (
+                Vec2::new(w.width().max(1.0), w.height().max(1.0)),
+                Vec2::new(w.physical_width().max(1) as f32, w.physical_height().max(1) as f32),
+            )
+        })
+        .unwrap_or_else(|| {
+            let s = Vec2::new(options.size.0 as f32, options.size.1 as f32);
+            (s, s)
+        });
+    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size, phys_size);
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -992,7 +1152,24 @@ fn setup(
     commands.insert_resource(pregame_ui::PreGame::load(&files, &f.bishop_addr));
 }
 
-fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStream>)> {
+/// An open connection to a server.
+pub struct Link {
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    /// To close a TCP connection for the reader too.
+    tcp: Option<TcpStream>,
+}
+
+/// Opens a connection to an address.
+pub type Connect = Box<dyn FnMut(&str) -> std::io::Result<Link> + Send>;
+
+impl From<jx_role::net::Wire> for Link {
+    fn from(wire: jx_role::net::Wire) -> Self {
+        Self { reader: Box::new(wire.reader), writer: Box::new(wire.writer), tcp: None }
+    }
+}
+
+fn open_connection(addr: &str) -> std::io::Result<Link> {
     use std::net::ToSocketAddrs;
     // "localhost" may resolve to IPv6 first while the gateway listens on IPv4 only.
     let mut result = Err(std::io::ErrorKind::AddrNotAvailable.into());
@@ -1005,16 +1182,20 @@ fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStrea
     let s = result?;
     let _ = s.set_nodelay(true);
     s.set_read_timeout(None)?;
-    let r = s.try_clone()?;
-    Ok((s, BufReader::new(r)))
+    Ok(Link { reader: Box::new(s.try_clone()?), writer: Box::new(s.try_clone()?), tcp: Some(s) })
+}
+
+fn is_chat_event(line: &str) -> bool {
+    line.starts_with("chat ") || line.starts_with("chatlink ")
 }
 
 fn spawn_net_reader(
-    mut r: BufReader<TcpStream>,
+    r: Box<dyn Read + Send>,
     replies: Sender<String>,
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::spawn(move || {
+        let mut r = BufReader::new(r);
         loop {
             if !alive.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
@@ -1069,7 +1250,7 @@ fn spawn_net_reader(
                         || l == "datau_open"
                         || l.starts_with("datau ")
                         || l.starts_with("prise_open ")
-                        || l.starts_with("chat ")
+                        || is_chat_event(l)
                         || l.starts_with("player ")
                         || l == "players_end"
                         || l.starts_with("pmove ")
@@ -1086,6 +1267,7 @@ fn spawn_net_reader(
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
+                        || l.starts_with("tong_")
                         || l.starts_with("friend_")
                         || l.starts_with("enemy_")
                         || l.starts_with("blacklist_")
@@ -1108,16 +1290,29 @@ fn spawn_net_reader(
     });
 }
 
-fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
+fn net_thread(addr: String, mut connect: Connect, cmds: Receiver<String>, replies: Sender<String>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let mut current_addr = addr;
-    let mut conn: Option<(TcpStream, Arc<AtomicBool>)> = None;
-    let close_conn = |c: &mut Option<(TcpStream, Arc<AtomicBool>)>| {
-        if let Some((s, alive)) = c.take() {
+    struct Conn {
+        writer: Box<dyn Write + Send>,
+        tcp: Option<TcpStream>,
+        alive: Arc<AtomicBool>,
+    }
+    let mut conn: Option<Conn> = None;
+    let close_conn = |c: &mut Option<Conn>| {
+        if let Some(Conn { tcp, alive, .. }) = c.take() {
             alive.store(false, Ordering::Relaxed);
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            if let Some(tcp) = tcp {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            }
         }
+    };
+    let mut open = |addr: &str| {
+        let Link { reader, writer, tcp } = connect(addr)?;
+        let alive = Arc::new(AtomicBool::new(true));
+        spawn_net_reader(reader, replies.clone(), Arc::clone(&alive));
+        std::io::Result::Ok(Conn { writer, tcp, alive })
     };
     while let Ok(cmd) = cmds.recv() {
         if let Some(mark) = cmd.strip_prefix("::echo ") {
@@ -1127,11 +1322,9 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         if let Some(new_addr) = cmd.strip_prefix("::connect ") {
             close_conn(&mut conn);
             current_addr = new_addr.trim().to_string();
-            match open_connection(&current_addr) {
-                Ok((s, r)) => {
-                    let alive = Arc::new(AtomicBool::new(true));
-                    spawn_net_reader(r, replies.clone(), Arc::clone(&alive));
-                    conn = Some((s, alive));
+            match open(&current_addr) {
+                Ok(opened) => {
+                    conn = Some(opened);
                     let _ = replies.send("::connected".into());
                 }
                 Err(e) => {
@@ -1142,24 +1335,20 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         }
         if conn
             .as_ref()
-            .is_some_and(|(_, alive)| !alive.load(Ordering::Relaxed))
+            .is_some_and(|conn| !conn.alive.load(Ordering::Relaxed))
         {
             close_conn(&mut conn);
         }
         if conn.is_none() {
-            match open_connection(&current_addr) {
-                Ok((s, r)) => {
-                    let alive = Arc::new(AtomicBool::new(true));
-                    spawn_net_reader(r, replies.clone(), Arc::clone(&alive));
-                    conn = Some((s, alive));
-                }
+            match open(&current_addr) {
+                Ok(opened) => conn = Some(opened),
                 Err(e) => {
                     let _ = replies.send(format!("fail connect {e}"));
                     continue;
                 }
             }
         }
-        let (s, _) = conn.as_mut().unwrap();
+        let s = &mut conn.as_mut().unwrap().writer;
         if writeln!(s, "{cmd}").and_then(|_| s.flush()).is_err() {
             close_conn(&mut conn);
             let _ = replies.send("fail connection lost".into());
@@ -1176,10 +1365,12 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    tong: ResMut<'w, tong_ui::TongState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
-    rank: ResMut<'w, rank_ui::RankState>,
+    lines: ResMut<'w, module::ModuleLines>,
+    modules: Res<'w, module::ModulesOn>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
 }
 
@@ -1193,7 +1384,6 @@ fn network(
     mut loot: ResMut<GroundLoot>,
     mut map_objs: ResMut<MapObjs>,
     mut dialog: ResMut<dialog_ui::DialogState>,
-    mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
     mut chat: ResMut<chat_ui::ChatState>,
     mut p0: ResMut<p0_ui::P0State>,
@@ -1206,10 +1396,12 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut tong,
         mut friend,
         mut sysmsg,
         mut pregame,
-        mut rank,
+        mut lines,
+        modules,
         mut net_health,
     } = extras;
     let now_s = time.elapsed_secs_f64();
@@ -1246,15 +1438,18 @@ fn network(
             }
             continue;
         }
+        if lines.take(&msg) {
+            return;
+        }
+        if tong.handle_line(&msg) {
+            continue;
+        }
         if team.handle_line(&msg) {
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
                 }
             }
-            continue;
-        }
-        if rank.handle_line(&msg) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -1269,42 +1464,7 @@ fn network(
             }
             continue;
         }
-        if let Some(rest) = msg.strip_prefix("quest ") {
-            quests.push_incoming_quest(rest);
-            continue;
-        }
-        if let Some(rest) = msg.strip_prefix("note ") {
-            quests.push_incoming_note(rest);
-            continue;
-        }
-        if msg == "quests_end" {
-            let prev_dirty = quests.dirty;
-            let prev_len = quests.entries.len();
-            quests.commit_incoming();
-            if stats.synced && quests.dirty && !prev_dirty && quests.entries.len() >= prev_len && !quests.entries.is_empty() {
-                sysmsg.push_mission_notice("Nhật ký nhiệm vụ (F12) có cập nhật mới!", now_s);
-            }
-            continue;
-        }
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if parts.first().is_some_and(|k| k.starts_with("trade_")) {
-            match parts[..] {
-                ["trade_request", _, from, ..] => {
-                    if sysmsg.push_trade_invite(from.replace('_', " "), now_s) {
-                        audio.play_ui(audio::UiSound::PopupOutgameWnd);
-                    }
-                }
-                ["trade_open" | "trade_closed", ..] => {
-                    team.trade_invite = None;
-                    sysmsg.clear_trade_invites();
-                }
-                _ => {}
-            }
-            if let Some(text) = p0.trade.handle_line(&parts) {
-                chat.push_sys(text);
-            }
-            continue;
-        }
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
             let (synced, pk_value) = (stats.synced, stats.pk_value);
@@ -1626,15 +1786,25 @@ fn network(
             dialog.open = false;
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("chatlink ") {
+            let mut fields = rest.splitn(3, ' ');
+            if let (Some(channel), Some(sender), Some(payload)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                let is_friend =
+                    channel == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+                chat.push_linked_with_friend(channel, sender, payload, is_friend);
+                audio.play_ui(audio::UiSound::ChatMsg);
+            }
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("chat ") {
             let mut it = rest.splitn(3, ' ');
             let ch = it.next().unwrap_or("all");
             let sender = it.next().unwrap_or("Người chơi");
             let body = it.next().unwrap_or("");
-            chat.push(ch, sender, body);
-            if ch == "whisper" {
-                friend.record_whisper(sender, body);
-            }
+            let is_friend = ch == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+            chat.push_with_friend(ch, sender, body, is_friend);
             audio.play_ui(audio::UiSound::ChatMsg);
             continue;
         }
@@ -1719,9 +1889,7 @@ fn network(
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.take_position_reply(&parts);
             remote_players.missile_ops.push(server_missile::MissileOp::Warp(n(1)));
-            p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
-            p0.auto.blacklist.clear();
-            p0.auto.stuck_target = None;
+            p0.auto.state.set_anchor([n(2) as f32, n(3) as f32]);
             continue;
         }
         if parts.first() == Some(&"hit") && parts.len() >= 3 {
@@ -1900,57 +2068,7 @@ fn network(
             || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
         {
             audio.play_ui(audio::UiSound::PickPutItem);
-        } else if parts.len() >= 2
-            && matches!(
-                parts[..2],
-                ["ok", "addexp"]
-                    | ["ok", "addstat"]
-                    | ["ok", "stats"]
-                    | ["ok", "talk"]
-                    | ["ok", "choose"]
-                    | ["ok", "attack"]
-                    | ["ok", "inv"]
-                    | ["ok", "quests"]
-                    | ["ok", "ladder"]
-                    | ["ok", "equip"]
-                    | ["ok", "unequip"]
-                    | ["ok", "dropitem"]
-                    | ["ok", "revive"]
-                    | ["ok", "cast"]
-                    | ["ok", "box_open"]
-                    | ["ok", "box_close"]
-                    | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
-                    | ["ok", "box_put"]
-                    | ["ok", "box_take"]
-                    | ["ok", "box_move"]
-                    | ["ok", "box_equip"]
-                    | ["ok", "bag_move"]
-                    | ["ok", "bag_split"]
-                    | ["ok", "sell"]
-                    | ["ok", "sell_white"]
-                    | ["ok", "box_split"]
-                    | ["ok", "box_deposit"]
-                    | ["ok", "box_withdraw"]
-                    | ["ok", "shop_close"]
-                    | ["ok", "dialog_close"]
-                    | ["ok", "dlg_give"]
-                    | ["ok", "dlg_give_cancel"]
-                    | ["ok" | "fail", "dlg_number"]
-                    | ["ok", "ktc_open"]
-                    | ["ok", "use_portal"]
-                    | ["ok", "datau_open"]
-                    | ["ok", "datau_accept"]
-                    | ["ok", "datau_complete"]
-                    | ["ok", "datau_reward"]
-                    | ["ok", "datau_cancel"]
-                    | ["ok", "say"]
-                    | ["ok", "chat_filter", ..]
-                    | ["ok", "friend_list" | "friend_invite" | "friend_accept" | "friend_refuse" | "friend_delete" | "friend_group_add" | "friend_group_rename" | "friend_group_delete" | "friend_move" | "friend_invisible", ..]
-                    | ["ok", "blacklist_add" | "blacklist_remove" | "enemy_delete", ..]
-                    | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
-                    | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
-            )
-        {
+        } else if is_handled_in_game_ok(&parts) {
             if parts[..2] == ["ok", "say"] {
                 chat.clear_last_draft();
             }
@@ -1969,7 +2087,18 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if matches!(parts[..], ["fail", "chat_cooldown"] | ["fail", "world_chat_cooldown", _]) {
+        } else if matches!(
+            parts[..],
+            [
+                "fail",
+                "chat_cooldown"
+                    | "invalid_item_link"
+                    | "msg_too_long"
+                    | "no_team"
+                    | "no_faction"
+                    | "channel_closed"
+            ] | ["fail", "world_chat_cooldown", _]
+        ) {
             chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);
@@ -1981,7 +2110,7 @@ fn network(
             char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
             char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
-            if std::env::var_os("JX_AUTOLOGIN").is_none() {
+            if f.local.is_none() && std::env::var_os("JX_AUTOLOGIN").is_none() {
                 pregame.save_choice(&f.account);
             }
             if reauth {
@@ -2048,7 +2177,7 @@ fn network(
             }
             f.notice = Some(Notice::busy(format!("Đang vào trò chơi với nhân vật {role}...")));
             let _ = net.tx.send(format!("enter {role}"));
-        } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
+        } else if is_login_enter_ok(&parts, f.in_game) {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             f.handoff_in_flight = false;
             f.reauth_after_handoff_fail = false;
@@ -2060,7 +2189,9 @@ fn network(
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
-            let _ = net.tx.send("quests".into());
+            if modules.has(quest_ui::ID) {
+                let _ = net.tx.send("quests".into());
+            }
         } else if f.in_game {
             let hint = match msg.as_str() {
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
@@ -2165,7 +2296,7 @@ fn enter_game(
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
     _potions: Res<hud_ui::PotionCatalog>,
-    (all_entities, mut pregame): (Query<Entity>, ResMut<PreGameEntities>),
+    (all_entities, mut pregame, modules): (Query<Entity>, ResMut<PreGameEntities>, Res<module::ModulesOn>),
 ) {
     if !f.in_game || f.started {
         return;
@@ -2204,6 +2335,7 @@ fn enter_game(
         &f.role,
         open_panels,
         &mut ui_state,
+        &modules,
     );
     if open_inv {
         ui_state.status_open = true;
@@ -2213,22 +2345,20 @@ fn enter_game(
     }
     inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
     store_box_ui::spawn_store_box(&mut commands, &files, &mut images);
-    enchase_ui::spawn_enchase_ui(&mut commands, &files, &mut images);
-    trade_ui::spawn_trade_ui(&mut commands, &files, &mut images);
     ktc_ui::spawn_ktc_ui(&mut commands, &files, &mut images);
     item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
-    quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
-    rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
+    commands.run_schedule(module::EnterGame);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     cave_map::spawn_cave_map_ui(&mut commands, &files, &mut images);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands, &files, &mut images);
+    team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
-    nearby_ui::spawn(&mut commands, &files, &mut images);
+    tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
+    nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
     sysmsg_ui::spawn_sysmsg_ui(&mut commands, &files, &mut images);
@@ -2244,6 +2374,7 @@ fn enter_game(
             Transform::from_xyz(cam_x, cam_y, world::depth(y as f32 / 2.0) + 0.0001),
             Visibility::Visible,
             Player {
+                follow: follow::Follow::default(),
                 pos: Vec2::new(x as f32, y as f32),
                 target: std::env::var_os("JX_MOVE_TEST").map(|_| Vec2::new(x as f32 + 320.0, y as f32 + 240.0)),
                 path: VecDeque::new(),
@@ -2326,6 +2457,7 @@ fn enter_game(
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct WarpQueries<'w, 's> {
+    modules: Res<'w, module::ModulesOn>,
     vres: Res<'w, virtual_res::VirtualRes>,
     npcs_q: Query<'w, 's, Entity, (With<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
     drops_q: Query<'w, 's, Entity, (With<GroundDropRoot>, Without<NpcMark>, Without<MapObjRoot>)>,
@@ -2359,7 +2491,8 @@ fn handle_warp(
     let (cam_x, cam_y) = snap_world_xy(x as f32, y as f32);
     if let Ok((mut p, mut pt)) = q.player.single_mut() {
         let prev_pos = p.pos;
-        let old_goal = p.path_goal;
+        let was_following = p.follow.cancel();
+        let old_goal = if was_following { None } else { p.path_goal };
         p.pos = new_pos;
         p.target = None;
         p.path.clear();
@@ -2411,7 +2544,9 @@ fn handle_warp(
         let (win_w, win_h) = q.vres.view_size();
         world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
         audio.play_map_music(wid);
-        let _ = net.tx.send("quests".into());
+        if q.modules.has(quest_ui::ID) {
+            let _ = net.tx.send("quests".into());
+        }
     }
     sync.last_npcs_rx = 0;
     sync.since_report = 10.0;
@@ -2627,18 +2762,126 @@ struct NavParams<'w, 's> {
     skill_tip_cache: Local<'s, skill_tooltip::SkillLevelCache>,
 }
 
-fn resolve_hud_coord_target(
+fn is_handled_in_game_ok(parts: &[&str]) -> bool {
+    parts.len() >= 2
+        && matches!(
+            parts[..2],
+            ["ok", "addexp"]
+                | ["ok", "addstat"]
+                | ["ok", "stats"]
+                | ["ok", "talk"]
+                | ["ok", "choose"]
+                | ["ok", "attack"]
+                | ["ok", "inv"]
+                | ["ok", "quests"]
+                | ["ok", "quest_tp"]
+                | ["ok", "ladder"]
+                | ["ok", "equip"]
+                | ["ok", "unequip"]
+                | ["ok", "dropitem"]
+                | ["ok", "revive"]
+                | ["ok", "cast"]
+                | ["ok", "box_open"]
+                | ["ok", "box_close"]
+                | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
+                | ["ok", "box_put"]
+                | ["ok", "box_take"]
+                | ["ok", "box_move"]
+                | ["ok", "box_equip"]
+                | ["ok", "bag_move"]
+                | ["ok", "bag_split"]
+                | ["ok", "sell"]
+                | ["ok", "sell_white"]
+                | ["ok", "box_split"]
+                | ["ok", "box_deposit"]
+                | ["ok", "box_withdraw"]
+                | ["ok", "shop_close"]
+                | ["ok", "dialog_close"]
+                | ["ok", "dlg_give"]
+                | ["ok", "dlg_give_cancel"]
+                | ["ok" | "fail", "dlg_number"]
+                | ["ok", "ktc_open"]
+                | ["ok", "use_portal"]
+                | ["ok", "datau_open"]
+                | ["ok", "datau_accept"]
+                | ["ok", "datau_complete"]
+                | ["ok", "datau_reward"]
+                | ["ok", "datau_cancel"]
+                | ["ok", "say"]
+                | ["ok", "chat_filter", ..]
+                | [
+                    "ok",
+                    "friend_list"
+                        | "friend_invite"
+                        | "friend_accept"
+                        | "friend_refuse"
+                        | "friend_delete"
+                        | "friend_group_add"
+                        | "friend_group_rename"
+                        | "friend_group_delete"
+                        | "friend_move"
+                        | "friend_invisible",
+                    ..
+                ]
+                | ["ok", "blacklist_add" | "blacklist_remove" | "enemy_delete", ..]
+                | [
+                    "ok",
+                    "trade"
+                        | "trade_accept"
+                        | "trade_decline"
+                        | "trade_cancel"
+                        | "trade_offer"
+                        | "trade_move"
+                ]
+                | [
+                    "ok",
+                    "trade_remove"
+                        | "trade_cash"
+                        | "trade_lock"
+                        | "trade_unlock"
+                        | "trade_confirm"
+                        | "trade_unconfirm"
+                ]
+        )
+}
+
+fn is_login_enter_ok(parts: &[&str], in_game: bool) -> bool {
+    parts.first() == Some(&"ok") && parts.len() >= 5 && !in_game && !is_handled_in_game_ok(parts)
+}
+
+fn resolve_hud_coord_targets(
     hx: i32,
     hy: i32,
+    start_pos: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
-) -> Vec2 {
+) -> (Vec2, Option<Vec2>) {
     let center = Vec2::new(hx as f32 * 256.0 + 128.0, hy as f32 * 512.0 + 256.0);
     let min_gx = (hx * 256).div_euclid(32);
     let max_gx = (hx * 256 + 255).div_euclid(32);
     let min_gy = (hy * 512).div_euclid(32);
     let max_gy = (hy * 512 + 511).div_euclid(32);
-    let mut best: Option<(f32, Vec2)> = None;
+
+    let walkable_neighbors = |gx: i32, gy: i32| -> usize {
+        let mut n = 0;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                if path_grid.map.is_walkable_cell(gx + dx, gy + dy, Some(&view.obstacles)) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    let mut best_open: Option<(f32, Vec2)> = None;
+    let mut best_any: Option<(f32, Vec2)> = None;
+    let mut near_open: Option<(f32, Vec2)> = None;
+    let mut near_any: Option<(f32, Vec2)> = None;
+
     for gx in min_gx..=max_gx {
         for gy in min_gy..=max_gy {
             if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
@@ -2650,13 +2893,67 @@ fn resolve_hud_coord_target(
             {
                 continue;
             }
-            let dist2 = pt.distance_squared(center);
-            if best.is_none_or(|(bd, _)| dist2 < bd) {
-                best = Some((dist2, pt));
+            let dist_center = pt.distance_squared(center);
+            let dist_start = pt.distance_squared(start_pos);
+            let is_open = walkable_neighbors(gx, gy) >= 4;
+            if is_open && best_open.is_none_or(|(bd, _)| dist_center < bd) {
+                best_open = Some((dist_center, pt));
+            }
+            if best_any.is_none_or(|(bd, _)| dist_center < bd) {
+                best_any = Some((dist_center, pt));
+            }
+            if is_open && near_open.is_none_or(|(bd, _)| dist_start < bd) {
+                near_open = Some((dist_start, pt));
+            }
+            if near_any.is_none_or(|(bd, _)| dist_start < bd) {
+                near_any = Some((dist_start, pt));
             }
         }
     }
-    best.map(|(_, pt)| pt).unwrap_or(center)
+
+    let primary = best_open
+        .or(best_any)
+        .map(|(_, pt)| pt)
+        .or_else(|| {
+            let cgx = (center.x / 32.0).floor() as i32;
+            let cgy = (center.y / 32.0).floor() as i32;
+            path_grid
+                .map
+                .nearest_walkable((cgx, cgy), 16, Some(&view.obstacles))
+                .map(|c| path_grid.map.cell_anchor(c, Some(&view.obstacles)))
+        })
+        .unwrap_or(center);
+
+    let fallback = near_open
+        .or(near_any)
+        .map(|(_, pt)| pt)
+        .filter(|pt| pt.distance_squared(primary) > 1.0)
+        .or_else(|| {
+            let cgx = (center.x / 32.0).floor() as i32;
+            let cgy = (center.y / 32.0).floor() as i32;
+            let mut best_ring: Option<(f32, Vec2)> = None;
+            for gx in (cgx - 16)..=(cgx + 16) {
+                for gy in (cgy - 16)..=(cgy + 16) {
+                    if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
+                        continue;
+                    }
+                    if walkable_neighbors(gx, gy) < 4 {
+                        continue;
+                    }
+                    let pt = path_grid.map.cell_anchor((gx, gy), Some(&view.obstacles));
+                    if pt.distance_squared(primary) <= 1.0 {
+                        continue;
+                    }
+                    let d = pt.distance_squared(start_pos);
+                    if best_ring.is_none_or(|(bd, _)| d < bd) {
+                        best_ring = Some((d, pt));
+                    }
+                }
+            }
+            best_ring.map(|(_, pt)| pt)
+        });
+
+    (primary, fallback)
 }
 
 fn apply_path_result(
@@ -2792,8 +3089,48 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
+    // Manual world actions take control back from follow mode.
+    let manual = (!ui_pointer.pointer_over_ui
+        && (mouse.just_pressed(MouseButton::Left) || mouse.just_pressed(MouseButton::Right)))
+        || actions.cast_skill.is_some()
+        || actions.trigger_jump
+        || actions.toggle_sit
+        || nav.minimap_state.pending_move_target.is_some()
+        || nav.minimap_state.pending_move_coord.is_some()
+        || (keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::ArrowDown)
+            || keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::ArrowRight)
+            || keys.just_pressed(KeyCode::Space)
+        || (!nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard()
+            && (hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)
+                || keys.just_pressed(KeyCode::KeyW) || keys.just_pressed(KeyCode::KeyA)
+                || keys.just_pressed(KeyCode::KeyS) || keys.just_pressed(KeyCode::KeyD))));
+    if manual && p.follow.cancel() {
+        p.target = None;
+        p.path.clear();
+        p.path_goal = None;
+        p.last_click_cell = None;
+        nav.path_grid.cancel_path_task();
+    }
+    if let Some(id) = nav.team.follow_request.take() {
+        if nav.remote.positions.contains_key(&id) && !nav.remote.dead.contains(&id) {
+            p.follow.start(id);
+            p.attack_target = None;
+            p.pvp_target = None;
+            p.talk_target = None;
+            p.pickup_target = None;
+            p.obj_target = None;
+            p.target = None;
+            p.path.clear();
+            p.path_goal = None;
+            p.last_click_cell = None;
+            p.sitting = false;
+            nav.path_grid.cancel_path_task();
+        }
+    }
+
     if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open || nav.shop.open || nav.dialog.open {
         f.hold_walking = false;
+        p.follow.cancel();
         p.moving = false;
         p.sitting = false;
         p.target = None;
@@ -2824,7 +3161,7 @@ fn walk(
         return;
     }
 
-    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
+    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard() && ui_pointer.active_modal.is_none();
 
     if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -2913,8 +3250,27 @@ fn walk(
     }
 
     if let Some((hx, hy)) = nav.minimap_state.pending_move_coord.take() {
-        let mt = resolve_hud_coord_target(hx, hy, &nav.path_grid, &view);
-        nav.minimap_state.pending_move_target = Some(mt);
+        let (mt, fallback) = resolve_hud_coord_targets(hx, hy, p.pos, &nav.path_grid, &view);
+        p.sitting = false;
+        p.attack_target = None;
+        p.talk_target = None;
+        p.pickup_target = None;
+        p.obj_target = None;
+        p.last_click_cell = None;
+        p.path_retries = 0;
+        if p.pos.distance(mt) > pathfind::LONG_PATH_DIST {
+            nav.path_grid
+                .spawn_long_path(p.pos, mt, view.obstacles.clone(), true);
+        } else {
+            nav.path_grid.cancel_path_task();
+            if !plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, false) {
+                if let Some(fb) = fallback {
+                    plan_path_to(&mut p, fb, &nav.path_grid, &view, &mut nav.chat, true);
+                } else {
+                    nav.chat.push_sys("Không tìm thấy đường đi tới vị trí này.");
+                }
+            }
+        }
     }
 
     if let Some(mt) = nav.minimap_state.pending_move_target.take() {
@@ -3062,7 +3418,9 @@ fn walk(
 
     if !nav.dialog.open && p.jump.is_none() {
         // With an item on the mouse the right button only lets go of it.
+        // Ignore right-clicks on letterbox bars where `cursor_screen` is `None`.
         let right_click = !ui_pointer.pointer_over_ui
+            && cursor_screen.is_some()
             && nav.inv.held.is_none()
             && mouse.just_pressed(MouseButton::Right);
         // Ctrl+right-click on another player opens the player menu instead of casting.
@@ -4124,6 +4482,34 @@ fn walk(
                     delta = step_along_target(&mut p, cur_speed, dt);
                 }
             }
+        } else if let Some(id) = p.follow.target() {
+            let target_pos = nav.remote.positions.get(&id).copied();
+            let dead = nav.remote.dead.contains(&id);
+            let pos = p.pos;
+            if let Some(goal) = p.follow.goal(pos, target_pos, dead) {
+                if nav.path_grid.map.scene_line_clear(pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(goal - pos, cur_speed, dt);
+                } else {
+                    let cell = pathfind::scene_to_cell(goal);
+                    if p.hold_replan_cd <= 0.0
+                        && ((p.target.is_none() && p.path.is_empty()) || p.last_click_cell != Some(cell))
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(cell);
+                        p.path_retries = 0;
+                        plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
+                    }
+                    delta = step_along_target(&mut p, cur_speed, dt);
+                }
+            } else {
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
+            }
         } else if p.target.is_some() {
             delta = step_along_target(&mut p, cur_speed, dt);
         }
@@ -4212,6 +4598,7 @@ fn apply_spr_frame(
     };
     if sprite.image != img {
         sprite.image = img;
+        sprite.custom_size = files::draw_size(f);
     }
     let (cx, cy) = spr.ref_spot();
     tf.translation = Vec3::new(
@@ -5291,10 +5678,14 @@ fn sync_ground_drops(
             if loot.active.contains_key(&d.id) {
                 continue;
             }
-            let img_opt = obj_cat
+            let sprite_opt = obj_cat
                 .images
                 .get(&d.obj_idx)
-                .and_then(|p| files.spr(p).and_then(|spr| cache.get_or_insert(&mut images, p, &spr, 0)));
+                .and_then(|p| {
+                    let spr = files.spr(p)?;
+                    let img = cache.get_or_insert(&mut images, p, &spr, 0)?;
+                    Some(Sprite { custom_size: files::draw_size(spr.frame(0)?), ..Sprite::from_image(img) })
+                });
             let base_color = drop_label_color(d.is_money, d.quality);
             let (sx, sy) = snap_world_xy(d.x as f32, d.y as f32);
             let e = commands
@@ -5308,9 +5699,9 @@ fn sync_ground_drops(
                     GroundDropRoot,
                 ))
                 .with_children(|parent| {
-                    if let Some(img) = img_opt {
+                    if let Some(sprite) = sprite_opt {
                         parent.spawn((
-                            Sprite::from_image(img),
+                            sprite,
                             bevy::sprite::Anchor::CENTER,
                             Transform::from_xyz(0.0, 6.0, 0.0),
                         ));
@@ -5610,8 +6001,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(MapObjs::default());
     world.insert_resource(GroundLoot::default());
     world.insert_resource(dialog_ui::DialogState::default());
-    world.insert_resource(quest_ui::QuestJournalState::default());
-    world.insert_resource(rank_ui::RankState::default());
+    let _ = world.try_run_schedule(module::LeaveGame);
     world.insert_resource(jx_features::WorldMapState::default());
     world.insert_resource(jx_features::ShopState::default());
     world.insert_resource(chat_ui::ChatState::default());
@@ -5621,6 +6011,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    world.insert_resource(tong_ui::TongState::default());
     world.insert_resource(friend_ui::FriendState::default());
     world.insert_resource(sysmsg_ui::SysMsgState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
@@ -5653,14 +6044,19 @@ fn return_to_login(world: &mut World) {
     audio.play_title_music();
 }
 
+/// Goes into the game with the first character, for screenshots and tests by script.
+fn auto_enter() -> bool {
+    std::env::var("JX_PHASE").as_deref() != Ok("select")
+        && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some())
+}
+
 fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
     f.frame += 1;
     if f.frame == 30 {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
-            f.auto_enter = std::env::var("JX_PHASE").as_deref() != Ok("select")
-                && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some());
+            f.auto_enter = auto_enter();
             pregame_ui::submit(&mut f, &net);
         }
     }
@@ -5677,7 +6073,7 @@ fn shot(
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_PHASE").as_deref() == Ok("select") {
         f.phase == char_ui::LoginPhase::CharSelect || (f.frame > 200 && f.notice.is_some())
-    } else if std::env::var("JX_AUTOLOGIN").is_ok() {
+    } else if f.local.is_some() || std::env::var("JX_AUTOLOGIN").is_ok() {
         f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
@@ -5692,7 +6088,8 @@ fn shot(
     if f.shot_at.is_some_and(|s| f.frame > s + 30) {
         exit.write(AppExit::Success);
     }
-    if f.frame > 1500 {
+    // A game for one player reads its world first.
+    if f.frame > if f.local.is_some() { 100_000 } else { 1500 } {
         exit.write(AppExit::Success);
     }
 }
@@ -6811,5 +7208,71 @@ mod tests {
         assert_eq!(npc_y.fract(), 0.0);
         assert_eq!((npc_x - cam_x).fract(), 0.0);
         assert_eq!((npc_y - cam_y).fract(), 0.0);
+    }
+
+    #[test]
+    fn ok_quest_tp_is_handled_in_game_and_never_hits_enter_fallback() {
+        let parts = ["ok", "quest_tp", "20", "113536", "198912"];
+        assert!(is_handled_in_game_ok(&parts));
+        assert!(!is_login_enter_ok(&parts, true));
+        assert!(!is_login_enter_ok(&parts, false));
+        let enter_parts = ["ok", "MyRole", "53", "51840", "101376"];
+        assert!(!is_handled_in_game_ok(&enter_parts));
+        assert!(is_login_enter_ok(&enter_parts, false));
+        assert!(!is_login_enter_ok(&enter_parts, true));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn tianren_recruiter_hud_coord_resolves_walkable_path_in_ba_lang_huyen() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/client/maps/luong_ho_khu/ba_lang_huyen");
+        if !dir.is_dir() {
+            return;
+        }
+        let mut grid = pathfind::PathGrid::default();
+        grid.map = pathfind::ObstacleMap::load_dir(&dir);
+        let view = world::MapView::default();
+        let start = Vec2::new(202.0 * 256.0 + 128.0, 198.0 * 512.0 + 256.0);
+        let (primary, fallback) = resolve_hud_coord_targets(202, 197, start, &grid, &view);
+        let ok_primary = grid
+            .map
+            .find_path_with_options(
+                start,
+                primary,
+                Some(&view.obstacles),
+                pathfind::SHORT_PATH_BUDGET,
+                10,
+                false,
+            )
+            .is_some();
+        let ok_fallback = fallback.is_some_and(|fb| {
+            grid.map
+                .find_path_with_options(
+                    start,
+                    fb,
+                    Some(&view.obstacles),
+                    pathfind::SHORT_PATH_BUDGET,
+                    10,
+                    false,
+                )
+                .is_some()
+        });
+        assert!(
+            ok_primary || ok_fallback,
+            "expected walkable path to Thiên Nhẫn Tử Sĩ (202, 197) from plaza (202, 198); primary={primary:?}, fallback={fallback:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod chat_event_tests {
+    use super::is_chat_event;
+
+    #[test]
+    fn forwards_plain_and_linked_chat_events() {
+        assert!(is_chat_event("chat near player hello"));
+        assert!(is_chat_event("chatlink near player 61.62.63"));
+        assert!(!is_chat_event("chatlink_fake near player text"));
     }
 }
