@@ -2014,6 +2014,7 @@ pub fn handle_p0_buttons_and_keys(
     mut p0: ResMut<P0State>,
     stats: Res<PlayerStats>,
     catalog: Res<SkillCatalog>,
+    activity: Option<Res<crate::activity_ui::ActivityUiState>>,
     mut inv: ResMut<InventoryState>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -2110,7 +2111,11 @@ pub fn handle_p0_buttons_and_keys(
     }
 
     // Hotkeys (disabled while typing in chat or the money box, or when a modal is active)
-    if !chat.typing && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
+    if !chat.typing
+        && !p0.blocks_keyboard()
+        && !activity.as_deref().is_some_and(|a| a.blocks_keyboard())
+        && ui_pointer.active_modal.is_none()
+    {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleAuto) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }

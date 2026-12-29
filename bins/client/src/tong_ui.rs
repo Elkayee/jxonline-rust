@@ -892,6 +892,7 @@ pub fn update_tong_ui(
     dialog: Res<crate::dialog_ui::DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
     p0: Res<crate::p0_ui::P0State>,
+    activity: Option<Res<crate::activity_ui::ActivityUiState>>,
     mut state: ResMut<TongState>,
     buttons: Query<(&Action, &ComputedNode, &UiGlobalTransform)>,
     rows: Query<(&Row, &ComputedNode, &UiGlobalTransform)>,
@@ -912,6 +913,7 @@ pub fn update_tong_ui(
         && !dialog.dead
         && !minimap.blocks_keyboard()
         && !p0.blocks_keyboard()
+        && !activity.as_deref().is_some_and(|a| a.blocks_keyboard())
         && pointer.active_modal.is_none();
     if requested || toggle_requested {
         if state.open {

@@ -1252,6 +1252,7 @@ pub fn update_chat_ui(
     dialog: Res<DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
     p0: Res<crate::p0_ui::P0State>,
+    activity: Option<Res<crate::activity_ui::ActivityUiState>>,
     net: Res<Net>,
     audio: Res<Audio>,
     res: ChatUiRes,
@@ -1420,6 +1421,7 @@ pub fn update_chat_ui(
         || minimap.blocks_keyboard()
         || p0.blocks_keyboard()
         || friend.blocks_keyboard()
+        || activity.as_deref().is_some_and(|a| a.blocks_keyboard())
         || ui_pointer.active_modal.is_some()
     {
         kb.clear();

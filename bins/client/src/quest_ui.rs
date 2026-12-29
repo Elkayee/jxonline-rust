@@ -1095,6 +1095,7 @@ fn update_quest_input(
     f: Res<Form>,
     dialog: Res<DialogState>,
     mut minimap: ResMut<MinimapState>,
+    activity: Option<Res<crate::activity_ui::ActivityUiState>>,
     mut chat: ResMut<crate::chat_ui::ChatState>,
     mut actions: ResMut<HudActions>,
     mut state: ResMut<QuestJournalState>,
@@ -1113,7 +1114,10 @@ fn update_quest_input(
         return;
     }
 
-    let allow_keys = !chat.typing && !minimap.blocks_keyboard() && ui_pointer.active_modal.is_none();
+    let allow_keys = !chat.typing
+        && !minimap.blocks_keyboard()
+        && !activity.as_deref().is_some_and(|a| a.blocks_keyboard())
+        && ui_pointer.active_modal.is_none();
     if (allow_keys && hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleQuests)) || std::mem::take(&mut actions.toggle_quests) {
         state.open = !state.open;
         if state.open {

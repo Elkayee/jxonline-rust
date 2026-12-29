@@ -4,6 +4,7 @@
 //! JX_WINDOW=800x600 (window instead of full screen),
 //! JX_PHASE=start|server|login|select (screen to photograph).
 
+mod activity_ui;
 mod audio;
 mod bag_layout;
 mod bitmap_font;
@@ -1240,6 +1241,7 @@ fn spawn_net_reader(
                         || l.starts_with("note ")
                         || l.starts_with("companion_")
                         || l == "quests_end"
+                        || l.starts_with("act_")
                         || l.starts_with("ladder")
                         || l.starts_with("hit ")
                         || l.starts_with("miss ")
@@ -2017,6 +2019,8 @@ fn network(
             && !msg.starts_with("pleave ")
             && msg != "ok inv"
             && msg != "ok quests"
+            && msg != "ok activity_schedule"
+            && msg != "ok activity_lookup"
         {
             info!("server: {msg}");
         }
@@ -2803,6 +2807,7 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "attack"]
                 | ["ok", "inv"]
                 | ["ok", "quests"]
+                | ["ok", "activity_schedule" | "activity_lookup"]
                 | ["ok", "quest_tp"]
                 | ["ok", "ladder"]
                 | ["ok", "equip"]

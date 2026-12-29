@@ -35,7 +35,7 @@ impl UiLayer {
     pub const DOCK_RIGHT: i32 = 21;
     pub const DOCK_RIGHT_AUX: i32 = 22;
     /// The front one of the movable windows (`window_drag`), which take the layers from `DOCK_LEFT`.
-    pub const DOCK_FRONT: i32 = 33;
+    pub const DOCK_FRONT: i32 = 34;
     pub const SHOP_CONFIRM: i32 = 35;
     pub const RANK: i32 = 36;
     pub const POPUP: i32 = 38;
@@ -94,6 +94,8 @@ pub enum UiSurfaceKind {
     SysMsgConfirm,
     NearbyPanel,
     RankPanel,
+    ActivityBtn,
+    ActivityPanel,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -626,6 +628,7 @@ pub struct EscapeParams<'w> {
     team: ResMut<'w, crate::team_ui::TeamState>,
     tong: ResMut<'w, crate::tong_ui::TongState>,
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
+    activity: Option<ResMut<'w, crate::activity_ui::ActivityUiState>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -648,7 +651,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.team.panel_open
         || p.tong.open
         || p.team.nearby_open
-        || p.rank.as_ref().is_some_and(|rank| rank.open);
+        || p.rank.as_ref().is_some_and(|rank| rank.open)
+        || p.activity.as_ref().is_some_and(|act| act.open);
     if !any_open {
         return false;
     }
@@ -690,6 +694,9 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.team.nearby_open = false;
     if let Some(rank) = &mut p.rank {
         rank.open = false;
+    }
+    if let Some(activity) = &mut p.activity {
+        activity.close();
     }
     true
 }
@@ -757,7 +764,10 @@ pub fn handle_escape_key(
         return;
     }
     // The minimap coordinate input unfocuses itself and blocks the keyboard for that frame.
-    if p.minimap.blocks_keyboard() || p.dialog.dead {
+    if p.minimap.blocks_keyboard()
+        || p.activity.as_ref().is_some_and(|a| a.blocks_keyboard())
+        || p.dialog.dead
+    {
         return;
     }
     if p.team.menu.is_some() {
@@ -996,6 +1006,7 @@ mod tests {
         world.init_resource::<crate::friend_ui::FriendState>();
         world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
+        world.init_resource::<crate::activity_ui::ActivityUiState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
         (world, schedule, sent)
@@ -1056,6 +1067,7 @@ mod tests {
         world.resource_mut::<QuestJournalState>().open = true;
         world.resource_mut::<crate::team_ui::TeamState>().panel_open = true;
         world.resource_mut::<crate::rank_ui::RankState>().open = true;
+        world.resource_mut::<crate::activity_ui::ActivityUiState>().open = true;
 
         press_esc(&mut world, &mut schedule);
         let ui = world.resource::<InGameUiState>();
@@ -1067,6 +1079,7 @@ mod tests {
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<crate::team_ui::TeamState>().panel_open);
         assert!(!world.resource::<crate::rank_ui::RankState>().open);
+        assert!(!world.resource::<crate::activity_ui::ActivityUiState>().open);
         let mut cmds: Vec<String> = sent.try_iter().collect();
         cmds.sort();
         assert_eq!(cmds, ["box_close", "dialog_close", "shop_close"], "the server knows that all are closed");
@@ -1081,7 +1094,7 @@ mod tests {
     /// Each window alone keeps the menu closed, so none is missing from the list.
     #[test]
     fn esc_with_any_single_window_open_does_not_open_the_menu() {
-        let open: [(&str, fn(&mut World)); 12] = [
+        let open: [(&str, fn(&mut World)); 13] = [
             ("bag", |w| w.resource_mut::<InGameUiState>().inventory_open = true),
             ("status", |w| w.resource_mut::<InGameUiState>().status_open = true),
             ("skills", |w| w.resource_mut::<InGameUiState>().skills_open = true),
@@ -1094,6 +1107,7 @@ mod tests {
             ("quests", |w| w.resource_mut::<QuestJournalState>().open = true),
             ("ranking", |w| w.resource_mut::<crate::rank_ui::RankState>().open = true),
             ("party", |w| w.resource_mut::<crate::team_ui::TeamState>().panel_open = true),
+            ("activity", |w| w.resource_mut::<crate::activity_ui::ActivityUiState>().open = true),
         ];
         for (name, open) in open {
             let (mut world, mut schedule, _sent) = esc_world();

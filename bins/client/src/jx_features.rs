@@ -498,6 +498,7 @@ pub fn update_world_map(
     dialog: Res<DialogState>,
     chat: Res<ChatState>,
     minimap: Res<crate::minimap::MinimapState>,
+    activity: Option<Res<crate::activity_ui::ActivityUiState>>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut wm: ResMut<WorldMapState>,
@@ -510,7 +511,12 @@ pub fn update_world_map(
     if let Some((wid, _, _)) = f.spawn {
         wm.current_world = wid;
     }
-    if !chat.typing && !minimap.blocks_keyboard() && !dialog.open && ui_pointer.active_modal.is_none() {
+    if !chat.typing
+        && !minimap.blocks_keyboard()
+        && !activity.as_deref().is_some_and(|a| a.blocks_keyboard())
+        && !dialog.open
+        && ui_pointer.active_modal.is_none()
+    {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleWorldMap) {
             wm.open = !wm.open;
             wm.cave = false;
@@ -2360,13 +2366,19 @@ pub fn update_shop_confirm_ui(
 #[derive(Component)]
 pub struct HorseAura;
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HorseKeyGuards<'w> {
+    dialog: Res<'w, DialogState>,
+    chat: Res<'w, ChatState>,
+    minimap: Res<'w, crate::minimap::MinimapState>,
+    p0: Res<'w, crate::p0_ui::P0State>,
+    activity: Option<Res<'w, crate::activity_ui::ActivityUiState>>,
+}
+
 pub fn handle_horse_and_potions(
     f: Res<Form>,
     hotkeys: crate::hotkeys::Hotkeys,
-    dialog: Res<DialogState>,
-    chat: Res<ChatState>,
-    minimap: Res<crate::minimap::MinimapState>,
-    p0: Res<crate::p0_ui::P0State>,
+    guards: HorseKeyGuards,
     ui_state: Res<InGameUiState>,
     inv: Res<crate::inv_ui::InventoryState>,
     magics: Res<MagicItemCatalog>,
@@ -2378,6 +2390,7 @@ pub fn handle_horse_and_potions(
     player_q: Query<&Player>,
     mut auto_mounted: Local<bool>,
 ) {
+    let HorseKeyGuards { dialog, chat, minimap, p0, activity } = guards;
     if !f.in_game {
         return;
     }
@@ -2387,7 +2400,12 @@ pub fn handle_horse_and_potions(
     }
     if dialog.dead || stats.hp <= 0 {
         actions.use_potion = None;
-    } else if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !dialog.open {
+    } else if !chat.typing
+        && !minimap.blocks_keyboard()
+        && !p0.blocks_keyboard()
+        && !activity.as_deref().is_some_and(|a| a.blocks_keyboard())
+        && !dialog.open
+    {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleHorse)
             || std::mem::take(&mut actions.toggle_horse)
         {
