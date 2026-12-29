@@ -1549,7 +1549,7 @@ pub fn sync_chat_ui(
                                         ));
                                     }
                                     ChatSegment::Item(item) => {
-                                        let color = crate::item_hover::chat_item_color(&item.item);
+                                        let color = crate::ui::item_hover::chat_item_color(&item.item);
                                         commands.spawn((
                                             Node { flex_shrink: 0.0, ..default() },
                                             BitmapText { text: format!("[{}]", item.item.name), size: FONT, color, border: border_color, ..default() },

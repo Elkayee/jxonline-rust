@@ -15,7 +15,7 @@ use crate::bag_layout::{
     TAB_FONT, TAB_TEXT_RGB, TITLE_IMG, TITLE_LEFT, TITLE_TOP,
 };
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
-use crate::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN, CELL_REFUSED};
+use crate::ui::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN, CELL_REFUSED};
 use crate::p0_ui::P0State;
 use crate::ui_manager::{
     UiLayer, UiPointerState, UiSurface, UiSurfaceKind,
@@ -1499,7 +1499,7 @@ mod tests {
     use super::*;
 
     fn tip_has(item: &ClientItem, text: &str) -> bool {
-        crate::item_hover::item_lines(item, None, None, &PlayerStats::default(), false).iter().any(|l| l.text == text)
+        crate::ui::item_hover::item_lines(item, None, None, &PlayerStats::default(), false).iter().any(|l| l.text == text)
     }
 
     #[test]
@@ -1769,7 +1769,7 @@ mod tests {
             world.resource_mut::<PlayerStats>().level = level;
             world.resource_mut::<InventoryState>().hovered = hovered;
             world.run_system_once(sync_inventory_ui).expect("draw the windows");
-            [worn, in_bag].map(|e| world.get::<ItemFace>(e).unwrap().back == crate::item_hover::CELL_NOT_USEABLE)
+            [worn, in_bag].map(|e| world.get::<ItemFace>(e).unwrap().back == crate::ui::item_hover::CELL_NOT_USEABLE)
         };
         assert_eq!(red(0, None), [true, true]);
         assert_eq!(red(0, Some(InvSlotRef::Equip(2))), [false, true], "the mouse comes first");

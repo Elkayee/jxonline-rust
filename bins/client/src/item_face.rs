@@ -10,7 +10,7 @@ use bevy::ui::{AngularColorStop, BorderGradient, ConicGradient, Gradient, Interp
 use crate::bag_layout::SCALE;
 use crate::hud_ui::PlayerStats;
 use crate::inv_ui::ClientItem;
-use crate::item_hover::{is_not_useable, CELL_MOUSE_OVER, CELL_NORMAL, CELL_NOT_USEABLE};
+use crate::ui::item_hover::{is_not_useable, CELL_MOUSE_OVER, CELL_NORMAL, CELL_NOT_USEABLE};
 
 /// `UnitBorder=2` of the item grids. An equipment slot has no such border.
 pub const GRID_INSET: f32 = 2.0;

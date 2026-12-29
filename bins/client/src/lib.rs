@@ -25,7 +25,6 @@ mod hotkeys;
 mod hud_ui;
 mod inv_ui;
 mod item_face;
-mod item_hover;
 mod jx_features;
 mod ktc_ui;
 mod minimap;
@@ -1010,7 +1009,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         .in_set(ClientSet::Input),
                     (
                         ui_manager::enforce_window_exclusivity,
-                        item_hover::release_held_item,
+                        ui::item_hover::release_held_item,
                         p0_ui::tick_auto_play,
                         walk,
                         send_actions,
@@ -1038,8 +1037,8 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             inv_ui::sync_inventory_ui,
                             store_box_ui::sync_store_box,
                             ktc_ui::sync_ktc,
-                            item_hover::sync_carried_item,
-                            item_hover::sync_item_hover,
+                            ui::item_hover::sync_carried_item,
+                            ui::item_hover::sync_item_hover,
                         )
                             .chain(),
                         (
@@ -1144,7 +1143,7 @@ fn setup(
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
     commands.insert_resource(hud_ui::MagicItemCatalog::load(&files));
-    commands.insert_resource(item_hover::ItemStories::load(&files));
+    commands.insert_resource(ui::item_hover::ItemStories::load(&files));
     commands.insert_resource(skill_tooltip::SkillTexts::load(&files));
     commands.insert_resource(shop_catalog);
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
@@ -2364,7 +2363,7 @@ fn enter_game(
     inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
     store_box_ui::spawn_store_box(&mut commands, &files, &mut images);
     ktc_ui::spawn_ktc_ui(&mut commands, &files, &mut images);
-    item_hover::spawn_item_hover(&mut commands);
+    ui::item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
     commands.run_schedule(module::EnterGame);

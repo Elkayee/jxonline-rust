@@ -2,6 +2,8 @@
 //! Each section is an element: Left/Top/Width/Height, Image=*.spr, and for
 //! buttons Up/Down/Over frame numbers (CheckBox=1 toggles).
 
+pub mod item_hover;
+
 use std::collections::HashMap;
 
 use bevy::prelude::*;

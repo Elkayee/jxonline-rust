@@ -17,7 +17,7 @@ use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
 use crate::inv_ui::{rgb, spawn_ini_text, stack_text, sync_item_icon, ClientItem, HeldItem, HeldOrigin, InvSlotRef, InventoryState};
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
-use crate::item_hover::{CELL_PUT_DOWN, CELL_REFUSED};
+use crate::ui::item_hover::{CELL_PUT_DOWN, CELL_REFUSED};
 use crate::module::{add_lines, ClientSet, EnterGame, ModuleLines, ServerLine};
 use crate::p0_ui::P0State;
 use crate::rich_text::{self, RichLine, Slider, SliderPart};

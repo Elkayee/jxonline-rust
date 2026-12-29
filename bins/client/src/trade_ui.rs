@@ -17,7 +17,7 @@ use crate::inv_ui::{
     HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W,
 };
 use crate::item_face::{item_back, item_glow, ItemFace};
-use crate::item_hover::DropPreview;
+use crate::ui::item_hover::DropPreview;
 use crate::module::{add_lines, ClientSet, EnterGame, ModuleLines, ServerLine};
 use crate::p0_ui::{P0State, SplitPrompt};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};

@@ -16,7 +16,7 @@ use crate::inv_ui::{
     sync_item_icon, HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W, BAG_TABS,
 };
 use crate::item_face::{item_back, item_glow, ItemFace};
-use crate::item_hover::{
+use crate::ui::item_hover::{
     popup_position, put_down_cell, DropPreview,
 };
 use crate::p0_ui::{P0State, SplitPrompt};
@@ -670,7 +670,7 @@ mod tests {
             (p0.box_items[0].genre, p0.box_items[0].req_level) = (0, 5);
         }
         let red = |world: &mut World| {
-            world.query::<(&BoxTile, &ItemFace)>().iter(world).filter(|(_, f)| f.back == crate::item_hover::CELL_NOT_USEABLE).count()
+            world.query::<(&BoxTile, &ItemFace)>().iter(world).filter(|(_, f)| f.back == crate::ui::item_hover::CELL_NOT_USEABLE).count()
         };
         world.resource_mut::<PlayerStats>().level = 4;
         sync.run(&mut world);

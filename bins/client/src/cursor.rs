@@ -6,7 +6,7 @@ use bevy::window::{CursorIcon, CursorOptions, CustomCursor, CustomCursorImage, P
 use crate::files::Files;
 use crate::hud_ui::PlayerStats;
 use crate::inv_ui::InventoryState;
-use crate::item_hover::is_carrying_item;
+use crate::ui::item_hover::is_carrying_item;
 use crate::jx_features::ShopState;
 use crate::p0_ui::P0State;
 use crate::ui_manager::{UiPointerState, UiSurfaceKind};
