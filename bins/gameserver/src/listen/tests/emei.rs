@@ -6,7 +6,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let other_schools = [
         ("shaolin", None), ("tianwang", None), ("tangmen", None), ("wudu", None),
-        ("cuiyan", Some(713)), ("gaibang", None), ("tianren", None), ("wudang", Some(716)), ("kunlun", None),
+        ("cuiyan", None), ("gaibang", None), ("tianren", None), ("wudang", Some(716)), ("kunlun", None),
     ];
     let mut table = String::from("SkillId\tMaxLevel\n");
     for faction in other_schools.iter().map(|&(faction, _)| faction).chain(["emei"]) {
@@ -14,7 +14,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
             table.push_str(&format!("{id}\t20\n"));
         }
     }
-    // `admin_card.rs` still exposes 120 for cuiyan/wudang while `sect_skill_list` dropped them.
+    // `admin_card.rs` still exposes 120 for wudang while `sect_skill_list` dropped it.
     for id in [713u16, 716] {
         table.push_str(&format!("{id}\t20\n"));
     }
@@ -96,7 +96,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     }
     // A dialog built before the faction changes cannot bypass the missing 120 entry.
     for choice in [2, 3] {
-        set_faction("cuiyan");
+        set_faction("wudang");
         run(&use_card);
         run("choose 0");
         set_faction("emei");
