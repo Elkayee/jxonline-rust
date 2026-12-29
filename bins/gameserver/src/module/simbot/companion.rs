@@ -264,6 +264,9 @@ fn build_custom_companion(
         }
         // Grant the full level-based pool of free skill points: (level - 1).
         role.stats.skill_points = (role.stats.level - 1).max(0);
+        // SHXT level-90 skills default to max level when companion level >= 90
+        // (they are proficiency/exp-based and do not consume skill_points).
+        max_default_90_skills(&mut role, &world.player_tables);
     }
 
     super::birth::dress(&mut role, world, None, None, bot_id);
@@ -279,6 +282,37 @@ fn build_custom_companion(
     role.is_simbot = true;
     let _ = world.next_uid.load(Ordering::Relaxed);
     role
+}
+
+fn is_default_90_skill(req: i32, is_exp_skill: bool) -> bool {
+    req == MAX_SHXT_SKILL_REQ || (req >= 80 && req <= MAX_SHXT_SKILL_REQ && is_exp_skill)
+}
+
+/// Set SHXT level-90/9x skills (`req_level == 90`, or `req_level >= 80` with `is_exp_skill`)
+/// to their max level by default once the companion reaches level 90+.
+/// Does not consume `skill_points`.
+fn max_default_90_skills(role: &mut Role, tables: &crate::player::PlayerTables) {
+    if role.stats.level < MAX_SHXT_SKILL_REQ {
+        return;
+    }
+    let to_max: Vec<(u16, i32)> = role
+        .stats
+        .skills
+        .iter()
+        .filter_map(|sk| {
+            let def = tables.skill_def(sk.id)?;
+            let (req, max) = tables.skill_limits(sk.id);
+            let max_lv = max.max(1);
+            if is_default_90_skill(req, def.is_exp_skill) && sk.level < max_lv {
+                Some((sk.id, max_lv))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, max_lv) in to_max {
+        role.stats.learn_magic(id, max_lv);
+    }
 }
 
 fn random_companion_name(world: &World, bot_id: u32) -> String {
@@ -875,6 +909,7 @@ fn cmd_set_level(world: &World, caller_acct: &str, args: &[&str]) -> String {
             return "fail companion_not_found\n".into();
         };
         role.stats.set_level(new_lv, &world.player_tables);
+        max_default_90_skills(role, &world.player_tables);
         role.stats.recalc_equip_bonuses(&world.player_tables);
         role.stats.life = role.stats.life_max;
         role.stats.mana = role.stats.mana_max;
@@ -1436,7 +1471,51 @@ mod tests {
         let clamped = cmd_set_level(&world, "player1", &["1", "250"]);
         assert!(clamped.contains("ok simbot_set_level 1 200"), "{clamped}");
         let key = format!("{BOT_ACCOUNT_PREFIX}1");
-        assert_eq!(world.accounts.lock().unwrap().get(&key).unwrap().role.as_ref().unwrap().stats.level, 200);
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(&key).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.level, 200);
+        let skills90: Vec<_> = role
+            .stats
+            .skills
+            .iter()
+            .filter(|sk| {
+                world.player_tables.skill_def(sk.id).is_some_and(|def| {
+                    is_default_90_skill(world.player_tables.skill_limits(sk.id).0, def.is_exp_skill)
+                })
+            })
+            .collect();
+        assert!(!skills90.is_empty(), "wudang should have level-90/9x skills");
+        for sk in skills90 {
+            let max_lv = world.player_tables.skill_limits(sk.id).1.max(1);
+            assert_eq!(sk.level, max_lv, "skill {} should be maxed after leveling to 200", sk.id);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn recruit_level_90_maxes_90_skills_without_spending_points() {
+        let world = test_world();
+        let rec = cmd_recruit(&world, "player1", &["wudang", "90"]);
+        assert!(rec.contains("ok simbot_recruit 1"), "{rec}");
+        let key = format!("{BOT_ACCOUNT_PREFIX}1");
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(&key).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.skill_points, 89, "90 skills must not consume skill_points");
+        let skills90: Vec<_> = role
+            .stats
+            .skills
+            .iter()
+            .filter(|sk| {
+                world.player_tables.skill_def(sk.id).is_some_and(|def| {
+                    is_default_90_skill(world.player_tables.skill_limits(sk.id).0, def.is_exp_skill)
+                })
+            })
+            .collect();
+        assert!(!skills90.is_empty(), "wudang should have level-90/9x skills");
+        for sk in skills90 {
+            let max_lv = world.player_tables.skill_limits(sk.id).1.max(1);
+            assert_eq!(sk.level, max_lv, "skill {} should default to max level {}", sk.id, max_lv);
+        }
     }
 
     #[test]
