@@ -68,6 +68,7 @@ pub fn handle_command(world: &World, call: &Call) -> Option<String> {
         "simbot_toggle" => Some(cmd_toggle(world, call.account, call.args)),
         "simbot_delete" => Some(cmd_delete(world, call.account, call.args)),
         "simbot_summon" => Some(cmd_summon(world, call.account)),
+        "simbot_order" => Some(cmd_order(world, call.account, call.args)),
         "simbot_addstat" => Some(cmd_addstat(world, call.args)),
         "simbot_addskill" => Some(cmd_addskill(world, call.args, false)),
         "simbot_addskill_fill" => Some(cmd_addskill(world, call.args, true)),
@@ -555,17 +556,139 @@ fn cmd_delete(world: &World, caller_acct: &str, args: &[&str]) -> String {
     out
 }
 
-fn cmd_summon(world: &World, caller_acct: &str) -> String {
-    let caller_pos = world
+fn max_bots_for_lead_level(lead_level: i32) -> usize {
+    match lead_level {
+        27.. => 7,
+        19..=26 => 6,
+        12..=18 => 5,
+        6..=11 => 4,
+        1..=5 => 3,
+        _ => 0,
+    }
+}
+
+fn required_lead_level_for_bots(desired_bots: usize) -> i32 {
+    match desired_bots {
+        0..=3 => 1,
+        4 => 6,
+        5 => 12,
+        6 => 19,
+        _ => 27,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SquadOrders {
+    pub follow: bool,
+    pub attack: bool,
+    pub stay_anchor: Option<(i32, i32, i32)>,
+}
+
+impl Default for SquadOrders {
+    fn default() -> Self {
+        Self {
+            follow: true,
+            attack: true,
+            stay_anchor: None,
+        }
+    }
+}
+
+fn orders_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, SquadOrders>> {
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, SquadOrders>>,
+    > = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn orders_for_owner(owner: &str) -> SquadOrders {
+    orders_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(owner)
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn orders_for_team(world: &World, team_id: u32) -> SquadOrders {
+    if team_id == 0 {
+        return SquadOrders::default();
+    }
+    let owner = world
+        .accounts
+        .lock()
+        .expect("accounts")
+        .iter()
+        .find_map(|(acct, a)| {
+            let r = a.role.as_ref()?;
+            (!r.is_simbot && r.team_id == team_id).then_some(acct.clone())
+        });
+    owner.map(|o| orders_for_owner(&o)).unwrap_or_default()
+}
+
+fn reset_orders(owner: &str) {
+    orders_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(owner.to_string(), SquadOrders::default());
+}
+
+fn cmd_order(world: &World, caller_acct: &str, args: &[&str]) -> String {
+    let Some(cmd) = args.first().map(|s| s.to_ascii_lowercase()) else {
+        return "fail simbot_order <follow|stay|attack|hold>\n".into();
+    };
+    let pos = world
         .accounts
         .lock()
         .expect("accounts")
         .get(caller_acct)
         .and_then(|a| a.role.as_ref())
         .map(|r| (r.world, r.x, r.y));
-    let Some((cw, cx, cy)) = caller_pos else {
+    let mut map = orders_map().lock().unwrap_or_else(|e| e.into_inner());
+    let ord = map.entry(caller_acct.to_string()).or_default();
+    let label = match cmd.as_str() {
+        "follow" => {
+            ord.follow = true;
+            ord.stay_anchor = None;
+            "Theo tôi"
+        }
+        "stay" => {
+            ord.follow = false;
+            ord.stay_anchor = pos;
+            "Đứng yên"
+        }
+        "attack" => {
+            ord.attack = true;
+            "Đánh"
+        }
+        "hold" => {
+            ord.attack = false;
+            "Không đánh"
+        }
+        _ => return "fail simbot_order <follow|stay|attack|hold>\n".into(),
+    };
+    format!(
+        "companion_order {} {}\ncompanion_msg Lệnh đội: {label}.\nok simbot_order {cmd}\n",
+        if ord.follow { "follow" } else { "stay" },
+        if ord.attack { "attack" } else { "hold" }
+    )
+}
+
+fn cmd_summon(world: &World, caller_acct: &str) -> String {
+    let caller_info = world
+        .accounts
+        .lock()
+        .expect("accounts")
+        .get(caller_acct)
+        .and_then(|a| a.role.as_ref())
+        .map(|r| (r.world, r.x, r.y, r.stats.faction.clone(), r.stats.lead_level));
+    let Some((cw, cx, cy, faction, lead_level)) = caller_info else {
         return "fail enter first\n".into();
     };
+    if faction.is_empty() {
+        return "companion_msg Bạn chưa vào môn phái nên chưa thể triệu hồi đồng đội có phái.\nfail no_faction\n".into();
+    }
+    reset_orders(caller_acct);
     let custom_ids: Vec<u32> = match lock_host(world).as_ref() {
         Some(h) => h
             .snapshot
@@ -576,6 +699,8 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
             .collect(),
         None => Vec::new(),
     };
+    let total_custom = custom_ids.len();
+    let max_by_lead = max_bots_for_lead_level(lead_level).min(crate::team::MAX_TEAM_MEMBER);
     let (my_team_id, mut others) = caller_team_info(world, caller_acct);
     let mut joined = 0usize;
     let mut moved = 0usize;
@@ -588,7 +713,7 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
             };
             let in_p = my_team_id != 0 && bot.team_id == my_team_id;
             let ow = bot.world;
-            if in_p || others < crate::team::MAX_TEAM_MEMBER {
+            if in_p || others < max_by_lead {
                 let off_x = ((idx as i32 % 4) - 1) * 48;
                 let off_y = ((idx as i32 / 4) + 1) * 48;
                 bot.world = cw;
@@ -599,20 +724,27 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
             }
             (in_p, ow)
         };
-        if old_world != cw && (in_party || others < crate::team::MAX_TEAM_MEMBER) {
+        if old_world != cw && (in_party || others < max_by_lead) {
             let hash = crate::team::fnv1a(&key);
             crate::listen::push_to_world_others(world, &key, old_world, &format!("pleave {hash}\n"));
         }
-        if !in_party && others < crate::team::MAX_TEAM_MEMBER {
+        if !in_party && others < max_by_lead {
             if invite_companion(world, caller_acct, &key) {
                 others += 1;
                 joined += 1;
             }
         }
     }
-    let mut out = format!(
-        "companion_msg Đã triệu hồi {moved} đồng đội (thêm mới {joined} vào tổ đội).\n"
-    );
+    let mut out = if total_custom > max_by_lead {
+        let req = required_lead_level_for_bots(total_custom);
+        format!(
+            "companion_msg Đã triệu hồi {moved} đồng đội (thêm mới {joined}). Cấp lãnh đạo {lead_level} chỉ gọi được {max_by_lead} bot; cần cấp {req} để gọi {total_custom} bot.\n"
+        )
+    } else {
+        format!(
+            "companion_msg Đã triệu hồi {moved} đồng đội (thêm mới {joined} vào tổ đội).\n"
+        )
+    };
     out.push_str(&cmd_list(world, caller_acct));
     out.push_str(&format!("ok simbot_summon {joined}\n"));
     out
@@ -795,10 +927,17 @@ pub fn sync_custom_companions_to_leader(world: &World) {
     let moves: Vec<(String, i32, i32, i32, i32)> = {
         let accounts = world.accounts.lock().expect("accounts");
         let leaders: std::collections::HashMap<u32, (i32, i32, i32)> = accounts
-            .values()
-            .filter_map(|a| a.role.as_ref())
-            .filter(|r| !r.is_simbot && r.team_id != 0)
-            .map(|r| (r.team_id, (r.world, r.x, r.y)))
+            .iter()
+            .filter_map(|(acct, a)| {
+                let r = a.role.as_ref()?;
+                if r.is_simbot || r.team_id == 0 {
+                    return None;
+                }
+                if !orders_for_owner(acct).follow {
+                    return None;
+                }
+                Some((r.team_id, (r.world, r.x, r.y)))
+            })
             .collect();
         accounts
             .iter()
@@ -1110,6 +1249,7 @@ mod tests {
         );
         leader.stats.camp = 1;
         leader.stats.cur_camp = 1;
+        leader.stats.faction = "wudang".into();
         leader.stats.lead_level = 50;
         world.accounts.lock().unwrap().insert(
             "player1".into(),
@@ -1178,5 +1318,34 @@ mod tests {
         world.accounts.lock().unwrap().remove(&key);
         host.reconcile_online(&world, 0);
         assert!(world.accounts.lock().unwrap().contains_key(&key));
+    }
+
+    #[test]
+    fn squad_orders_and_lead_level_caps_work() {
+        assert_eq!(max_bots_for_lead_level(1), 3);
+        assert_eq!(max_bots_for_lead_level(6), 4);
+        assert_eq!(max_bots_for_lead_level(12), 5);
+        assert_eq!(max_bots_for_lead_level(19), 6);
+        assert_eq!(max_bots_for_lead_level(27), 7);
+        assert_eq!(required_lead_level_for_bots(6), 19);
+
+        let world = test_world();
+        let stay = cmd_order(&world, "player_ord", &["stay"]);
+        assert!(stay.contains("companion_order stay attack"), "{stay}");
+        assert!(!orders_for_owner("player_ord").follow);
+        assert!(orders_for_owner("player_ord").attack);
+
+        let hold = cmd_order(&world, "player_ord", &["hold"]);
+        assert!(hold.contains("companion_order stay hold"), "{hold}");
+        assert!(!orders_for_owner("player_ord").attack);
+
+        let follow = cmd_order(&world, "player_ord", &["follow"]);
+        assert!(follow.contains("companion_order follow hold"), "{follow}");
+        assert!(orders_for_owner("player_ord").follow);
+
+        let attack = cmd_order(&world, "player_ord", &["attack"]);
+        assert!(attack.contains("companion_order follow attack"), "{attack}");
+        assert!(orders_for_owner("player_ord").attack);
+        assert!(cmd_order(&world, "player_ord", &["bogus"]).starts_with("fail "));
     }
 }

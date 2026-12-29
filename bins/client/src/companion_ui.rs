@@ -102,6 +102,8 @@ pub struct CompanionState {
     pub exit_requested: bool,
     pub comp_scroll: usize,
     pub status_msg: String,
+    pub order_follow: bool,
+    pub order_attack: bool,
     home_role: Option<String>,
     pending_bind_switch: Option<Option<String>>,
     incoming_view: Option<CompanionViewSnapshot>,
@@ -133,6 +135,8 @@ impl Default for CompanionState {
             exit_requested: false,
             comp_scroll: 0,
             status_msg: "Chọn đồng đội để điều khiển.".into(),
+            order_follow: true,
+            order_attack: true,
             home_role: None,
             pending_bind_switch: None,
             incoming_view: None,
@@ -309,6 +313,14 @@ impl CompanionState {
             self.status_msg = msg.to_string();
             return true;
         }
+        if let Some(rest) = line.strip_prefix("companion_order ") {
+            let mut it = rest.split_whitespace();
+            if let (Some(mv), Some(cb)) = (it.next(), it.next()) {
+                self.order_follow = mv == "follow";
+                self.order_attack = cb == "attack";
+            }
+            return true;
+        }
         false
     }
 }
@@ -405,6 +417,8 @@ enum CompBtn {
     LevelInput,
     Recruit,
     SummonAll,
+    ToggleFollowOrder,
+    ToggleAttackOrder,
     SelectComp(usize),
     ToggleComp(usize),
     ScrollComp(i32),
@@ -583,6 +597,8 @@ fn spawn(mut commands: Commands) {
                     hdr.spawn((CompListHeader, text_node("Đồng đội (0/7):", UiFont::SM_F32, TEXT_GOLD, Align::Left).0, Node::default()));
                     hdr.spawn(Node { column_gap: Val::Px(3.0), align_items: AlignItems::Center, ..default() }).with_children(|sb| {
                         spawn_btn(sb, CompBtn::SummonAll, "Triệu hồi", BG_BTN, BORDER_GOLD, 62.0, 20.0, TEXT_GOLD);
+                        spawn_btn(sb, CompBtn::ToggleFollowOrder, "Theo", BG_BTN, BORDER_DIM, 38.0, 20.0, TEXT_MAIN);
+                        spawn_btn(sb, CompBtn::ToggleAttackOrder, "Đánh", BG_BTN, BORDER_DIM, 38.0, 20.0, TEXT_MAIN);
                         spawn_btn(sb, CompBtn::ScrollComp(-1), "▲", BG_BTN, BORDER_DIM, 22.0, 20.0, TEXT_MAIN);
                         spawn_btn(sb, CompBtn::ScrollComp(1), "▼", BG_BTN, BORDER_DIM, 22.0, 20.0, TEXT_MAIN);
                     });
@@ -905,6 +921,16 @@ fn handle_buttons(
             }
             CompBtn::SummonAll => {
                 let _ = net.tx.send("simbot_summon".to_string());
+            }
+            CompBtn::ToggleFollowOrder => {
+                let next = if state.order_follow { "stay" } else { "follow" };
+                state.order_follow = !state.order_follow;
+                let _ = net.tx.send(format!("simbot_order {next}"));
+            }
+            CompBtn::ToggleAttackOrder => {
+                let next = if state.order_attack { "hold" } else { "attack" };
+                state.order_attack = !state.order_attack;
+                let _ = net.tx.send(format!("simbot_order {next}"));
             }
             CompBtn::SelectComp(i) => {
                 let idx = state.comp_scroll + i;

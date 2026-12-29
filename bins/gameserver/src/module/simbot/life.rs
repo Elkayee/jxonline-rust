@@ -334,7 +334,31 @@ impl Life {
         let Some(leader) = scene.leaders.get(me.key) else {
             return Act::Pass;
         };
-        if leader != me.key {
+        let is_custom = me.bot.archetype == "custom";
+        let orders = if is_custom {
+            super::companion::orders_for_team(scene.world, me.role.team_id)
+        } else {
+            super::companion::SquadOrders::default()
+        };
+        if is_custom && !orders.follow {
+            if let Some((aw, ax, ay)) = orders.stay_anchor {
+                if aw == me.role.world && scene_dist(me.role.x, me.role.y, ax, ay) > 280.0 {
+                    self.minds.entry(me.bot.bot_id).or_default().prey = None;
+                    return match self.walker.step(
+                        scene.world,
+                        me.bot.bot_id,
+                        me.at(),
+                        (ax, ay),
+                        me.reach(scene.now),
+                    ) {
+                        WalkStep::Move { x, y, dir } => Act::Cmd(run_to(x, y, dir)),
+                        WalkStep::Searching | WalkStep::PathNotFound | WalkStep::Arrived => {
+                            Act::Wait
+                        }
+                    };
+                }
+            }
+        } else if leader != me.key {
             if let Some(&(map, x, y)) = scene.positions.get(leader) {
                 if map == me.role.world && scene_dist(me.role.x, me.role.y, x, y) > 280.0 {
                     self.minds.entry(me.bot.bot_id).or_default().prey = None;
@@ -353,7 +377,6 @@ impl Life {
                 }
             }
         }
-        let is_custom = me.bot.archetype == "custom";
         if !is_custom && me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
             return Act::Pass;
         }
@@ -823,6 +846,12 @@ impl Life {
 
     /// Fight the monster of the last decision, or choose the best near one.
     fn hunt(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.bot.archetype == "custom"
+            && me.role.team_id != 0
+            && !super::companion::orders_for_team(scene.world, me.role.team_id).attack
+        {
+            return Act::Pass;
+        }
         let id = me.bot.bot_id;
         let mind = self.minds.entry(id).or_default();
         let prey = mind.prey.take().filter(|p| {
