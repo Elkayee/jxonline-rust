@@ -593,7 +593,7 @@ impl Life {
         let enemy = SkillTarget::Entity { is_player: true, is_dialoger: false, relation: SkillRelation::Enemy };
         let mut skills: Vec<u16> = s.skills.iter().map(|k| k.id).filter(|&id| {
             id != 210 && !is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
-                d.req_level <= 90 && !d.is_exp_skill && !d.is_passive()
+                d.req_level <= 90 && !d.is_passive()
                 && d.check_horse(s.horse).is_ok() && d.check_weapon(s.equipped_weapon_code()).is_ok())
         }).collect();
         skills.sort_unstable();
@@ -602,7 +602,13 @@ impl Life {
             (s.can_pay_skill_cost(a.cost.0, a.cost.1) && me.role.check_skill_cadence(id, scene.now).is_ok()).then_some(a)
         };
         let priority = me.archetype(scene.cfg).map(|a| a.skill_priority.as_slice()).unwrap_or(&[]);
-        let priority_key = |id: u16| (priority.iter().position(|&v| v == id).unwrap_or(usize::MAX), id);
+        let priority_key = |id: u16| {
+            (
+                priority.iter().position(|&v| v == id).unwrap_or(usize::MAX),
+                std::cmp::Reverse(tables.skill_limits(id).0),
+                id,
+            )
+        };
         skills.sort_by_key(|&id| priority_key(id));
         let offensive = |id: u16| tables.skill_def(id).is_some_and(|d|
             !d.is_aura && !d.is_buff_or_heal() && d.target_enemy && d.check_target(enemy).is_ok());

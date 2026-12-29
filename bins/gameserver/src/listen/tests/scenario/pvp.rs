@@ -639,13 +639,13 @@ fn scenario_simbot_pk_ai_631() {
     sc.with_role_mut("simbot:631", |r| r.stats.fight_state = 1);
     let action = decide(&mut life, &mut bot);
     let command = match action { Act::Cmd(cmd) => cmd, other => panic!("Không có lệnh PK: {other:?}") };
-    let expected = format!("attack {target} ");
+    let expected = format!("attack {target} 361");
     let before = sc.role_snapshot("enemy631").0;
     let reply = sc.exec("simbot:631", &command);
     sc.tick(30);
     let after = sc.role_snapshot("enemy631").0;
-    report.record("Đánh đối thủ hợp lệ", "lệnh attack đi qua server và gây sát thương",
-        format!("{command}; HP {before}->{after}"), command.starts_with(&expected) && !reply.contains("fail ") && after < before, reply);
+    report.record("Đánh đối thủ bằng kỹ năng 9x (361)", "lệnh attack 361 đi qua server và gây sát thương",
+        format!("{command}; HP {before}->{after}"), command == expected && !reply.contains("fail ") && after < before, reply);
     sc.with_role_mut("enemy631", |r| r.stats.fight_state = 0);
     let safe_target = decide(&mut life, &mut bot);
     report.record("Đối thủ trong vùng an toàn", "không phát lệnh PK", format!("{safe_target:?}"),
