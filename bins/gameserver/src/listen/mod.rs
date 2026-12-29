@@ -23,6 +23,7 @@ use crate::item::{
     GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, PotionTemplate,
     EQUIP_SLOT_COUNT, ITEM_GENRE_MAGIC, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL,
 };
+use crate::late_maps::{ByMap, CellKey, LateMaps, Lookup, SafeCells};
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::map_rules::MapRules;
 use crate::module::{Modules, WorldData};
@@ -31,6 +32,7 @@ use crate::player::{
 };
 use crate::map_names::MapNames;
 use crate::region::LoadedMap;
+use crate::world::WorldSlot;
 
 const TICK: Duration = Duration::from_micros(1_000_000 / 18);
 
@@ -641,7 +643,7 @@ impl Role {
         data: &RoleData,
         tables: &PlayerTables,
         catalog: &ItemCatalog,
-        obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+        obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
         default_spawn: (i32, i32, i32),
     ) -> Self {
         let mut equipped = [const { None }; EQUIP_SLOT_COUNT];
@@ -709,6 +711,52 @@ impl Role {
         stats.store_box = data.store_box.iter().map(|it| item_from_data(it, catalog)).collect();
         stats.ensure_grids_placed();
         stats.store_cash = data.store_cash.max(0);
+        // Migrate legacy numeric `event_items` counters into real `genre = 4` bag items (#636).
+        {
+            let mut next_uid = stats
+                .equipped
+                .iter()
+                .flatten()
+                .chain(stats.bag.iter())
+                .chain(stats.store_box.iter())
+                .map(|i| i.uid)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            let legacy_keys: Vec<(String, i32)> = stats
+                .event_items
+                .iter()
+                .filter_map(|(k, &v)| (v > 0 && k.parse::<u16>().is_ok()).then(|| (k.clone(), v)))
+                .collect();
+            for (k, count) in legacy_keys {
+                let Ok(detail) = k.parse::<u16>() else { continue };
+                let mut left = count;
+                while left > 0 {
+                    let uid = next_uid;
+                    next_uid = next_uid.saturating_add(1);
+                    let Some(item) = catalog.make_lua_item(
+                        crate::item::ITEM_GENRE_QUEST,
+                        detail,
+                        0,
+                        1,
+                        0,
+                        uid,
+                    ) else {
+                        break;
+                    };
+                    if stats.add_to_bag(item).is_ok() {
+                        left -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if left <= 0 {
+                    stats.event_items.remove(&k);
+                } else {
+                    stats.event_items.insert(k, left);
+                }
+            }
+        }
         // Migrate legacy portal counter to actual TownPortal items in bag.
         if data.portals > 0 {
             let mut next_uid = stats
@@ -848,7 +896,7 @@ struct SaveJob {
 mod combat_tick;
 pub(crate) use combat_tick::{apply_curse_ar_snapshot, apply_curse_phys_dmg};
 pub(crate) mod commands;
-mod world_data;
+pub(crate) mod world_data;
 use combat_tick::*;
 pub(crate) use combat_tick::hit_deadly_pct;
 use commands::*;
@@ -924,6 +972,8 @@ pub(crate) struct World {
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
     map_objs: Vec<MapObjInstance>,
+    /// The maps that open when a player needs them. The online server has none.
+    pub(crate) late_maps: Option<Arc<LateMaps>>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
     pub(crate) npc_templates: NpcTemplateTable,
     pub(crate) item_catalog: ItemCatalog,
@@ -932,11 +982,21 @@ pub(crate) struct World {
     pub(crate) ground_items: Mutex<Vec<GroundItem>>,
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
-    pub(crate) obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    pub(crate) obstacles: ByMap<CellKey, jx_data::Obstacles>,
     /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
     pub(crate) missions: Mutex<crate::mission::MissionManager>,
+    /// Per-SubWorld `KBattle` state and `GlbValue` slots (`BT_*`, `GetGlbValue`/`SetGlbValue`).
+    pub(crate) battles: Mutex<crate::battle::BattleManager>,
+    /// `world_id -> <id>_MapInfo` from `\settings\MapList.ini` (`GetMapInfoFile`, `0x08119ae0`).
+    pub(crate) map_info_files: HashMap<i32, String>,
+    /// Dynamic traps installed via `AddMapTrap` (`0x08119d00`) keyed by `(world_id, gx, gy)`.
+    pub(crate) dynamic_traps: Mutex<HashMap<(i32, i32, i32), u32>>,
+    /// Script paths for dynamic traps installed via `AddMapTrap`.
+    pub(crate) dynamic_trap_scripts: Mutex<HashMap<u32, String>>,
+    /// Worlds whose static traps were cleared via `ClearMapTrap` (`0x0811a0a0`).
+    pub(crate) cleared_trap_worlds: Mutex<HashSet<i32>>,
     /// Per-NPC script parameters (`1..=10`), matching `KNpc::m_nScriptParam`
     /// (`Lua_GetNpcScriptParam` `0x081d5890`, `Lua_SetNpcScriptParam` `0x081d5350`).
     pub(crate) npc_script_params: Mutex<HashMap<u32, [i32; 11]>>,
@@ -955,12 +1015,12 @@ pub(crate) struct World {
     /// Runtime social state (10-slot pending friend invite rings & offline friend-delete queue).
     pub(crate) social: Mutex<crate::social::SocialRuntime>,
     /// (world, cell gx, cell gy) -> trap script ID
-    pub(crate) traps: HashMap<(i32, i32, i32), u32>,
+    pub(crate) traps: ByMap<CellKey, u32>,
     /// Pak-style filename hash -> virtual Lua script path
     pub(crate) trap_scripts: HashMap<u32, String>,
     pub(crate) map_rules: MapRules,
     /// Towns/sects with gate-bounded non-combat safe zones: world_id -> walkable safe cells (gx, gy)
-    pub(crate) safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
+    pub(crate) safe_zones: ByMap<i32, SafeCells>,
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
@@ -976,6 +1036,7 @@ pub(crate) struct NpcFx {
 
 /// One frame of the whole game (18 per second). Returns the number of the frame.
 pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
+    people_late_maps(world);
     let now = world.frames.fetch_add(1, Ordering::Relaxed) + 1;
     let mut autosave_batch: Vec<RoleData> = Vec::new();
     let mut accounts = world.accounts.lock().expect("accounts");
@@ -1156,6 +1217,9 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
         }
     }
     drop(accounts);
+    for (victim, killer) in &pk_kills {
+        commands::run_player_death_script(world, victim, killer, now);
+    }
     for (sw, sline) in sflag_pushes {
         push_to_world_others(world, "", sw, &sline);
     }
@@ -1196,11 +1260,58 @@ struct Gateway {
     port: u16,
 }
 
-/// The world in its first frame. It does not run yet.
+/// The script numbers of the placed people. [`build_npcs`] makes one instance for each spawn, in the same order.
+fn placed_params(maps: &[LoadedMap], npcs: &[NpcInstance]) -> HashMap<u32, [i32; 11]> {
+    let spawns = maps.iter().flat_map(|map| &map.npcs);
+    let with_param = spawns.zip(npcs).filter(|(spawn, _)| spawn.param != 0);
+    with_param
+        .map(|(spawn, npc)| {
+            let mut params = [0; 11];
+            params[1] = spawn.param;
+            (npc.id, params)
+        })
+        .collect()
+}
+
+/// Puts the people on each late map that a player is on for the first time. The caller holds no lock.
+fn people_late_maps(world: &World) {
+    let Some(late) = &world.late_maps else { return };
+    let mut peopled = late.peopled();
+    let here: HashSet<i32> = {
+        let accounts = world.accounts.lock().expect("accounts");
+        accounts.values().filter_map(|account| Some(account.role.as_ref()?.world)).collect()
+    };
+    for map in here.into_iter().filter(|id| peopled.insert(*id)).filter_map(|id| late.map(id)) {
+        let maps = std::slice::from_ref(map);
+        let mut people = people_of(&late.root().lock().expect("root of the maps"), maps, &world.npc_templates, &world.player_tables);
+        let mut params = placed_params(maps, &people);
+        let mut npcs = world.npcs.lock().expect("npcs");
+        // `build_npcs` counts from 1.
+        let last = npcs.iter().map(|npc| npc.id).max().unwrap_or(0);
+        for npc in &mut people {
+            npc.id += last;
+        }
+        npcs.append(&mut people);
+        drop(npcs);
+        world.npc_script_params.lock().expect("npc_script_params").extend(params.drain().map(|(id, row)| (id + last, row)));
+    }
+}
+
+fn people_of(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTable, tables: &PlayerTables) -> Vec<NpcInstance> {
+    let mut npcs = build_npcs(root, maps, templates);
+    for npc in &mut npcs {
+        crate::combat::apply_npc_passive_skill(npc, root, tables);
+    }
+    npcs
+}
+
+/// The world in its first frame. It does not run yet. With `late`, `maps` are the same maps without
+/// their regions.
 #[allow(clippy::too_many_arguments)]
 fn build_world(
     root: DataRoot,
     maps: &[LoadedMap],
+    late: Option<Vec<WorldSlot>>,
     start: jx_data::Start,
     modules: Modules,
     player_tables: PlayerTables,
@@ -1211,16 +1322,19 @@ fn build_world(
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
-    let mut npc_instances = build_npcs(&root, maps, &templates);
-    for npc in &mut npc_instances {
-        crate::combat::apply_npc_passive_skill(npc, &root, &player_tables);
-    }
+    let npc_instances = people_of(&root, maps, &templates, &player_tables);
+    let npc_script_params = placed_params(maps, &npc_instances);
     let map_objs = build_map_objs(&root, maps);
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
     let (revive_positions, default_revive) = load_revive_positions(&root);
     let trap_scripts = index_trap_scripts(&root);
     let map_rules = MapRules::load(&root);
-    let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts, &map_rules);
+    let gates = gate_seeds(&root, &trap_scripts);
+    let toggle_gate_tids: HashSet<u32> = gates.keys().copied().collect();
+    let (safe_zones, late_maps) = match late {
+        Some(slots) => (HashMap::new(), Some(Arc::new(LateMaps::new(root.clone(), slots, gates, map_rules.clone())))),
+        None => (safe_zones_of(maps, &gates, &map_rules), None),
+    };
     let map_names = MapNames::load(&root, maps);
     modules.load(&WorldData {
         root: &root,
@@ -1299,6 +1413,7 @@ fn build_world(
     let mut root = root;
     let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
+    let map_info_files = crate::battle::load_map_info_files(&root);
     Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
@@ -1320,18 +1435,22 @@ fn build_world(
         indoor_worlds: maps.iter().filter(|m| m.indoor).map(|m| m.id).collect(),
         revive_positions,
         default_revive,
-        obstacles: maps
-            .iter()
-            .flat_map(|m| m.obstacles.iter().map(move |(k, g)| ((m.id, k.0, k.1), g.clone())))
-            .collect(),
-        traps,
+        obstacles: ByMap::new(
+            maps.iter()
+                .flat_map(|m| m.obstacles.iter().map(move |(k, g)| ((m.id, k.0, k.1), g.clone())))
+                .collect(),
+            late_maps.as_ref(),
+            LateMaps::obstacles,
+        ),
+        traps: ByMap::new(traps, late_maps.as_ref(), LateMaps::trap),
         trap_scripts,
         map_rules,
-        safe_zones,
+        safe_zones: ByMap::new(safe_zones, late_maps.as_ref(), LateMaps::safe_zone),
         toggle_gate_tids,
         map_names,
         npcs: Mutex::new(npc_instances),
         map_objs,
+        late_maps,
         gold_templates,
         npc_templates: templates,
         item_catalog,
@@ -1340,7 +1459,12 @@ fn build_world(
         next_uid: AtomicU32::new(1),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
-        npc_script_params: Default::default(),
+        battles: Default::default(),
+        map_info_files,
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
+        npc_script_params: Mutex::new(npc_script_params),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
         pending_melee: Mutex::new(Vec::new()),
@@ -1392,12 +1516,13 @@ impl Running {
     pub fn new(
         root: DataRoot,
         maps: &[LoadedMap],
+        late: Option<Vec<WorldSlot>>,
         start: jx_data::Start,
         modules: Modules,
         player_tables: PlayerTables,
         store: GoddessClient,
     ) -> Self {
-        Self::of(build_world(root, maps, start, modules, player_tables, Some(store), None))
+        Self::of(build_world(root, maps, late, start, modules, player_tables, Some(store), None))
     }
 
     fn of(world: Arc<World>) -> Self {
@@ -1461,7 +1586,7 @@ pub fn serve(
 ) -> std::io::Result<()> {
     let goddess = goddess_addr.map(|addr| GoddessClient::new(addr, format!("gs-{port}-{}", std::process::id())));
     let gateway = bishop_addr.map(|addr| Gateway { addr, public_host, port });
-    let world = build_world(root, maps, start, modules, player_tables, goddess, gateway);
+    let world = build_world(root, maps, None, start, modules, player_tables, goddess, gateway);
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -1622,7 +1747,10 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
         };
         if let Some(ref d) = data {
             if !is_simbot {
-                world.social.lock().expect("social").clear_for_disconnect(&d.name);
+                let mut social = world.social.lock().expect("social");
+                social.record_known_role(&d.name, &d.social.blacklist);
+                social.clear_for_disconnect(&d.name);
+                drop(social);
                 if !d.social.invisible {
                     crate::social::notify_presence_change(&mut accounts, acct_name, &d.name, false);
                 }

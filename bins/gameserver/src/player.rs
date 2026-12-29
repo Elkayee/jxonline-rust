@@ -2232,6 +2232,8 @@ pub struct CharacterStats {
     pub death_punish: bool,
     /// `ForbidChangePK(flag)` (`0x08122a20`): blocks client-initiated PK mode changes (`KPlayerPK::SetNormalPKState`).
     pub forbid_change_pk: bool,
+    /// `ForbidEnmity(flag)` (`0x0811fd20`): blocks enmity/revenge declarations (`KPlayerPK::EnmityPKOpen`).
+    pub forbid_enmity: bool,
     /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
     pub allow_create_team: bool,
     /// `SetChatFlag(flag)` (`0x0813a3f0`, `KPlayer + 0x20394` bit `0x1`): blocks chat in `KServerCore::PayForSpeech` (`0x0804e920`).
@@ -2453,6 +2455,7 @@ impl CharacterStats {
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,
+            forbid_enmity: false,
             allow_create_team: true,
             chat_forbidden: false,
         }
@@ -3444,6 +3447,102 @@ impl CharacterStats {
         std::mem::swap(&mut source[i], &mut target[j]);
         Self::set_place(source, other, back);
         Self::set_place(target, uid, to);
+    }
+
+    /// Total count of quest items (`genre == 4`, `detail`) in the player's bag (`KItemList::GetTaskItemNum`).
+    pub fn quest_item_count(&self, detail: u16) -> i32 {
+        self.bag
+            .iter()
+            .filter(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+            .map(|it| (it.count as i32).max(1))
+            .sum()
+    }
+
+    /// Whether at least one quest item (`genre == 4`, `detail`) exists in the bag (`KItemList::IsTaskItemExist`).
+    pub fn has_quest_item(&self, detail: u16) -> bool {
+        self.bag
+            .iter()
+            .any(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+    }
+
+    /// Removes one quest item (`genre == 4`, `detail`) from the bag (`KItemList::RemoveTaskItem`).
+    pub fn remove_quest_item(&mut self, detail: u16) -> bool {
+        let Some(pos) = self
+            .bag
+            .iter()
+            .position(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+        else {
+            return false;
+        };
+        if self.bag[pos].count > 1 {
+            self.bag[pos].count -= 1;
+        } else {
+            self.bag.remove(pos);
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_quest_item(&mut self, detail: u16, count: i32) {
+        self.remove_test_quest_item(detail);
+        let mut next_uid = self
+            .bag
+            .iter()
+            .map(|it| it.uid)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        for _ in 0..count.max(0) {
+            let uid = next_uid;
+            next_uid = next_uid.saturating_add(1);
+            self.bag.push(ItemInstance {
+                uid,
+                name: format!("QuestItem#{detail}"),
+                genre: crate::item::ITEM_GENRE_QUEST,
+                count: 1,
+                detail,
+                particular: 0,
+                series: 0,
+                level: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
+                req_faction: None,
+                quality: 0,
+                price: 0,
+                base_price: 0,
+                icon: String::new(),
+                obj_idx: 41,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: -1,
+                max_durability: 0,
+                width: 1,
+                height: 1,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
+                grid_tab: 0,
+                gold_id: 0,
+                ma_levels: [0; 6],
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                magic: Vec::new(),
+                magic_times: Vec::new(),
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_test_quest_item(&mut self, detail: u16) {
+        self.bag
+            .retain(|it| !(it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail));
     }
 
     pub fn add_to_bag(&mut self, mut item: ItemInstance) -> Result<(u8, u8, u8), ItemInstance> {

@@ -42,6 +42,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -57,6 +58,11 @@ fn admin_card_redeems_rewards_through_game_commands() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -293,6 +299,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates,
         repair_params: Default::default(),
@@ -313,6 +320,11 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
     };
     crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
@@ -1161,6 +1173,11 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
@@ -1182,18 +1199,19 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         default_revive: HashMap::new(),
         npcs: Mutex::new(Vec::new()),
         map_objs: Vec::new(),
+        late_maps: None,
         item_catalog,
         repair_params: Default::default(),
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        obstacles: HashMap::new(),
+        obstacles: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
-        traps: HashMap::new(),
+        traps: Default::default(),
         trap_scripts: HashMap::new(),
         map_rules: MapRules::of_jx(),
-        safe_zones: HashMap::new(),
+        safe_zones: Default::default(),
         toggle_gate_tids: HashSet::new(),
     }
 }
@@ -1293,7 +1311,7 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["whisper", "tong"] {
+    for closed in ["tong"] {
         assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
         assert!(readers().is_empty(), "{closed}");
     }
@@ -2247,7 +2265,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
     let Some(world) = world_with_role("acc") else { return };
-    let Some(&(_, rx, ry)) = world.obstacles.keys().find(|(w, _, _)| *w == 53) else {
+    let Some(&(_, rx, ry)) = world.obstacles.ready.keys().find(|(w, _, _)| *w == 53) else {
         return;
     };
     let (px, py) = (rx * 512 + 256, ry * 1024 + 512);
@@ -2269,7 +2287,7 @@ fn world_for_missiles() -> Option<World> {
     for rx in 0..4 {
         for ry in 0..2 {
             world
-                .obstacles
+                .obstacles.ready
                 .insert((53, rx, ry), Box::new([0; 16 * 32]));
         }
     }
@@ -5024,6 +5042,7 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -5039,6 +5058,11 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -5155,6 +5179,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -5170,6 +5195,11 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -5736,12 +5766,13 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
-        obstacles,
+        obstacles: obstacles.into(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5751,6 +5782,11 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -5995,6 +6031,7 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6010,6 +6047,11 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -6401,6 +6443,7 @@ end
         default_revive: Default::default(),
         npcs: Default::default(),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6416,6 +6459,11 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -6653,6 +6701,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
             ]
         }),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6668,6 +6717,11 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -6824,6 +6878,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
             ]
         }),
         map_objs: Default::default(),
+        late_maps: None,
         gold_templates: Default::default(),
         npc_templates: Default::default(),
         repair_params: Default::default(),
@@ -6838,6 +6893,11 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -7061,4 +7121,118 @@ fn duplicate_account_login_rejected_until_disconnect_640() {
     let reply2 = command("login dup_acct pw", &mut s2, 2, &world);
     assert_eq!(reply2, "ok\n");
     assert_eq!(s2.as_deref(), Some("dup_acct"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_item_links_validate_ownership_and_channel_699() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "listener", "少林派");
+    let item = world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 70001).expect("item");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("sender").unwrap().role.as_mut().unwrap().stats.bag.push(item.clone());
+    }
+    let mut sender = Some("sender".to_string());
+    world.frames.store(100, Ordering::Relaxed);
+    let draft = format!("saylinks near {}.{}.{}", jx_data::chat_link::hex_encode("Xem "), item.uid,
+        jx_data::chat_link::hex_encode(" nhé"));
+    let response = command(&draft, &mut sender, 1, &world);
+    assert!(response.contains("chatlink near "), "{response}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let event = accounts["listener"].role.as_ref().unwrap().pending_events.last().unwrap();
+        let payload = event.splitn(4, ' ').last().unwrap();
+        let fields = jx_data::chat_link::hex_decode(payload.split('.').nth(1).unwrap()).unwrap();
+        let (worn, fields) = jx_data::chat_link::parse_item_snapshot(&fields).unwrap();
+        assert_eq!(worn, None);
+        assert_eq!(fields, item.protocol_fields(0));
+    }
+    assert!(command(&draft, &mut sender, 1, &world).contains("fail chat_cooldown"));
+    let forged = format!("saylinks near .{}.", item.uid + 1);
+    assert!(command(&forged, &mut sender, 1, &world).contains("fail invalid_item_link"));
+    assert!(command("saylinks near broken", &mut sender, 1, &world).contains("fail invalid_item_link"));
+    world.frames.store(120, Ordering::Relaxed);
+    let plain = command("say near [item:70001]", &mut sender, 1, &world);
+    assert!(plain.contains("[item:70001]"));
+    assert!(!plain.contains("chatlink"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let stats = &mut accounts.get_mut("sender").unwrap().role.as_mut().unwrap().stats;
+        stats.bag.retain(|i| i.uid != item.uid);
+        stats.equipped[2] = Some(item.clone());
+    }
+    world.frames.store(140, Ordering::Relaxed);
+    let response = command(&draft, &mut sender, 1, &world);
+    let payload = response.lines().find(|l| l.starts_with("chatlink ")).unwrap().splitn(4, ' ').last().unwrap();
+    let snapshot = jx_data::chat_link::hex_decode(payload.split('.').nth(1).unwrap()).unwrap();
+    let (slot, fields) = jx_data::chat_link::parse_item_snapshot(&snapshot).unwrap();
+    assert_eq!(slot, Some(2));
+    let active = world.accounts.lock().unwrap()["sender"].role.as_ref().unwrap().stats.equip_active_count(2);
+    assert_eq!(fields, item.protocol_fields(active));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
+    let Some(world) = world_with_role("evt_mig_636") else { return };
+    let mut data = world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("evt_mig_636")
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .to_role_data("evt_mig_636");
+    data.level = 20;
+    data.series = 1;
+    data.event_items.insert("5".into(), 1);
+    data.event_items.insert("85".into(), 2);
+    data.event_items.insert("LegacyName".into(), 1);
+
+    let mut role = Role::from_role_data(
+        &data,
+        &world.player_tables,
+        &world.item_catalog,
+        &world.obstacles,
+        (world.spawn_world, world.spawn_x, world.spawn_y),
+    );
+    assert_eq!(role.stats.quest_item_count(5), 1);
+    assert_eq!(role.stats.quest_item_count(85), 2);
+    assert!(!role.stats.event_items.contains_key("5"));
+    assert!(!role.stats.event_items.contains_key("85"));
+    assert_eq!(role.stats.event_items.get("LegacyName").copied(), Some(1));
+
+    // Also verify `emit_script_outcome_inner` reassigns SCRIPT_TEMP_UID_BASE UIDs and emits `inv_lines()`.
+    let mut temp_item = world
+        .item_catalog
+        .make_lua_item(
+            crate::item::ITEM_GENRE_QUEST,
+            86,
+            0,
+            1,
+            0,
+            crate::lua_vm::SCRIPT_TEMP_UID_BASE + 7,
+        )
+        .expect("questkey 86");
+    temp_item.grid_x = u8::MAX;
+    temp_item.grid_y = u8::MAX;
+    role.stats.add_to_bag(temp_item).expect("fits in bag");
+
+    let mut out = String::new();
+    super::commands::emit_script_outcome(
+        r"\script\test.lua".into(),
+        crate::lua_vm::ScriptOutcome::default(),
+        &mut role,
+        &world.player_tables,
+        &world.modules,
+        &world.item_catalog,
+        &world.next_uid,
+        &mut out,
+    );
+    let q86 = role.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 86).expect("q86");
+    assert!(q86.uid < crate::lua_vm::SCRIPT_TEMP_UID_BASE, "temp uid must be reassigned");
+    assert!(out.contains("taskobj080.spr") && out.contains("inv_end\n"), "out={out}");
 }

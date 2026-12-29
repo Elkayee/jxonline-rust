@@ -16,6 +16,7 @@ mod cursor;
 mod dialog_ui;
 mod esc_menu;
 mod team_ui;
+mod tong_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;
@@ -33,6 +34,7 @@ mod options_ui;
 mod npcres;
 mod p0_ui;
 mod pathfind;
+mod pixel_snap;
 mod pregame_ui;
 mod quest_ui;
 mod rank_ui;
@@ -79,6 +81,21 @@ pub(crate) struct Net {
     rx: Mutex<Receiver<String>>,
 }
 
+#[cfg(test)]
+impl Net {
+    pub(crate) fn test_pair() -> (Self, Receiver<String>) {
+        let (tx, rx_out) = std::sync::mpsc::channel();
+        let (_tx_in, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                tx,
+                rx: Mutex::new(rx),
+            },
+            rx_out,
+        )
+    }
+}
+
 #[derive(Resource, Default)]
 struct Form {
     account: String,
@@ -87,8 +104,8 @@ struct Form {
     phase: char_ui::LoginPhase,
     /// Message plate shown instead of the current screen.
     notice: Option<Notice>,
-    /// A game for one player: no list of servers and no login screen.
-    local: bool,
+    /// The only account of a game for one player, which has no list of servers and no login screen.
+    local: Option<String>,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -212,6 +229,54 @@ pub(crate) struct Player {
     hovered_npc: Option<u32>,
 }
 
+#[cfg(test)]
+impl Player {
+    pub(crate) fn test_at(pos: Vec2) -> Self {
+        Self {
+            pos,
+            target: None,
+            path: VecDeque::new(),
+            path_goal: None,
+            path_retries: 0,
+            hold_replan_cd: 0.0,
+            last_click_cell: None,
+            jump: None,
+            jump_cd: 0.0,
+            dir: 0,
+            moving: false,
+            running: false,
+            sitting: false,
+            anim_t: 0.0,
+            prev_action: None,
+            attack_target: None,
+            pvp_target: None,
+            attack_skill: 0,
+            attack_once: false,
+            last_attack_skill: 0,
+            talk_target: None,
+            pickup_target: None,
+            obj_target: None,
+            attack_cd: 0.0,
+            skill_cds: HashMap::new(),
+            attack_anim_t: 0.0,
+            attack_anim_dur: 0.0,
+            attack_anim_init: false,
+            attack_anim_action: None,
+            attack_swing_seq: 0,
+            melee_combo_left: 0,
+            melee_combo_timer: 0.0,
+            melee_combo_interval: 0.0,
+            melee_combo_action: PlayerAction::Attack,
+            melee_blur_t: 0.0,
+            melee_blur_cd: 0.0,
+            hurt_flash_t: 0.0,
+            stealth_t: 0.0,
+            pending_oneshot_sfx: None,
+            hovered_npc: None,
+        }
+    }
+}
+
 /// Live single-frame character ghost snapshot (`KNpcBlur::AddObj`) stamped during melee skills
 /// (`SkillStyle == 1`), fading out in authentic VLTK 1 golden-yellow motion blur.
 #[derive(Clone, Debug)]
@@ -272,6 +337,28 @@ pub(crate) struct NpcMark {
     move_speed: f32,
     pub(crate) curse_state_ids: Vec<u16>,
     name: String,
+}
+
+#[cfg(test)]
+impl NpcMark {
+    pub(crate) fn test_monster(id: u32, pos: Vec2, hp: i32, hp_max: i32) -> Self {
+        Self {
+            id,
+            template: 0,
+            kind: 0,
+            level: 1,
+            elite: 0,
+            hp,
+            hp_max,
+            action: NpcAction::Stand,
+            x: pos.x as i32,
+            y: pos.y as i32,
+            render_pos: pos,
+            move_speed: 0.0,
+            curse_state_ids: Vec::new(),
+            name: "Monster".into(),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -691,6 +778,8 @@ pub fn run() {
 pub struct LocalGame {
     /// Address of the login gateway.
     pub gateway: String,
+    /// The only account. The world makes the id of the player from it.
+    pub account: String,
     pub connect: Connect,
     /// Saves the game. It runs before the program ends, also when the system closes it.
     pub leave: Box<dyn FnMut() + Send + std::marker::Sync>,
@@ -717,9 +806,9 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         Some(pack) => (pack.client, Some(pack.modules)),
         None => (Vec::new(), None),
     };
-    let (connect, leave) = match local {
-        Some(local) => (local.connect, Some(Leave(local.leave))),
-        None => (Box::new(open_connection) as Connect, None),
+    let (connect, account, leave) = match local {
+        Some(local) => (local.connect, Some(local.account), Some(Leave(local.leave))),
+        None => (Box::new(open_connection) as Connect, None, None),
     };
     let files = Files::scan_layers(&upper, &root);
     vi::load_dict(&files);
@@ -730,10 +819,10 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
 
     let mut form = Form {
         bishop_addr: addr,
-        local: leave.is_some(),
+        local: account,
         ..default()
     };
-    if form.local {
+    if form.local.is_some() {
         form.phase = char_ui::LoginPhase::Login;
         form.auto_enter = auto_enter();
     } else if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
@@ -810,6 +899,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
+        .insert_resource(tong_ui::TongState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
@@ -836,6 +926,13 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .init_resource::<bitmap_font::WorldTextImages>()
         .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
         .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))
+        .add_systems(
+            PostUpdate,
+            pixel_snap::snap_world_to_pixels
+                .after(TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems)
+                .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+        )
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
         // First, so that no system has a command waiting for an entity that this removes.
         .add_systems(
@@ -890,7 +987,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         esc_menu::update_esc_menu,
@@ -941,6 +1038,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
                             team_ui::sync_team_panel,
+                            tong_ui::sync_tong_ui,
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                             nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         )
@@ -1001,12 +1099,20 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    let win_size = win
+    let (win_size, phys_size) = win
         .iter()
         .next()
-        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
-        .unwrap_or(Vec2::new(options.size.0 as f32, options.size.1 as f32));
-    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size);
+        .map(|w| {
+            (
+                Vec2::new(w.width().max(1.0), w.height().max(1.0)),
+                Vec2::new(w.physical_width().max(1) as f32, w.physical_height().max(1) as f32),
+            )
+        })
+        .unwrap_or_else(|| {
+            let s = Vec2::new(options.size.0 as f32, options.size.1 as f32);
+            (s, s)
+        });
+    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size, phys_size);
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -1076,6 +1182,10 @@ fn open_connection(addr: &str) -> std::io::Result<Link> {
     Ok(Link { reader: Box::new(s.try_clone()?), writer: Box::new(s.try_clone()?), tcp: Some(s) })
 }
 
+fn is_chat_event(line: &str) -> bool {
+    line.starts_with("chat ") || line.starts_with("chatlink ")
+}
+
 fn spawn_net_reader(
     r: Box<dyn Read + Send>,
     replies: Sender<String>,
@@ -1137,7 +1247,7 @@ fn spawn_net_reader(
                         || l == "datau_open"
                         || l.starts_with("datau ")
                         || l.starts_with("prise_open ")
-                        || l.starts_with("chat ")
+                        || is_chat_event(l)
                         || l.starts_with("player ")
                         || l == "players_end"
                         || l.starts_with("pmove ")
@@ -1154,6 +1264,7 @@ fn spawn_net_reader(
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
+                        || l.starts_with("tong_")
                         || l.starts_with("friend_")
                         || l.starts_with("enemy_")
                         || l.starts_with("blacklist_")
@@ -1251,6 +1362,7 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    tong: ResMut<'w, tong_ui::TongState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
@@ -1281,6 +1393,7 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut tong,
         mut friend,
         mut sysmsg,
         mut pregame,
@@ -1324,6 +1437,9 @@ fn network(
         }
         if lines.take(&msg) {
             return;
+        }
+        if tong.handle_line(&msg) {
+            continue;
         }
         if team.handle_line(&msg) {
             if let Some((leader_id, leader_name)) = team.invite.take() {
@@ -1667,15 +1783,25 @@ fn network(
             dialog.open = false;
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("chatlink ") {
+            let mut fields = rest.splitn(3, ' ');
+            if let (Some(channel), Some(sender), Some(payload)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                let is_friend =
+                    channel == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+                chat.push_linked_with_friend(channel, sender, payload, is_friend);
+                audio.play_ui(audio::UiSound::ChatMsg);
+            }
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("chat ") {
             let mut it = rest.splitn(3, ' ');
             let ch = it.next().unwrap_or("all");
             let sender = it.next().unwrap_or("Người chơi");
             let body = it.next().unwrap_or("");
-            chat.push(ch, sender, body);
-            if ch == "whisper" {
-                friend.record_whisper(sender, body);
-            }
+            let is_friend = ch == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+            chat.push_with_friend(ch, sender, body, is_friend);
             audio.play_ui(audio::UiSound::ChatMsg);
             continue;
         }
@@ -1760,9 +1886,7 @@ fn network(
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.take_position_reply(&parts);
             remote_players.missile_ops.push(server_missile::MissileOp::Warp(n(1)));
-            p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
-            p0.auto.blacklist.clear();
-            p0.auto.stuck_target = None;
+            p0.auto.state.set_anchor([n(2) as f32, n(3) as f32]);
             continue;
         }
         if parts.first() == Some(&"hit") && parts.len() >= 3 {
@@ -2010,7 +2134,18 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if matches!(parts[..], ["fail", "chat_cooldown"] | ["fail", "world_chat_cooldown", _]) {
+        } else if matches!(
+            parts[..],
+            [
+                "fail",
+                "chat_cooldown"
+                    | "invalid_item_link"
+                    | "msg_too_long"
+                    | "no_team"
+                    | "no_faction"
+                    | "channel_closed"
+            ] | ["fail", "world_chat_cooldown", _]
+        ) {
             chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);
@@ -2022,7 +2157,7 @@ fn network(
             char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
             char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
-            if !f.local && std::env::var_os("JX_AUTOLOGIN").is_none() {
+            if f.local.is_none() && std::env::var_os("JX_AUTOLOGIN").is_none() {
                 pregame.save_choice(&f.account);
             }
             if reauth {
@@ -2269,6 +2404,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
@@ -2868,7 +3004,7 @@ fn walk(
         return;
     }
 
-    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
+    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard() && ui_pointer.active_modal.is_none();
 
     if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -3106,7 +3242,9 @@ fn walk(
 
     if !nav.dialog.open && p.jump.is_none() {
         // With an item on the mouse the right button only lets go of it.
+        // Ignore right-clicks on letterbox bars where `cursor_screen` is `None`.
         let right_click = !ui_pointer.pointer_over_ui
+            && cursor_screen.is_some()
             && nav.inv.held.is_none()
             && mouse.just_pressed(MouseButton::Right);
         // Ctrl+right-click on another player opens the player menu instead of casting.
@@ -5669,6 +5807,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    world.insert_resource(tong_ui::TongState::default());
     world.insert_resource(friend_ui::FriendState::default());
     world.insert_resource(sysmsg_ui::SysMsgState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
@@ -5730,7 +5869,7 @@ fn shot(
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_PHASE").as_deref() == Ok("select") {
         f.phase == char_ui::LoginPhase::CharSelect || (f.frame > 200 && f.notice.is_some())
-    } else if f.local || std::env::var("JX_AUTOLOGIN").is_ok() {
+    } else if f.local.is_some() || std::env::var("JX_AUTOLOGIN").is_ok() {
         f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
@@ -5746,7 +5885,7 @@ fn shot(
         exit.write(AppExit::Success);
     }
     // A game for one player reads its world first.
-    if f.frame > if f.local { 100_000 } else { 1500 } {
+    if f.frame > if f.local.is_some() { 100_000 } else { 1500 } {
         exit.write(AppExit::Success);
     }
 }
@@ -6865,5 +7004,17 @@ mod tests {
         assert_eq!(npc_y.fract(), 0.0);
         assert_eq!((npc_x - cam_x).fract(), 0.0);
         assert_eq!((npc_y - cam_y).fract(), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod chat_event_tests {
+    use super::is_chat_event;
+
+    #[test]
+    fn forwards_plain_and_linked_chat_events() {
+        assert!(is_chat_event("chat near player hello"));
+        assert!(is_chat_event("chatlink near player 61.62.63"));
+        assert!(!is_chat_event("chatlink_fake near player text"));
     }
 }
