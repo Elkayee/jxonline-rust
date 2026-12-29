@@ -55,6 +55,7 @@ mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
 mod tianwang_disciple;
+mod wudu_enrollment;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
