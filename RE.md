@@ -1601,6 +1601,25 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
 | Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
 
+### Lịch chạy thuyền, API dọn map và khóa cừu sát (`#552`)
+
+Đối chiếu disassembly trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng ký hiệu `re/dump/core_functions.txt`, `re/dump/lua_functions.txt`:
+
+| Hàm | Địa chỉ | Kết luận (`jx_linux_y`) | Cài đặt Rust |
+|---|---|---|---|
+| `InitSystemTimeTask` | `0x08067360` | Nạp `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT`), gọi `time()` + `localtime()` (`0x080673cd`) lấy giờ/phút cục bộ (`tm_hour` tại `+0x8`, `tm_min` tại `+0x4`). | `crates/jx-events/src/mission.rs` (`load_system_time_tasks`, `local_day_hour_min`, `MissionManager::system_time_tasks`) |
+| `g_GetNextSystemTimeTask` | `0x08112c90` | Gọi `time()` + `localtime()` (`0x08112d03`) so khớp mốc `(ngày, giờ, phút)` cục bộ, mỗi mốc chạy tối đa 1 lần; caller tại `0x0811126e` gọi `g_ExecuteScript(script, "main", ...)` (`0x082657e5`). Riêng `fldmap_boat1.lua` dùng chuẩn S3Relay (`fenglingdu_main`) nên dispatcher gọi `"fenglingdu_main"` cho script này và `"main"` cho các script còn lại. | `MissionManager::take_due_system_time_tasks` / `take_due_system_time_tasks_at`, `bins/gameserver/src/listen/commands.rs` (`tick_system_time_tasks`) |
+| `LuaClearMapNpc` (`ClearMapNpc`) | `0x0811a2f0` | Xóa toàn bộ NPC trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_npc` (`lua_vm/api/battle.rs`), `MapOp::ClearNpcs` (`listen/commands.rs`) |
+| `LuaClearMapTrap` (`ClearMapTrap`) | `0x0811a0a0` | Xóa bẫy trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_trap` (`lua_vm/api/battle.rs`), `MapOp::ClearTraps` (`listen/commands.rs`) |
+| `LuaClearMapObj` (`ClearMapObj`) | `0x0811a120` | Xóa vật phẩm rơi trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_obj` (`lua_vm/api/battle.rs`), `MapOp::ClearObjs` (`listen/commands.rs`) |
+| `LuaForbidEnmity` (`ForbidEnmity`) | `0x0811fd20` | Bật/tắt cờ cấm mở cừu sát (`KPlayerPK::EnmityPKOpen`) cho người chơi hiện tại (`flag == 1`, đã cài từ `#529`). | `CharacterStats::forbid_enmity`, `cb_forbid_enmity` (`lua_vm/api/battle.rs`), `bins/gameserver/src/pk.rs` (`open_revenge`) |
+| `LuaGetItemStackCount` (`GetItemStackCount`) | `0x08115fd0` | Yêu cầu đúng 1 tham số (`lua_gettop == 1`), trả `-1` nếu index không hợp lệ/không tìm thấy, ngược lại trả `m_nStackNum` (`+0x218`, tối thiểu `1`). | `cb_get_item_stack_count` (`lua_vm/api/item.rs`), đăng ký `GetItemStackCount` trong `lua_vm/mod.rs` |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Đã cài từ `#525`. | `CharacterStats::allow_create_team`, `cb_set_create_team` |
+
+*Chi tiết đồng bộ hành vi:*
+- `OpenMission`/`CloseMission`/`RunMission` được chạy tuần tự theo đúng thứ tự op trong `apply_mission_and_npc_ops_depth` để `InitMission()` chạy ngay tại `OpenMission(15)` và không ghi đè `SetMissionV(MS_STATE, 1)` của `fldmap_boat1.lua`.
+- Lệnh `dlg_give` (`GiveItemUI`) cập nhật `role.world/x/y`, `on_map_change`, `trigger_mission_on_leave_world`, và tôn trọng `outcome.fight_state_set` để `fld_TakeBoat` chuyển người chơi lên thuyền `337`/`338`/`339` với `fight_state = 0` trong 10 phút chờ xuất phát.
+
 ---
 
 ## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)

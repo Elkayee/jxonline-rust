@@ -1408,6 +1408,7 @@ mod auto;
 mod buffs;
 mod cuiyan;
 mod emei;
+mod fengling;
 mod five_sects;
 mod kunlun_curses;
 mod kunlun_zones;
