@@ -18,7 +18,7 @@ use crate::Net;
 pub const ID: &str = "simbot";
 
 pub const PANEL_W: f32 = 272.0;
-pub const PANEL_H: f32 = 266.0;
+pub const PANEL_H: f32 = 292.0;
 const PANEL_H_RECRUIT: f32 = 448.0;
 const COMP_ROWS: usize = 6;
 const MIN_LEVEL: i32 = 1;
@@ -698,12 +698,39 @@ fn spawn(mut commands: Commands) {
                         .with_children(|r| {
                             spawn_btn(r, CompBtn::ResetStats, "Reset TN", BG_BTN_DANGER, BORDER_DIM, 76.0, 21.0, TEXT_MAIN);
                             spawn_btn(r, CompBtn::ResetSkills, "Reset KN", BG_BTN_DANGER, BORDER_DIM, 76.0, 21.0, TEXT_MAIN);
-                            spawn_btn(r, CompBtn::SetLevel, "Đổi cấp", BG_BTN, BORDER_GOLD, 78.0, 21.0, TEXT_GOLD);
+                            spawn_btn(r, CompBtn::DeleteSelected, "Xóa", BG_BTN_DANGER, BORDER_GOLD, 78.0, 21.0, TEXT_MAIN);
                         });
+                    v.spawn(Node {
+                        width: Val::Percent(100.0),
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(4.0),
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        r.spawn(text_node("Cấp (1-200):", UiFont::SM_F32, TEXT_GOLD, Align::Left));
+                        r.spawn((
+                            CompBtn::LevelInput,
+                            LevelInputBox,
+                            Node {
+                                width: Val::Px(56.0),
+                                height: Val::Px(21.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_OUTER),
+                            BorderColor::all(BORDER_GOLD),
+                        ))
+                        .with_children(|lbl| {
+                            lbl.spawn((LevelLabel, text_node("60", UiFont::SM_F32, TEXT_GOLD, Align::Center).0, Node::default()));
+                        });
+                        spawn_btn(r, CompBtn::SetLevel, "Đổi cấp", BG_BTN, BORDER_GOLD, 78.0, 21.0, TEXT_GOLD);
+                    });
                     v.spawn(Node { width: Val::Percent(100.0), column_gap: Val::Px(4.0), ..default() })
                         .with_children(|r| {
-                            spawn_btn(r, CompBtn::DeleteSelected, "Xóa", BG_BTN_DANGER, BORDER_GOLD, 56.0, 21.0, TEXT_MAIN);
-                            spawn_btn(r, CompBtn::BackToPlayer, "Về nhân vật chính", BG_BTN_PRIMARY, BORDER_GOLD, 178.0, 21.0, TEXT_GOLD);
+                            spawn_btn(r, CompBtn::BackToPlayer, "Về nhân vật chính", BG_BTN_PRIMARY, BORDER_GOLD, 238.0, 21.0, TEXT_GOLD);
                         });
                 });
 
@@ -769,7 +796,7 @@ fn spawn(mut commands: Commands) {
                         ..default()
                     })
                     .with_children(|row| {
-                        row.spawn(text_node("2. Cấp bắt đầu (1-99):", UiFont::SM_F32, TEXT_GOLD, Align::Left));
+                        row.spawn(text_node("2. Cấp bắt đầu (1-200):", UiFont::SM_F32, TEXT_GOLD, Align::Left));
                         row.spawn((
                             CompBtn::LevelInput,
                             LevelInputBox,
