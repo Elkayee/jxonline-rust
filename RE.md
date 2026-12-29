@@ -1946,6 +1946,17 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 38 - Auto buff, bùa và hào quang có thời gian lặp riêng (`#678`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 3: `Support1..3`, `Aura1..3`, `LifeReplenishCK`/`Edit`) của VLOFFLINE:
+
+- **3 ô buff/bùa & 3 ô hào quang độc lập:** `support_skills` / `support_repeat_ms` (`SupportRepeatMs*`) và `aura_skills` / `aura_repeat_ms` (`AuraRepeatMs*`) với bộ đếm cooldown riêng trong `AutoState` (`support_cds`, `aura_cds`, `aura_step`). Hào quang xoay vòng giữa các ô đã cấu hình.
+- **Bỏ qua buff còn hiệu lực:** `BuffCandidate.remaining_secs` đọc từ `stats.skill_states` (`remaining_secs`); không thi triển lại khi thời gian còn `> 3.0s` (`BUFF_REFRESH_MARGIN_SECS`).
+- **Chế độ (`BuffMode`):** `BuffThenFight` (buff trước rồi đánh) và `BuffOnly` (chỉ buff/bùa/hào quang/hồi máu đồng đội, không đánh quái).
+- **Hồi máu đồng đội (`LifeRep` / Nga My):** chọn đồng đội có `%HP` thấp nhất `<= life_rep_pct` trong `allies` và phát `AutoAction::HealAlly` (mặc định dùng kỹ năng `93` Từ Hàng Phổ Độ khi `life_rep_skill == 0`, cooldown `2.0s`).
+
+---
+
 ## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
 
 - Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.

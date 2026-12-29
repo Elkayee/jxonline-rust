@@ -35,6 +35,8 @@ pub const MSG_SAFE_ZONE: &str =
 pub const POTION_COOLDOWN_SECS: f32 = 0.85;
 pub const ANTI_POISON_COOLDOWN_SECS: f32 = 1.0;
 pub const BUFF_COOLDOWN_SECS: f32 = 24.0;
+pub const BUFF_REFRESH_MARGIN_SECS: f32 = 3.0;
+pub const HEAL_COOLDOWN_SECS: f32 = 2.0;
 pub const PICKUP_COOLDOWN_SECS: f32 = 0.6;
 pub const STUCK_TIMEOUT_SECS: f32 = 4.0;
 pub const BLACKLIST_TTL_SECS: f32 = 12.0;
@@ -64,6 +66,31 @@ impl PickupFilter {
             Self::All => "Tất cả",
             Self::GoldAndMoney => "Hoàng Kim & Tiền",
             Self::Off => "Tắt",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuffMode {
+    /// Buff/aura first, then fight monsters.
+    #[default]
+    BuffThenFight,
+    /// Only cast buffs, curses, auras, and team heals (no monster attacks).
+    BuffOnly,
+}
+
+impl BuffMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::BuffThenFight => Self::BuffOnly,
+            Self::BuffOnly => Self::BuffThenFight,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BuffThenFight => "Buff rồi đánh",
+            Self::BuffOnly => "Chỉ buff/bùa",
         }
     }
 }
@@ -148,6 +175,23 @@ pub struct AutoConfig {
     pub return_from_portal_secs: u32,
     // --- Other tabs ---
     pub auto_buff: bool,
+    // --- Support / Buff / Aura / Team Heal (VLOFFLINE `UiAutoPlay.ini`, #678) ---
+    /// `Support1..3`: up to 3 buff/curse skill IDs (`0` = unused).
+    pub support_skills: [u16; 3],
+    /// `SupportRepeatMs*`: independent repeat interval (ms) for each support slot.
+    pub support_repeat_ms: [u32; 3],
+    /// `Aura1..3`: up to 3 aura skill IDs to rotate (`0` = unused).
+    pub aura_skills: [u16; 3],
+    /// `AuraRepeatMs*`: independent repeat interval (ms) for each aura slot.
+    pub aura_repeat_ms: [u32; 3],
+    /// Buff mode: buff then fight, or buff/curse only.
+    pub buff_mode: BuffMode,
+    /// `LifeReplenishCK` / `NgaMi`: heal/buff allies below `life_rep_pct`.
+    pub life_rep_enabled: bool,
+    /// `LifeReplenishEdit`: ally HP percent threshold.
+    pub life_rep_pct: i32,
+    /// Skill ID used to heal/buff low-HP allies (`0` = auto-detect Nga My heal 93).
+    pub life_rep_skill: u16,
     pub pickup: PickupFilter,
     pub return_to_anchor: bool,
 }
@@ -203,6 +247,14 @@ impl Default for AutoConfig {
             return_from_portal: false,
             return_from_portal_secs: 5,
             auto_buff: true,
+            support_skills: [0; 3],
+            support_repeat_ms: [24_000; 3],
+            aura_skills: [0; 3],
+            aura_repeat_ms: [10_000; 3],
+            buff_mode: BuffMode::BuffThenFight,
+            life_rep_enabled: false,
+            life_rep_pct: 75,
+            life_rep_skill: 0,
             pickup: PickupFilter::All,
             return_to_anchor: true,
         }
@@ -294,6 +346,10 @@ pub struct AutoState {
     pub portal_return_timer: f32,
     pub saved_anchor: Option<[f32; 2]>,
     pub buff_cd: f32,
+    pub support_cds: [f32; 3],
+    pub aura_cds: [f32; 3],
+    pub aura_step: u8,
+    pub heal_cd: f32,
     pub pickup_cd: f32,
     pub stuck_target: Option<u32>,
     pub stuck_hp: i32,
@@ -311,6 +367,7 @@ impl AutoState {
         self.stuck_target = None;
         self.stuck_t = 0.0;
         self.blacklist.clear();
+        self.aura_step = 0;
         self.combat_step = 0;
         self.opener_used_for = None;
         self.combo_active = false;
@@ -341,11 +398,23 @@ impl AutoState {
 }
 
 /// Pre-filtered skill candidate eligible for periodic auto-buffing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuffCandidate {
     pub id: u16,
     pub is_aura: bool,
     pub is_physical: bool,
+    /// Remaining active duration in seconds (0.0 if inactive / unknown).
+    pub remaining_secs: f32,
+}
+
+/// Party member (or self) considered for `LifeRep` healing/buffing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoAlly {
+    pub id: u32,
+    pub pos: [f32; 2],
+    pub hp: i32,
+    pub hp_max: i32,
+    pub is_self: bool,
 }
 
 /// Combat skill candidate evaluated in priority order (right-click, quickbar, left-click).
@@ -410,6 +479,7 @@ pub struct AutoInput<'a> {
     pub basic_skill: u16,
     pub npcs: &'a [AutoNpc],
     pub drops: &'a [AutoDrop],
+    pub allies: &'a [AutoAlly],
 }
 
 /// One decision step emitted by [`tick`]. Callers translate these into existing player commands.
@@ -423,6 +493,10 @@ pub enum AutoAction {
         skill_id: u16,
         is_aura: bool,
         is_physical: bool,
+    },
+    HealAlly {
+        target_id: u32,
+        skill_id: u16,
     },
     PickDrop(u32),
     ClearTarget,
@@ -517,6 +591,13 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
     state.anti_poison_cd = (state.anti_poison_cd - dt).max(0.0);
     state.combo_gap_cd = (state.combo_gap_cd - dt).max(0.0);
     state.buff_cd = (state.buff_cd - dt).max(0.0);
+    for cd in &mut state.support_cds {
+        *cd = (*cd - dt).max(0.0);
+    }
+    for cd in &mut state.aura_cds {
+        *cd = (*cd - dt).max(0.0);
+    }
+    state.heal_cd = (state.heal_cd - dt).max(0.0);
     state.pickup_cd = (state.pickup_cd - dt).max(0.0);
     state.blacklist.retain(|_, ttl| {
         *ttl -= dt;
@@ -614,15 +695,90 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
         state.potion_cd = state.hp_potion_cd.max(state.mp_potion_cd);
     }
 
-    // 2. Periodic Auto-Buff (caller filters by HorseLimit & EqtLimit)
-    if cfg.auto_buff && state.buff_cd <= 0.0 && !p.is_jumping && p.attack_cd <= 0.0 {
-        if let Some(buff) = input.buff_skills.first() {
-            actions.push(AutoAction::CastBuff {
-                skill_id: buff.id,
-                is_aura: buff.is_aura,
-                is_physical: buff.is_physical,
-            });
-            state.buff_cd = BUFF_COOLDOWN_SECS;
+    // 2. Team Heal (`LifeRep` / Nga My) + Support Buffs (`Support1..3`) + Aura Rotation (`Aura1..3`)
+    if !p.is_jumping && p.attack_cd <= 0.0 {
+        // 2a. Heal lowest-HP% ally below threshold if configured
+        if cfg.life_rep_enabled && state.heal_cd <= 0.0 {
+            let heal_id = if cfg.life_rep_skill != 0 {
+                cfg.life_rep_skill
+            } else {
+                93 // Nga My Từ Hàng Phổ Độ fallback
+            };
+            let heal_ok = input.buff_skills.iter().any(|b| b.id == heal_id && !b.is_aura);
+            if heal_ok {
+                let target = input
+                    .allies
+                    .iter()
+                    .filter(|a| a.hp > 0 && (a.hp * 100) / a.hp_max.max(1) <= cfg.life_rep_pct)
+                    .min_by_key(|a| (a.hp * 100) / a.hp_max.max(1));
+                if let Some(ally) = target {
+                    actions.push(AutoAction::HealAlly {
+                        target_id: ally.id,
+                        skill_id: heal_id,
+                    });
+                    state.heal_cd = HEAL_COOLDOWN_SECS;
+                }
+            }
+        }
+
+        // 2b. Configured Support1..3 with independent repeat timers (skip if active duration > margin)
+        if cfg.auto_buff {
+            let has_support_cfg = cfg.support_skills.iter().any(|&s| s != 0);
+            if has_support_cfg {
+                for i in 0..3 {
+                    let sid = cfg.support_skills[i];
+                    if sid == 0 || state.support_cds[i] > 0.0 {
+                        continue;
+                    }
+                    if let Some(buff) = input.buff_skills.iter().find(|b| b.id == sid) {
+                        if buff.remaining_secs > BUFF_REFRESH_MARGIN_SECS {
+                            continue;
+                        }
+                        actions.push(AutoAction::CastBuff {
+                            skill_id: buff.id,
+                            is_aura: buff.is_aura,
+                            is_physical: buff.is_physical,
+                        });
+                        state.support_cds[i] = cfg.support_repeat_ms[i].max(1000) as f32 / 1000.0;
+                        break;
+                    }
+                }
+            } else if state.buff_cd <= 0.0 {
+                if let Some(buff) = input
+                    .buff_skills
+                    .iter()
+                    .find(|b| !b.is_aura && b.remaining_secs <= BUFF_REFRESH_MARGIN_SECS)
+                    .or_else(|| input.buff_skills.first())
+                {
+                    if buff.remaining_secs <= BUFF_REFRESH_MARGIN_SECS {
+                        actions.push(AutoAction::CastBuff {
+                            skill_id: buff.id,
+                            is_aura: buff.is_aura,
+                            is_physical: buff.is_physical,
+                        });
+                        state.buff_cd = BUFF_COOLDOWN_SECS;
+                    }
+                }
+            }
+
+            // 2c. Aura1..3 rotation with independent repeat timers
+            for offset in 0..3 {
+                let idx = (state.aura_step as usize + offset) % 3;
+                let sid = cfg.aura_skills[idx];
+                if sid == 0 || state.aura_cds[idx] > 0.0 {
+                    continue;
+                }
+                if let Some(aura) = input.buff_skills.iter().find(|b| b.id == sid) {
+                    actions.push(AutoAction::CastBuff {
+                        skill_id: aura.id,
+                        is_aura: true,
+                        is_physical: aura.is_physical,
+                    });
+                    state.aura_cds[idx] = cfg.aura_repeat_ms[idx].max(1000) as f32 / 1000.0;
+                    state.aura_step = ((idx + 1) % 3) as u8;
+                    break;
+                }
+            }
         }
     }
 
@@ -654,6 +810,11 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
         }
     }
     if p.pickup_target.is_some() {
+        return actions;
+    }
+
+    // BuffOnly mode: skip combat & anchor movement
+    if cfg.buff_mode == BuffMode::BuffOnly {
         return actions;
     }
 
@@ -808,6 +969,7 @@ mod tests {
             basic_skill: 53,
             npcs,
             drops,
+            allies: &[],
         }
     }
 
@@ -846,6 +1008,14 @@ mod tests {
             return_from_portal: true,
             return_from_portal_secs: 8,
             auto_buff: false,
+            support_skills: [100, 101, 0],
+            support_repeat_ms: [15_000, 30_000, 24_000],
+            aura_skills: [200, 201, 0],
+            aura_repeat_ms: [5_000, 8_000, 10_000],
+            buff_mode: BuffMode::BuffOnly,
+            life_rep_enabled: true,
+            life_rep_pct: 70,
+            life_rep_skill: 93,
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: false,
             auto_portal: true,
@@ -859,6 +1029,8 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert_eq!(partial.buff_mode, BuffMode::BuffThenFight);
+        assert!(!partial.life_rep_enabled);
         assert!(partial.kill_npc);
         assert!(!partial.over_target);
         assert_eq!(partial.combat_skills, [0; 5]);
@@ -914,8 +1086,8 @@ mod tests {
     fn casts_first_buff_and_respects_cooldown_and_jumping() {
         let cfg = AutoConfig::default();
         let buffs = [
-            BuffCandidate { id: 100, is_aura: false, is_physical: true },
-            BuffCandidate { id: 101, is_aura: true, is_physical: false },
+            BuffCandidate { id: 100, is_aura: false, is_physical: true, remaining_secs: 0.0 },
+            BuffCandidate { id: 101, is_aura: true, is_physical: false, remaining_secs: 0.0 },
         ];
         let mut p = player();
         let mut st = state_on();
@@ -1044,6 +1216,7 @@ mod tests {
             basic_skill: 53,
             npcs: &npcs,
             drops: &[],
+            allies: &[],
         };
         assert_eq!(
             tick(&mut st, &inp),
@@ -1077,6 +1250,89 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn support_and_aura_repeat_timers_skip_active_and_rotate() {
+        let mut cfg = AutoConfig::default();
+        cfg.support_skills = [100, 101, 0];
+        cfg.support_repeat_ms = [10_000, 5_000, 24_000];
+        cfg.aura_skills = [200, 201, 0];
+        cfg.aura_repeat_ms = [2_000, 2_000, 10_000];
+        cfg.buff_mode = BuffMode::BuffOnly;
+
+        let mut st = state_on();
+        let p = player();
+        let buffs = [
+            BuffCandidate { id: 100, is_aura: false, is_physical: false, remaining_secs: 15.0 }, // still active -> skipped!
+            BuffCandidate { id: 101, is_aura: false, is_physical: true, remaining_secs: 1.0 },   // expiring -> cast!
+            BuffCandidate { id: 200, is_aura: true, is_physical: false, remaining_secs: 0.0 },
+            BuffCandidate { id: 201, is_aura: true, is_physical: false, remaining_secs: 0.0 },
+        ];
+        let mob = [AutoNpc {
+            id: 9,
+            pos: [50.0, 0.0],
+            hp: 100,
+            hp_max: 100,
+            alive: true,
+            is_monster: true,
+            is_boss: false,
+            is_contested: false,
+        }];
+
+        // First tick: skips 100 (15s left), casts 101 and aura 200; BuffOnly skips attacking mob #9
+        let acts = tick(&mut st, &input(&cfg, &p, &mob, &[], &buffs));
+        assert_eq!(
+            acts,
+            vec![
+                AutoAction::CastBuff { skill_id: 101, is_aura: false, is_physical: true },
+                AutoAction::CastBuff { skill_id: 200, is_aura: true, is_physical: false },
+            ]
+        );
+        assert_eq!(st.aura_step, 1);
+
+        // Next tick: rotates to aura 201 (independent aura timer)
+        let acts2 = tick(&mut st, &input(&cfg, &p, &mob, &[], &buffs));
+        assert_eq!(
+            acts2,
+            vec![AutoAction::CastBuff { skill_id: 201, is_aura: true, is_physical: false }]
+        );
+        assert_eq!(st.aura_step, 2);
+    }
+
+    #[test]
+    fn life_rep_heals_lowest_hp_ally_below_threshold() {
+        let mut cfg = AutoConfig::default();
+        cfg.auto_buff = false;
+        cfg.life_rep_enabled = true;
+        cfg.life_rep_pct = 75;
+        cfg.life_rep_skill = 93;
+
+        let mut st = state_on();
+        let p = player();
+        let buffs = [BuffCandidate { id: 93, is_aura: false, is_physical: false, remaining_secs: 0.0 }];
+        let allies = [
+            AutoAlly { id: 1, pos: [0.0, 0.0], hp: 80, hp_max: 100, is_self: true },   // 80% > 75%
+            AutoAlly { id: 2, pos: [50.0, 0.0], hp: 60, hp_max: 100, is_self: false }, // 60%
+            AutoAlly { id: 3, pos: [80.0, 0.0], hp: 30, hp_max: 100, is_self: false }, // 30% lowest!
+        ];
+        let inp = AutoInput {
+            dt: 0.05,
+            config: &cfg,
+            player: &p,
+            buff_skills: &buffs,
+            combat_candidates: &[],
+            basic_skill: 53,
+            npcs: &[],
+            drops: &[],
+            allies: &allies,
+        };
+        assert_eq!(
+            tick(&mut st, &inp),
+            vec![AutoAction::HealAlly { target_id: 3, skill_id: 93 }]
+        );
+        // Cooldown prevents spamming heal immediately
+        assert!(tick(&mut st, &inp).is_empty());
     }
 
     #[test]
@@ -1137,6 +1393,7 @@ mod tests {
             basic_skill: 53,
             npcs: &[contested, free_mob],
             drops: &[],
+            allies: &[],
         };
         assert_eq!(
             tick(&mut st, &inp),

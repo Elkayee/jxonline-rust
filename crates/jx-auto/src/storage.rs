@@ -242,6 +242,45 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             _ => invalid.push("combo_life_slots"),
         },
     }
+    parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
+    match obj.get("support_skills") {
+        None => missing.push("support_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 3]>(v.clone()) {
+            Ok(s) => cfg.support_skills = s,
+            Err(_) => invalid.push("support_skills"),
+        },
+    }
+    match obj.get("support_repeat_ms") {
+        None => missing.push("support_repeat_ms"),
+        Some(v) => match serde_json::from_value::<[u32; 3]>(v.clone()) {
+            Ok(s) => cfg.support_repeat_ms = s.map(|n| n.clamp(1000, 300_000)),
+            Err(_) => invalid.push("support_repeat_ms"),
+        },
+    }
+    match obj.get("aura_skills") {
+        None => missing.push("aura_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 3]>(v.clone()) {
+            Ok(s) => cfg.aura_skills = s,
+            Err(_) => invalid.push("aura_skills"),
+        },
+    }
+    match obj.get("aura_repeat_ms") {
+        None => missing.push("aura_repeat_ms"),
+        Some(v) => match serde_json::from_value::<[u32; 3]>(v.clone()) {
+            Ok(s) => cfg.aura_repeat_ms = s.map(|n| n.clamp(1000, 300_000)),
+            Err(_) => invalid.push("aura_repeat_ms"),
+        },
+    }
+    match obj.get("buff_mode") {
+        None => missing.push("buff_mode"),
+        Some(v) => match serde_json::from_value::<crate::BuffMode>(v.clone()) {
+            Ok(m) => cfg.buff_mode = m,
+            Err(_) => invalid.push("buff_mode"),
+        },
+    }
+    parse_bool("life_rep_enabled", &mut cfg.life_rep_enabled, &mut missing, &mut invalid);
+    parse_i32_range("life_rep_pct", MIN_PCT, MAX_PCT, &mut cfg.life_rep_pct, &mut missing, &mut invalid);
+    parse_u16("life_rep_skill", &mut cfg.life_rep_skill, &mut missing, &mut invalid);
     parse_bool("anti_poison", &mut cfg.anti_poison, &mut missing, &mut invalid);
     parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
 
