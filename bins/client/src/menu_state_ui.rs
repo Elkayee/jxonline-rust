@@ -109,6 +109,48 @@ impl MenuStates {
             self.self_state = MENU_STATE_NORMAL;
         }
     }
+
+    /// Open or toggle the trade-open banner prompt (`#621`).
+    /// Returns `Some("trade_close_flag")` when turning off an active trade-open flag.
+    pub fn toggle_trade_open_prompt(&mut self) -> Option<String> {
+        if self.self_state == MENU_STATE_TRADE_OPEN {
+            self.banner_prompt_open = false;
+            self.banner_draft.clear();
+            return Some("trade_close_flag".to_string());
+        }
+        self.banner_prompt_open = true;
+        self.banner_draft = self.self_banner.clone();
+        None
+    }
+
+    /// Submit the banner draft (UTF-8 truncated to `<= 255` bytes) and produce `trade_open [banner]`.
+    pub fn submit_trade_banner(&mut self) -> String {
+        let cleaned = self.banner_draft.replace(['\r', '\n'], " ");
+        let trimmed = cleaned.trim();
+        let end = if trimmed.len() <= 255 {
+            trimmed.len()
+        } else {
+            let mut i = 255;
+            while i > 0 && !trimmed.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let banner = &trimmed[..end];
+        self.banner_prompt_open = false;
+        self.banner_draft.clear();
+        if banner.is_empty() {
+            "trade_open".to_string()
+        } else {
+            format!("trade_open {banner}")
+        }
+    }
+
+    /// Cancel the open trade-banner prompt without changing server state.
+    pub fn cancel_trade_banner(&mut self) {
+        self.banner_prompt_open = false;
+        self.banner_draft.clear();
+    }
 }
 
 #[derive(Component)]
@@ -245,6 +287,22 @@ mod tests {
         st.self_state = MENU_STATE_TRADE_OPEN;
         st.sync_team_open(false);
         assert_eq!(st.self_state, MENU_STATE_TRADE_OPEN);
+    }
+
+    #[test]
+    fn trade_banner_prompt_toggle_submit_and_truncate_621() {
+        let mut st = MenuStates::default();
+        assert_eq!(st.toggle_trade_open_prompt(), None);
+        assert!(st.banner_prompt_open);
+
+        st.banner_draft = "đ".repeat(200);
+        let cmd = st.submit_trade_banner();
+        assert!(cmd.starts_with("trade_open "));
+        assert!(cmd.len() - "trade_open ".len() <= 255);
+        assert!(!st.banner_prompt_open);
+
+        st.self_state = MENU_STATE_TRADE_OPEN;
+        assert_eq!(st.toggle_trade_open_prompt().as_deref(), Some("trade_close_flag"));
     }
 
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
