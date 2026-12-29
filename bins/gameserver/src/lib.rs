@@ -4,7 +4,7 @@
 #[cfg(unix)]
 mod admin;
 mod aura;
-mod battle;
+use jx_events::battle;
 mod bishop_link;
 mod boot;
 mod combat;
@@ -36,7 +36,7 @@ mod lua_vm;
 mod map_names;
 mod map_rules;
 mod map_spawns;
-mod mission;
+use jx_events::mission;
 mod module;
 mod pak_overlay;
 mod pk;

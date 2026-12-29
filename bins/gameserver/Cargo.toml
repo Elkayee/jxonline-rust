@@ -11,6 +11,7 @@ simbot = ["dep:jx-simbot", "dep:jx-nav"]
 
 [dependencies]
 jx-data = { path = "../../crates/jx-data" }
+jx-events = { path = "../../crates/jx-events" }
 jx-lua = { path = "../../crates/jx-lua" }
 jx-pak = { path = "../../crates/jx-pak" }
 jx-role = { path = "../../crates/jx-role" }
