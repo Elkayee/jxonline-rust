@@ -1413,6 +1413,7 @@ mod pvp;
 mod shaolin;
 #[cfg(feature = "simbot")]
 mod simbot;
+mod tangmen;
 mod tianren;
 mod tianwang;
 mod wudang;
