@@ -2007,6 +2007,17 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 42 - Auto theo sau, đi theo tọa độ, tổ đội và lên ngựa (`#682`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 4: `FollowChecker`, `MoveMpsCK`, `PTChecker`, `AutoHorseCK`) của VLOFFLINE:
+
+- **Theo sau (`plan_follow`):** bám `follow_name` khi xa hơn `follow_radius`; mất dấu thì đi tới vị trí thấy lần cuối (`follow_last_pos`) rồi dừng.
+- **Đi vòng theo tọa độ (`next_waypoint`):** lặp qua danh sách `move_waypoints` trên cùng bản đồ, tự chuyển điểm khi cách `<= 60px`.
+- **Tổ đội tự động (`should_auto_invite`, `should_auto_accept`):** lọc theo `PartyKind` (`InviteOnly` / `AcceptOnly` / `InviteAndAccept`) và danh sách tên `party_list` (không phân biệt hoa-thường; danh sách rỗng = chấp nhận mọi người chơi).
+- **Tự lên/xuống ngựa (`desired_horse_state`):** lên ngựa khi di chuyển xa (`>= 320px`), xuống ngựa khi kỹ năng đang đánh không dùng được trên ngựa.
+
+---
+
 ## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
 
 - Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.

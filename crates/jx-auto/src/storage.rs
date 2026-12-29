@@ -340,6 +340,45 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
     parse_i32_range("withdraw_target_money", 0, 1_000_000_000, &mut cfg.withdraw_target_money, &mut missing, &mut invalid);
     parse_bool("sort_bag", &mut cfg.sort_bag, &mut missing, &mut invalid);
     parse_u32_range("sort_bag_interval_secs", 10, 600, &mut cfg.sort_bag_interval_secs, &mut missing, &mut invalid);
+    parse_bool("follow_enabled", &mut cfg.follow_enabled, &mut missing, &mut invalid);
+    match obj.get("follow_name") {
+        None => missing.push("follow_name"),
+        Some(v) => match v.as_str() {
+            Some(s) => cfg.follow_name = s.to_string(),
+            None => invalid.push("follow_name"),
+        },
+    }
+    match obj.get("follow_radius") {
+        None => missing.push("follow_radius"),
+        Some(v) => match v.as_f64() {
+            Some(r) if r.is_finite() => cfg.follow_radius = (r as f32).clamp(40.0, 1200.0),
+            _ => invalid.push("follow_radius"),
+        },
+    }
+    parse_bool("move_waypoints_enabled", &mut cfg.move_waypoints_enabled, &mut missing, &mut invalid);
+    match obj.get("move_waypoints") {
+        None => missing.push("move_waypoints"),
+        Some(v) => match serde_json::from_value::<Vec<[i32; 2]>>(v.clone()) {
+            Ok(wps) => cfg.move_waypoints = wps,
+            Err(_) => invalid.push("move_waypoints"),
+        },
+    }
+    parse_bool("party_enabled", &mut cfg.party_enabled, &mut missing, &mut invalid);
+    match obj.get("party_kind") {
+        None => missing.push("party_kind"),
+        Some(v) => match serde_json::from_value::<crate::PartyKind>(v.clone()) {
+            Ok(k) => cfg.party_kind = k,
+            Err(_) => invalid.push("party_kind"),
+        },
+    }
+    match obj.get("party_list") {
+        None => missing.push("party_list"),
+        Some(v) => match serde_json::from_value::<Vec<String>>(v.clone()) {
+            Ok(list) => cfg.party_list = list,
+            Err(_) => invalid.push("party_list"),
+        },
+    }
+    parse_bool("auto_horse", &mut cfg.auto_horse, &mut missing, &mut invalid);
     parse_bool("return_to_anchor", &mut cfg.return_to_anchor, &mut missing, &mut invalid);
     parse_bool("auto_portal", &mut cfg.auto_portal, &mut missing, &mut invalid);
     parse_bool("tp_life_less", &mut cfg.tp_life_less, &mut missing, &mut invalid);
