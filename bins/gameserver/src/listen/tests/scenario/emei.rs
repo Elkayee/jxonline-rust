@@ -338,3 +338,68 @@ fn scenario_targeted_ally_cast_716() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_emei_aoe_82_91_380_106() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Nga Mi: 82, 91, 380 vùng thật không giới hạn 6 mục tiêu (#106)");
+    sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 10_000,
+        mana: 10_000,
+        skills: vec![(82, 20), (91, 20), (380, 20)],
+        ..PlayerCfg::new("em", "EmeiAoE")
+    });
+    // 8 dummies grouped tightly around target point (1000, 1000) + 1 far dummy at (1400, 1000).
+    let near_ids: Vec<u32> = (0..8)
+        .map(|i| {
+            let dx = ((i % 4) - 1) * 16;
+            let dy = ((i / 4) as i32) * 16;
+            sc.spawn_dummy(DummyCfg {
+                def: 0,
+                ..DummyCfg::new(9600 + i as u32, 1000 + dx, 1000 + dy, 50_000)
+            })
+        })
+        .collect();
+    let far_id = sc.spawn_dummy(DummyCfg {
+        def: 0,
+        ..DummyCfg::new(9699, 1400, 1000, 50_000)
+    });
+
+    for (sid, name) in [(82u16, "Tứ Tượng Đồng Quy"), (91, "Phật Quang Phổ Chiếu"), (380, "Phong Sương Toái Ảnh")] {
+        for &id in near_ids.iter().chain(std::iter::once(&far_id)) {
+            let mut npcs = sc.world.npcs.lock().unwrap();
+            if let Some(n) = npcs.iter_mut().find(|n| n.id == id) {
+                n.hp = 50_000;
+            }
+        }
+        sc.with_role_mut("em", |r| {
+            r.stats.mana = 10_000;
+            r.reset_action_timers();
+        });
+        let out = sc.exec("em", &format!("cast {sid} 1000 1000"));
+        sc.tick(25);
+        let hps: Vec<i32> = near_ids.iter().map(|&id| sc.dummy_hp(id)).collect();
+        let hits = hps.iter().filter(|&&hp| hp < 50_000).count();
+        let far_hp = sc.dummy_hp(far_id);
+        let ok = !out.contains("fail ") && hits == 8 && far_hp == 50_000;
+        report.record(
+            &format!("Skill {sid} ({name}) trúng đủ 8/8 mục tiêu trong vùng"),
+            "hits=8/8, far=50000",
+            format!("hits={hits}/8 min_max=({}/{}) far={far_hp}", hps.iter().min().unwrap(), hps.iter().max().unwrap()),
+            ok,
+            out,
+        );
+    }
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
