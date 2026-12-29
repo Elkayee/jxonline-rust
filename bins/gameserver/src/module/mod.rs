@@ -113,8 +113,8 @@ pub(crate) trait ServerModule: Any + Send + Sync {
     /// Called when the engine finished a tick, with its teams, timers and missions.
     fn after_tick(&self, _world: &World, _now: u64) {}
 
-    /// The player said something to the people near. The caller holds no lock.
-    fn on_near_chat(&self, _world: &World, _account: &str, _text: &str) {}
+    /// The player said something on `near` or `world`. The caller holds no lock.
+    fn on_chat(&self, _world: &World, _account: &str, _channel: &str, _text: &str) {}
 
     /// A bound item cannot be sold or thrown away.
     fn is_bound(&self, _item: &ItemInstance) -> bool {
@@ -275,9 +275,9 @@ impl Modules {
         }
     }
 
-    pub fn on_near_chat(&self, world: &World, account: &str, text: &str) {
+    pub fn on_chat(&self, world: &World, account: &str, channel: &str, text: &str) {
         for module in &self.0 {
-            module.on_near_chat(world, account, text);
+            module.on_chat(world, account, channel, text);
         }
     }
 

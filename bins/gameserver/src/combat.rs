@@ -3114,7 +3114,7 @@ pub fn tick_npcs_with_skill_casts(
         if now % 10 == 0 && npc.hp > 0 {
             let eff = npc.life_replenish + npc.status.curse_life_replenish_v(now);
             if eff != 0 {
-                npc.hp = (npc.hp + eff).clamp(0, npc.hp_max);
+                npc.hp = (npc.hp + eff).clamp(1, npc.hp_max);
             }
         }
 

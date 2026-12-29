@@ -1403,12 +1403,17 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
 }
 
 mod auto;
+mod buffs;
 mod cuiyan;
 mod emei;
+mod kunlun_curses;
 mod late_maps;
 mod pack_scripts;
 mod pvp;
+mod shaolin;
 #[cfg(feature = "simbot")]
 mod simbot;
+mod tangmen;
 mod tianren;
+mod tianwang;
 mod wudang;

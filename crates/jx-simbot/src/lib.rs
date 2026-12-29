@@ -13,6 +13,7 @@ pub mod events;
 pub mod lod;
 pub mod model;
 pub mod schedule;
+pub mod sect;
 pub mod store;
 
 pub use chat::{ChatContext, ChatVars, TemplateChatEngine};
