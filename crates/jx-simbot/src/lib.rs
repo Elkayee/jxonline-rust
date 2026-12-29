@@ -3,9 +3,11 @@
 //! Holds pure configuration, separate JSON/JSONL persistence (`SimbotStore`),
 //! and bot data models isolated from `gameserver` and `goddess`.
 
+pub mod brain;
 pub mod chat;
 pub mod chatter;
 pub mod config;
+pub mod companion_paths;
 pub mod economy;
 pub mod events;
 pub mod lod;

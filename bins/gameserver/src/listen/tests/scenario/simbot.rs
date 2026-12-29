@@ -593,7 +593,7 @@ fn scenario_simbot_tianwang_route_669() {
         let path = paths.iter().find(|p| jx_data::ten_file::to_new(p).ends_with(name)).unwrap();
         let mut npc = test_npc(*map, 9000 + i as u32, 1000, 1000, name);
         npc.kind = 3;
-        npc.script = format!("\\\\{}", path.replace('/', "\\"));
+        npc.script = format!("\\\\{}", jx_data::ten_file::to_new(path).replace('/', "\\"));
         sc.world.npcs.lock().unwrap().push(npc);
     }
     let plan = tianwang().unwrap();
@@ -610,7 +610,7 @@ fn scenario_simbot_tianwang_route_669() {
             let empty = HashMap::new();
             let scene = Scene { world: &sc.world, now: turn, cfg: &cfg, bands: &[], teams: &teams,
                 leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
-                npcs: &npcs, ground: &[] };
+                npcs: &npcs, ground: &[], pk_targets: &HashMap::new() };
             sect::next(&plan, &scene, role)
         };
         match step {

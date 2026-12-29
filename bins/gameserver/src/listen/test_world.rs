@@ -27,6 +27,7 @@ pub(crate) fn new_real_test_world(host: crate::module::simbot::SimbotHost, map_i
     for m in &maps {
         w.traps.ready.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
         w.obstacles.ready.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
+        w.real_regions.insert(m.id, m.real_regions.clone());
         w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
     }
     (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps, jx_data::Start { map: 53, at: None });
@@ -70,6 +71,7 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+        quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         modules,
         save_tx: None,
@@ -93,6 +95,8 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(missions),
         battles: Default::default(),
