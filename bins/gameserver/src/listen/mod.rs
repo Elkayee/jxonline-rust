@@ -403,8 +403,9 @@ pub(crate) fn clear_role_effects_on_death(role: &mut Role) {
     role.status.clear();
     role.stats.clear_potion_states();
     role.stats.life_replenish.clear();
-    if !role.stats.skill_states.is_empty() {
-        role.stats.skill_states.clear();
+    let before = role.stats.skill_states.len();
+    role.stats.skill_states.retain(|s| s.keep_on_death);
+    if role.stats.skill_states.len() != before {
         role.stat_dirty = true;
     }
     role.active_aura = None;
@@ -637,6 +638,8 @@ impl Role {
                     skill_id: s.skill_id,
                     level: s.level,
                     remaining_frames: s.remaining_frames,
+                    state_type: s.state_type,
+                    keep_on_death: s.keep_on_death,
                 })
                 .collect(),
             stations: self.stats.stations.clone(),
@@ -826,6 +829,8 @@ impl Role {
                 skill_id: s.skill_id,
                 level: s.level,
                 remaining_frames: s.remaining_frames,
+                state_type: s.state_type,
+                keep_on_death: s.keep_on_death,
             })
             .collect();
         stats.timer_task_id = data.timer_task_id;
@@ -1256,6 +1261,14 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                     let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
                     if next != role.stats.life {
                         role.stats.life = next;
+                        role.stat_dirty = true;
+                    }
+                }
+                let curse_mp = role.status.curse_mana_replenish_v(now);
+                if curse_mp != 0 && !role.stats.is_dead() {
+                    let next = (role.stats.mana + curse_mp).clamp(0, role.stats.mana_max);
+                    if next != role.stats.mana {
+                        role.stats.mana = next;
                         role.stat_dirty = true;
                     }
                 }

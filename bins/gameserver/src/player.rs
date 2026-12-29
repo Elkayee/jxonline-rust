@@ -137,6 +137,7 @@ pub struct SkillDef {
     pub missle_col_follow_target: bool,
     pub missle_auto_explode: bool,
     pub missle_move_kind: i32,
+    pub missle_relative_pos_type: i32,
     pub missle_speed: i32,
     pub missle_life_time: i32,
     /// `MissleHeight` in `Missles.txt` (`KMissle` keeps it as `<< 10`).
@@ -1499,7 +1500,7 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32, i32)> =
+        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32, i32, i32)> =
             HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
@@ -1521,6 +1522,7 @@ impl PlayerTables {
                 let height = tab.get_int(row, "MissleHeight", 0);
                 let z_speed = tab.get_int(row, "Zspeed", 0);
                 let z_acc = tab.get_int(row, "Zacc", 0);
+                let relative_pos_type = tab.get_int(row, "RelativePosType", 0);
                 missle_meta.insert(
                     mid,
                     (
@@ -1537,6 +1539,7 @@ impl PlayerTables {
                         height,
                         z_speed,
                         z_acc,
+                        relative_pos_type,
                     ),
                 );
             }
@@ -1593,15 +1596,16 @@ impl PlayerTables {
                     missle_height,
                     missle_z_speed,
                     missle_z_acc,
+                    missle_relative_pos_type,
                 ) = if skill_style == 1 {
                     // `KNpc::CastMeleeSkill` (`0x0809bfa0`): for `SkillStyle == 1`, `ChildSkillId`
                     // references a child skill in `Skills.txt`; missile data is resolved in pass 2.
-                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0)
+                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0, 0)
                 } else {
                     missle_meta
                         .get(&child_skill_id)
                         .copied()
-                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0))
+                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0, 0))
                 };
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
@@ -1667,6 +1671,7 @@ impl PlayerTables {
                         missle_col_follow_target,
                         missle_auto_explode,
                         missle_move_kind,
+                        missle_relative_pos_type,
                         missle_speed,
                         missle_life_time,
                         missle_height,
@@ -1743,6 +1748,7 @@ impl PlayerTables {
                 parent.missle_col_follow_target = child.missle_col_follow_target;
                 parent.missle_auto_explode = child.missle_auto_explode;
                 parent.missle_move_kind = child.missle_move_kind;
+                parent.missle_relative_pos_type = child.missle_relative_pos_type;
                 parent.missle_speed = child.missle_speed;
                 parent.missle_life_time = child.missle_life_time;
                 parent.missle_height = child.missle_height;
@@ -2061,6 +2067,8 @@ pub struct SkillStateEntry {
     pub skill_id: u16,
     pub level: i32,
     pub remaining_frames: i32,
+    pub state_type: i32,
+    pub keep_on_death: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2099,6 +2107,13 @@ pub struct AuraStateBonus {
     pub return_res_p: i32,
     /// `fatallystrikeres_p` (`KNpcAttribModify::FatallyStrikeResP`, `0xad` = 173).
     pub fatally_strike_res: i32,
+    /// `addphysicsdamage_p` (val, param3 weapon code) for timed buffs/auras (16, 124, 178, 273).
+    pub add_physics_dmg_p: i32,
+    pub add_physics_dmg_weapon: i32,
+    /// `addcolddamage_v` for timed buffs/auras (273).
+    pub add_cold_dmg_v: i32,
+    /// `deadlystrikeenhance_p` for timed buffs/auras (130, 178, 273).
+    pub deadly_strike_p: i32,
 }
 
 /// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
@@ -2914,6 +2929,16 @@ impl CharacterStats {
             b.mp_regen += ab.mana_regen;
             b.return_res_p += ab.return_res_p;
             b.fatally_strike_res += ab.fatally_strike_res;
+            if ab.add_physics_dmg_p != 0
+                && weapon_matches_add_physics_damage_p(
+                    ab.add_physics_dmg_weapon,
+                    self.equipped_weapon_code(),
+                )
+            {
+                b.dmg_pct += ab.add_physics_dmg_p;
+            }
+            b.cold_dmg += ab.add_cold_dmg_v;
+            b.deadly_strike += ab.deadly_strike_p;
         }
         b
     }
@@ -3128,6 +3153,18 @@ impl CharacterStats {
         state_type: i32,
         force: bool,
     ) -> bool {
+        self.apply_skill_state_full(skill_id, level, frames, state_type, force, false)
+    }
+
+    pub fn apply_skill_state_full(
+        &mut self,
+        skill_id: u16,
+        level: i32,
+        frames: i32,
+        state_type: i32,
+        force: bool,
+        keep_on_death: bool,
+    ) -> bool {
         if skill_id == 0 || level <= 0 || frames < 0 {
             return false;
         }
@@ -3139,6 +3176,8 @@ impl CharacterStats {
             let existing = &mut self.skill_states[idx];
             if force || state_type != 0 {
                 existing.level = level;
+                existing.state_type = state_type;
+                existing.keep_on_death = keep_on_death;
                 if state_type != 0 {
                     existing.remaining_frames = frames;
                 }
@@ -3146,10 +3185,14 @@ impl CharacterStats {
             }
             if existing.level == level {
                 existing.remaining_frames = frames;
+                existing.state_type = state_type;
+                existing.keep_on_death = keep_on_death;
                 return true;
             }
             if existing.level < level {
                 existing.level = level;
+                existing.state_type = state_type;
+                existing.keep_on_death = keep_on_death;
                 return true;
             }
             return false;
@@ -3161,6 +3204,8 @@ impl CharacterStats {
             skill_id,
             level,
             remaining_frames: frames,
+            state_type,
+            keep_on_death,
         });
         true
     }
@@ -3199,6 +3244,9 @@ impl CharacterStats {
                     add_fire_dmg: 0,
                     add_fire_magic: 0,
                     fire_enhance_p: 0,
+                    add_physics_dmg_p: 0,
+                    add_cold_dmg_v: 0,
+                    deadly_strike_p: 0,
                     mana_regen: attrs.get("manareplenish_v").map_or(0, |v| v.0),
                     ..bonus
                 };
@@ -6371,6 +6419,14 @@ mod tests {
         assert!(stats.tick_skill_states());
         assert_eq!(stats.exp_multiplier(), 1);
         assert_eq!(stats.defense(), base_def);
+
+        // `keep_on_death` and `state_type` persist through `SkillStateData` (backward compatible with old JSON)
+        assert!(stats.apply_skill_state_full(440, 2, 500, 1, false, true));
+        let st = stats.skill_states.iter().find(|s| s.skill_id == 440).unwrap();
+        assert_eq!((st.level, st.remaining_frames, st.state_type, st.keep_on_death), (2, 500, 1, true));
+        let old_json = r#"{"skill_id":441,"level":1,"remaining_frames":120}"#;
+        let old: jx_role::SkillStateData = serde_json::from_str(old_json).unwrap();
+        assert_eq!((old.state_type, old.keep_on_death), (0, false));
         assert_eq!(stats.lucky(), 10);
     }
 

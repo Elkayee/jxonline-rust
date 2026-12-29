@@ -622,9 +622,10 @@ fn emit_script_outcome_inner(
             inv_changed = true;
         }
     }
-    for &(skill_id, level, frames) in &outcome.skill_states {
+    for &(skill_id, level, frames, state_type, keep_on_death) in &outcome.skill_states {
         if skill_id > 0 && skill_id <= u16::MAX as i32 {
-            role.stats.apply_skill_state(skill_id as u16, level, frames);
+            role.stats
+                .apply_skill_state_full(skill_id as u16, level, frames, state_type, false, keep_on_death);
         }
     }
     if outcome.killed_player {
@@ -5500,6 +5501,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .attack_interval_ms(&world.player_tables, skill_id)
                 .clamp(220, 1200) as u32;
             let mut emei_93_ally_heal: Option<(i32, i32, u64, (i32, i32, i32), crate::player::SkillDef)> = None;
+            let mut ally_buff_cast: Option<(i32, i32, crate::player::AuraStateBonus, i32)> = None;
             let (msg, caster_camp, caster_pk, caster_team) = {
                 let camp = role.stats.cur_camp;
                 let pk = role.stats.pk_mode;
@@ -5583,7 +5585,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
-                            if d.skill_style == 2 && !d.lvl_set_script.is_empty() {
+                            if (d.skill_style == 2 || d.skill_style == 0) && !d.lvl_set_script.is_empty() {
                                 let (bonus, frames) =
                                     crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
@@ -5591,6 +5593,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                         if bonus != crate::player::AuraStateBonus::default() {
                                             role.stats.set_aura_bonus(skill_id, bonus);
                                             role.stats.recalc_equip_bonuses(&world.player_tables);
+                                        }
+                                        if d.target_ally && !d.target_enemy && d.attack_radius > 0 {
+                                            ally_buff_cast = Some((lv, d.attack_radius, bonus, frames));
                                         }
                                         role.stat_dirty = true;
                                         true
@@ -5647,6 +5652,33 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     if crate::combat::in_missile_damage_cells((cx, cy), (ally.x, ally.y), hrange, false) {
                         let acell = crate::replenish::cell_of(ally.world, ally.x, ally.y);
                         ally.stats.life_replenish.cast(93, hlv, &hdef, heal, hnow, acell);
+                    }
+                }
+            }
+            if let Some((blv, brange, bonus, bframes)) = ally_buff_cast {
+                let r2 = (brange as i64) * (brange as i64);
+                let has_bonus = bonus != crate::player::AuraStateBonus::default();
+                for (acct_name, acct_state) in accounts.iter_mut() {
+                    if acct_name == &name {
+                        continue;
+                    }
+                    let Some(ally) = acct_state.role.as_mut() else {
+                        continue;
+                    };
+                    if ally.world != cworld || ally.stats.life <= 0 {
+                        continue;
+                    }
+                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
+                        continue;
+                    }
+                    let dx = (ally.x - cx) as i64;
+                    let dy = (ally.y - cy) as i64;
+                    if dx * dx + dy * dy <= r2 && ally.stats.apply_skill_state(skill_id, blv, bframes) {
+                        if has_bonus {
+                            ally.stats.set_aura_bonus(skill_id, bonus);
+                            ally.stats.recalc_equip_bonuses(&world.player_tables);
+                        }
+                        ally.stat_dirty = true;
                     }
                 }
             }
