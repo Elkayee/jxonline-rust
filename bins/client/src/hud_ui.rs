@@ -923,7 +923,7 @@ pub struct ActiveSkillState {
     pub remaining_secs: f32,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct PlayerStats {
     pub series: u8,
     pub level: i32,
@@ -1557,7 +1557,9 @@ pub struct HudActions {
     pub pending_buffs: Vec<u16>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
+    pub add_stat_fill: bool,
     pub add_skill: Option<u16>,
+    pub add_skill_fill: bool,
     pub add_exp: Option<i32>,
     pub toggle_pk: bool,
     pub set_pk_mode: Option<u8>,
@@ -2695,12 +2697,8 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-                        let kind = crate::store_box_layout::MoneyMove::Stat(stat);
-                        p0.money_box = Some(crate::store_box_layout::MoneyPrompt::new(kind, stats.attr_pts));
-                    } else {
-                        actions.add_stat = Some(stat);
-                    }
+                    actions.add_stat = Some(stat);
+                    actions.add_stat_fill = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
                 }
             }
         }
