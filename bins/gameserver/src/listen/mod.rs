@@ -1259,6 +1259,14 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                         role.stat_dirty = true;
                     }
                 }
+                let curse_mp = role.status.curse_mana_replenish_v(now);
+                if curse_mp != 0 && !role.stats.is_dead() {
+                    let next = (role.stats.mana + curse_mp).clamp(0, role.stats.mana_max);
+                    if next != role.stats.mana {
+                        role.stats.mana = next;
+                        role.stat_dirty = true;
+                    }
+                }
                 if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
                     role.stat_dirty = true;
                 }
