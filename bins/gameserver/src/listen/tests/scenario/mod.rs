@@ -1407,6 +1407,7 @@ mod buffs;
 mod cuiyan;
 mod emei;
 mod kunlun_curses;
+mod kunlun_zones;
 mod late_maps;
 mod pack_scripts;
 mod pvp;
