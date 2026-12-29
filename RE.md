@@ -862,12 +862,17 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 ---
 
-## Phần 22 — Vật phẩm nhiệm vụ và vật thể bản đồ trong Lua (`jx_linux_y`, nhiệm vụ Thúy Yên)
+## Phần 22 — Vật phẩm nhiệm vụ và vật thể bản đồ trong Lua (`jx_linux_y`, nhiệm vụ Thúy Yên, `#636`)
 
 | Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
 |---|---|---|
-| `LuaHaveItem` | `0x0812c7b0` | Gọi `KItemList::IsTaskItemExist` (`0x08078160`) và trả về đúng `1` hoặc `0`, không trả về số lượng. Script so sánh `HaveItem(x) == 1`, nên trả về số lượng sẽ làm kẹt nhiệm vụ khi người chơi có 2 vật phẩm. |
-| `LuaGetTaskItemCount` | `0x0812cc30` | Tên Lua là `GetItemCount`. Gọi `KItemList::GetTaskItemNum` (`0x080780e0`) và trả về số lượng. |
+| `LuaAddEventItem` | `0x0812d420` | Kiểm tra `lua_type(L, 1)`: nếu chuỗi thì tra `questkey.txt` theo tên lấy `DetailType`, nếu số thì lấy `lua_tonumber(L, 1)`. Tạo `KItem` (`genre = 4`) qua `KItemSet::Add` (`0x08083e80`) → `KPlayer::AddItemOnBody` (`0x080c68b0`). Thành công đẩy chỉ số vật phẩm (`!= 0`); đầy túi gọi `KItemSet::Remove` (`0x080825b0`) và đẩy `0`. |
+| `LuaAddItem` | `0x0812e1c0` | Nhảy tới `_AddItem(L, 0, 0, 0)` (`0x0812e000`). Trong Rust, dạng 1 tham số dùng chung logic `add_event_item_impl` với `AddEventItem`. |
+| `LuaDelItem` | `0x0812cb20` | Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::RemoveTaskItem` (`0x0807bfd0`): duyệt `m_UseIdx`/`m_Items` tìm `nItemGenre == 4 && !ForBitForDupedItem && nDetailType == id`, gọi `Remove` rồi `KItemSet::Remove(..., enumItemCMode_Eat, 1)`. Trả `1` hoặc `0`. |
+| `LuaDelItemEx` | `0x0812c900` | Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::RemoveTaskItemEx` (`0x0807be00`): lọc thêm `nPlace == 3` (`pos_equiproom` / hành trang). Trả `1` hoặc `0`. |
+| `LuaHaveItem` | `0x0812c7b0` | Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::IsTaskItemExist` (`0x08078160`) và trả về đúng `1` hoặc `0`, không trả về số lượng. Script so sánh `HaveItem(x) == 1`, nên trả về số lượng sẽ làm kẹt nhiệm vụ khi người chơi có 2 vật phẩm. |
+| `LuaGetTaskItemCount` | `0x0812cc30` | Tên Lua là `GetItemCount`. Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::GetTaskItemNum` (`0x080780e0`) và trả về số lượng. |
+| `LuaGetTaskItemCountEx` | `0x0812cd80` | Tên Lua là `GetItemCountEx`. Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::GetTaskItemNumEx` (`0x08077fd0`): lọc thêm `!ForBitForDupedItem && nPlace == 3`. |
 | `LuaSetObjPropState` | `0x0811cfc0` | Tên Lua là `SetPropState`. Không có tham số thì trạng thái là `1`; có tham số thì là `tham số != 0`. Gọi `KObj::SetState(state, 0)` (`0x080bc8d0`) trên vật thể đang chạy script. **Rust còn là stub**: vật thể đã nhặt không biến mất. |
 
 ---

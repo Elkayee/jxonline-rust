@@ -286,7 +286,13 @@ pub(super) fn give_script_items(
     next_uid: &AtomicU32,
     out: &mut String,
 ) -> bool {
-    let mut inv_changed = false;
+    let mut inv_changed = outcome.bag_changed;
+    for it in &mut role.stats.bag {
+        if it.uid >= crate::lua_vm::SCRIPT_TEMP_UID_BASE {
+            it.uid = next_uid.fetch_add(1, Ordering::Relaxed);
+            inv_changed = true;
+        }
+    }
     for &gold_id in &outcome.gold_items {
         if gold_id <= 0 {
             continue;

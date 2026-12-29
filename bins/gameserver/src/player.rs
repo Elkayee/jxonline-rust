@@ -3446,6 +3446,102 @@ impl CharacterStats {
         Self::set_place(target, uid, to);
     }
 
+    /// Total count of quest items (`genre == 4`, `detail`) in the player's bag (`KItemList::GetTaskItemNum`).
+    pub fn quest_item_count(&self, detail: u16) -> i32 {
+        self.bag
+            .iter()
+            .filter(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+            .map(|it| (it.count as i32).max(1))
+            .sum()
+    }
+
+    /// Whether at least one quest item (`genre == 4`, `detail`) exists in the bag (`KItemList::IsTaskItemExist`).
+    pub fn has_quest_item(&self, detail: u16) -> bool {
+        self.bag
+            .iter()
+            .any(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+    }
+
+    /// Removes one quest item (`genre == 4`, `detail`) from the bag (`KItemList::RemoveTaskItem`).
+    pub fn remove_quest_item(&mut self, detail: u16) -> bool {
+        let Some(pos) = self
+            .bag
+            .iter()
+            .position(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+        else {
+            return false;
+        };
+        if self.bag[pos].count > 1 {
+            self.bag[pos].count -= 1;
+        } else {
+            self.bag.remove(pos);
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_quest_item(&mut self, detail: u16, count: i32) {
+        self.remove_test_quest_item(detail);
+        let mut next_uid = self
+            .bag
+            .iter()
+            .map(|it| it.uid)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        for _ in 0..count.max(0) {
+            let uid = next_uid;
+            next_uid = next_uid.saturating_add(1);
+            self.bag.push(ItemInstance {
+                uid,
+                name: format!("QuestItem#{detail}"),
+                genre: crate::item::ITEM_GENRE_QUEST,
+                count: 1,
+                detail,
+                particular: 0,
+                series: 0,
+                level: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
+                req_faction: None,
+                quality: 0,
+                price: 0,
+                base_price: 0,
+                icon: String::new(),
+                obj_idx: 41,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: -1,
+                max_durability: 0,
+                width: 1,
+                height: 1,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
+                grid_tab: 0,
+                gold_id: 0,
+                ma_levels: [0; 6],
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                magic: Vec::new(),
+                magic_times: Vec::new(),
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_test_quest_item(&mut self, detail: u16) {
+        self.bag
+            .retain(|it| !(it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail));
+    }
+
     pub fn add_to_bag(&mut self, mut item: ItemInstance) -> Result<(u8, u8, u8), ItemInstance> {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         if item.is_stackable() && item.count > 0 {

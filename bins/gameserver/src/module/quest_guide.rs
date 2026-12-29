@@ -643,8 +643,8 @@ impl QuestGuideIndex {
     ) -> (String, String) {
         match (faction, tier_lv) {
             ("wudu", 10) => {
-                let spiders = stats.event_items.get("86").copied().unwrap_or(0);
-                let arsenic = stats.event_items.get("220").copied().unwrap_or(0);
+                let spiders = stats.quest_item_count(86);
+                let arsenic = stats.quest_item_count(220);
                 if spiders >= 10 && arsenic >= 1 {
                     return (
                         return_loc.to_string(),
@@ -677,7 +677,7 @@ impl QuestGuideIndex {
                 )
             }
             ("wudu", 20) => {
-                let heads = stats.event_items.get("85").copied().unwrap_or(0);
+                let heads = stats.quest_item_count(85);
                 if heads >= 7 {
                     return (
                         return_loc.to_string(),
@@ -699,8 +699,8 @@ impl QuestGuideIndex {
             }
             ("wudu", 30) => {
                 let utask = stats.tasks.get(&10).copied().unwrap_or(0);
-                let fake_urn = stats.event_items.get("87").copied().unwrap_or(0);
-                let real_urn = stats.event_items.get("221").copied().unwrap_or(0);
+                let fake_urn = stats.quest_item_count(87);
+                let real_urn = stats.quest_item_count(221);
                 if utask >= 30 * 256 + 20 {
                     if real_urn >= 1 {
                         return (
@@ -738,14 +738,14 @@ impl QuestGuideIndex {
                 }
             }
             ("wudu", 40) => {
-                let snake_item = stats.event_items.get("143").copied().unwrap_or(0);
+                let snake_item = stats.quest_item_count(143);
                 if snake_item >= 1 {
                     return (
                         return_loc.to_string(),
                         format!("Quay về gặp {npc_vn} nộp Nhãn Kính Vương Mãng Xà."),
                     );
                 }
-                let musk_item = stats.event_items.get("142").copied().unwrap_or(0);
+                let musk_item = stats.quest_item_count(142);
                 if musk_item < 1 {
                     let pharmacy_loc = self
                         .format_script_targets(
@@ -771,7 +771,7 @@ impl QuestGuideIndex {
             }
             ("wudu", 50) => {
                 let utask = stats.tasks.get(&10).copied().unwrap_or(0);
-                let coral = stats.event_items.get("88").copied().unwrap_or(0);
+                let coral = stats.quest_item_count(88);
                 if utask >= 50 * 256 + 20 {
                     if coral >= 1 {
                         return (
@@ -825,7 +825,7 @@ impl QuestGuideIndex {
         const DALI: &str = r"\script\tay_nam_nam_khu\dai_ly_phu";
         const DIANCANG: &str = r"\script\tay_nam_nam_khu\diem_thuong_son";
         let step = stats.tasks.get(&6).copied().unwrap_or(0) - tier_lv * 256;
-        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
+        let has = |id: &str| id.parse::<u16>().map(|d| stats.quest_item_count(d)).unwrap_or(0);
         let at = |label: &str, base: &str, rel: &str, fallback: &str| {
             let place = self.format_script_targets(&format!("{base}{rel}"), 6);
             format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
@@ -966,7 +966,7 @@ impl QuestGuideIndex {
 
         if registered == 10 {
             let title = "Ký danh đệ tử Thúy Yên Môn";
-            if stats.event_items.get("106").copied().unwrap_or(0) >= 1 {
+            if stats.quest_item_count(106) >= 1 {
                 let loc = at(r"\thuy_yen_mon\thuy_yen_mon\npc\lo_nhan_thuy_yen_mon_de_tu_02.lua", "Thúy Yên môn đệ tử (lối ra Hoa Khôi trận)");
                 push("active", title, loc, "Giao Tình Hoa cho đệ tử Thúy Yên môn ở lối ra Hoa Khôi trận.");
             } else {
@@ -993,7 +993,7 @@ impl QuestGuideIndex {
                     push("ready", title, duan(), "Đến Đại Lý gặp Đoàn Tư Thành nhận nhiệm vụ.");
                 }
             }
-            10 if stats.event_items.get("391").copied().unwrap_or(0) < 1 => {
+            10 if stats.quest_item_count(391) < 1 => {
                 push("active", title, duan(), "Mất thư: gặp lại Đoàn Tư Thành ở Đại Lý để lấy thư khác.");
             }
             10 => push("active", title, li(), "Giao thư của Đoàn Tư Thành cho Lệ Thu Thủy."),
@@ -1022,7 +1022,7 @@ impl QuestGuideIndex {
         const XIANGYANG: &str = r"\script\trung_nguyen_nam_khu\tuong_duong";
         const FUNIU: &str = r"\script\trung_nguyen_nam_khu\phuc_nguu_son";
         let step = stats.tasks.get(&5).copied().unwrap_or(0) - tier_lv * 256;
-        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
+        let has = |id: &str| id.parse::<u16>().map(|d| stats.quest_item_count(d)).unwrap_or(0);
         let at = |label: &str, base: &str, rel: &str, fallback: &str| {
             let place = self.format_script_targets(&format!("{base}{rel}"), 6);
             format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
@@ -1118,7 +1118,7 @@ impl QuestGuideIndex {
     fn wudang_graduation(&self, stats: &CharacterStats, master: String) -> (String, String) {
         const XIANGYANG: &str = r"\script\trung_nguyen_nam_khu\tuong_duong";
         let task17 = stats.tasks.get(&17).copied().unwrap_or(0);
-        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let has = |id: &str| id.parse::<u16>().is_ok_and(|d| stats.has_quest_item(d));
         let at = |label: &str, script: String, fallback: &str| {
             let place = self.format_script_targets(&script, 6);
             format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
@@ -1222,7 +1222,7 @@ impl QuestGuideIndex {
 
         if registered == 5 {
             let title = "Ký danh đệ tử Võ Đang";
-            if stats.event_items.get("65").copied().unwrap_or(0) >= 1 {
+            if stats.quest_item_count(65) >= 1 {
                 push("active", title, qingfeng(), "Trả thùng gỗ cho Tiểu đạo sĩ Thanh Phong.");
             } else {
                 let foe = self
@@ -2271,7 +2271,7 @@ mod tests {
         );
 
         // Once 7/7 heads collected: switches location back to Bạch Doanh Doanh doorway
-        stats.event_items.insert("85".into(), 7);
+        stats.add_test_quest_item(85, 7);
         let q20_done = idx
             .build_entries(183, &stats)
             .into_iter()
@@ -2322,7 +2322,7 @@ mod tests {
         }
 
         // Once fake urn (item 87) is obtained -> return to Đồ Dị
-        stats.event_items.insert("87".into(), 1);
+        stats.add_test_quest_item(87, 1);
         let q30_return1 = idx
             .build_entries(193, &stats)
             .into_iter()
@@ -2336,7 +2336,7 @@ mod tests {
         );
 
         // Step 2: 30*256 + 20 -> hunt Phản đồ Đầu Mục at Vũ Di Sơn (145, 183) for real urn (item 221)
-        stats.event_items.clear();
+        stats.bag.retain(|it| it.genre != crate::item::ITEM_GENRE_QUEST);
         stats.tasks.insert(10, 30 * 256 + 20);
         let q30_step2 = idx
             .build_entries(193, &stats)
@@ -2376,7 +2376,7 @@ mod tests {
             q40_musk.desc
         );
 
-        stats.event_items.insert("142".into(), 1);
+        stats.add_test_quest_item(142, 1);
         let q40_hunt = idx
             .build_entries(183, &stats)
             .into_iter()
@@ -2391,7 +2391,7 @@ mod tests {
             q40_hunt.desc
         );
 
-        stats.event_items.insert("143".into(), 1);
+        stats.add_test_quest_item(143, 1);
         let q40_return = idx
             .build_entries(183, &stats)
             .into_iter()
@@ -2506,7 +2506,7 @@ mod tests {
         stats.tasks.insert(10, 10 * 256 + 10);
 
         // 10 spiders collected, no arsenic (EventItem 220) yet -> guides to Long Tuyền Thôn pharmacy
-        stats.event_items.insert("86".into(), 10);
+        stats.add_test_quest_item(86, 10);
         let q_buy = idx
             .build_entries(174, &stats)
             .into_iter()
@@ -2520,7 +2520,7 @@ mod tests {
         );
 
         // After buying 10 bao Tín thạch (EventItem 220) -> switches target back to Tang Châu (Mặc Thù Trại)
-        stats.event_items.insert("220".into(), 1);
+        stats.add_test_quest_item(220, 1);
         let q_return = idx
             .build_entries(174, &stats)
             .into_iter()
@@ -2760,7 +2760,7 @@ mod tests {
             stats.faction = "cuiyan".into();
             stats.tasks.insert(6, tier * 256 + step);
             for &(id, n) in items {
-                stats.event_items.insert(id.into(), n);
+                stats.add_test_quest_item(id.parse().unwrap(), n);
             }
             let entries = idx.build_entries(154, &stats);
             let q = entries
@@ -2817,7 +2817,7 @@ mod tests {
         assert!(find(&stats, "Thúy Yên").is_none(), "other players must not see it");
         stats.tasks.insert(36, 10 << 8);
         assert!(find(&stats, "Ký danh").unwrap().desc.contains("Tình Hoa (0/1)"));
-        stats.event_items.insert("106".into(), 2);
+        stats.add_test_quest_item(106, 2);
         assert!(find(&stats, "Ký danh").unwrap().desc.contains("Giao Tình Hoa"));
 
         stats.tasks.insert(36, 127 << 8);
@@ -2836,7 +2836,7 @@ mod tests {
         stats.faction = String::new();
         stats.tasks.insert(126, 10);
         assert!(find(&stats, "cấp 90").unwrap().desc.contains("Mất thư"));
-        stats.event_items.insert("391".into(), 1);
+        stats.add_test_quest_item(391, 1);
         for (step, name) in [
             (10, "Lệ Thu Thủy"), (20, "Doãn Hàm Yên"), (30, "Lệ Thu Thủy"), (40, "Đoàn Tư Thành"),
             (45, "Đoàn Tư Thành"), (50, "Đoàn Tư Thành"), (60, "Lệ Thu Thủy"), (70, "Đoàn Tư Thành"),
@@ -2912,7 +2912,7 @@ mod tests {
             stats.tasks.insert(5, tier * 256 + step);
             stats.tasks.insert(17, task17);
             for &(id, n) in items {
-                stats.event_items.insert(id.into(), n);
+                stats.add_test_quest_item(id.parse().unwrap(), n);
             }
             let entries = idx.build_entries(81, &stats);
             let q = entries
@@ -2948,7 +2948,7 @@ mod tests {
         }
 
         stats.tasks.insert(5, 40 * 256 + 20);
-        stats.event_items.insert("163".into(), 1);
+        stats.add_test_quest_item(163, 1);
         let mut seen = std::collections::HashSet::new();
         for (bits, count) in [(0, 0), (1, 1), (3, 2), (7, 3), (15, 4)] {
             stats.task_temps.insert(16, bits);
@@ -2973,7 +2973,7 @@ mod tests {
         assert!(find(&stats, "Ký danh đệ tử Võ Đang").is_none());
         stats.tasks.insert(31, 5);
         assert!(find(&stats, "Ký danh đệ tử Võ Đang").unwrap().desc.contains("(0/1)"));
-        stats.event_items.insert("65".into(), 1);
+        stats.add_test_quest_item(65, 1);
         assert!(find(&stats, "Ký danh đệ tử Võ Đang").unwrap().location.contains("Thanh Phong"));
 
         stats.tasks.insert(31, 127);
