@@ -1057,8 +1057,8 @@ pub(crate) struct World {
     pub(crate) default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
-    map_objs: Vec<MapObjInstance>,
-    /// The maps that open when a player needs them. The online server has none.
+    pub(crate) map_objs: Vec<MapObjInstance>,
+    /// Maps opened when needed.
     pub(crate) late_maps: Option<Arc<LateMaps>>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
     pub(crate) npc_templates: NpcTemplateTable,
