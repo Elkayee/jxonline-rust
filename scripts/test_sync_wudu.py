@@ -72,3 +72,53 @@ class WuduTests(unittest.TestCase):
         source = b'function main()\nend\nfunction oldMain()\nend\nfunction oldentence()\n common_talk()\n SetTask(10,123)\nend;\nfunction common_talk()\nend\n'
         with self.assertRaises(w.sync.SyncError):
             w.patch_master(source)
+
+    def test_master_strips_teachersday06_v_and_preserves_bom_crlf(self):
+        source = (
+            b'\xef\xbb\xbf-- header\r\n'
+            b'Include("\\\\script\\\\global\\\\skills_table.lua")\r\n'
+            b'Include([[\\script\\event\\teachersday06_v\\prize_qingyika.lua]]);\r\n'
+            b'Include("\\\\script\\\\task\\\\lv120skill\\\\head.lua")\r\n'
+            b'-- [stripped post-SHXT] Include("\\\\script\\\\vng_event\\\\LunarYear2011\\\\npc\\\\mastergift.lua")\r\n'
+            b'function main()\r\n\toldMain()\r\nend\r\n'
+            b'function oldMain()\r\n\toldentence()\r\nend\r\n'
+            b'function oldentence()\r\n'
+            b'\tlocal tbDes = {"#daiyitoushi_main(3)", "common_talk"};\r\n'
+            b'\tSay("x", getn(tbDes), tbDes);\r\n'
+            b'end;\r\n'
+            b'function common_talk()\r\n\tSetTask(10, 1)\r\nend\r\n'
+        )
+        result = w.patch_master(source)
+        self.assertTrue(result.startswith(b'\xef\xbb\xbf-- header\r\n'))
+        self.assertIn(b'skills_table.lua', result)
+        self.assertNotIn(b'teachersday06_v', result)
+        self.assertNotIn(b'lv120skill', result)
+        self.assertNotIn(b'daiyitoushi', result)
+        self.assertEqual(w.patch_master(result), result)
+
+    def test_patch_is_idempotent_and_missing_source_does_not_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recruiter = root / w.RECRUITER
+            master = root / w.MASTER
+            recruiter.parent.mkdir(parents=True)
+            recruiter.write_bytes(b'add_wu(GetLevel())')
+            # Thiếu file Giáo Chủ -> lỗi và không ghi dở file Tiếp Dẫn.
+            with self.assertRaises(w.sync.SyncError):
+                w.patch(root)
+            self.assertEqual(recruiter.read_bytes(), b'add_wu(GetLevel())')
+
+            master.parent.mkdir(parents=True)
+            master.write_bytes(
+                b'Include([[\\script\\event\\teachersday06_v\\prize_qingyika.lua]]);\n'
+                b'function main()\nend\nfunction oldMain()\nend\n'
+                b'function oldentence()\n local tbDes = {"#daiyitoushi_main(3)", "common_talk"};\n'
+                b' Say("x", getn(tbDes), tbDes);\nend;\nfunction common_talk()\nend\n'
+            )
+            # --check trước khi vá báo 2 file cần vá và không sửa đĩa.
+            self.assertEqual(len(w.patch(root, check=True)), 2)
+            self.assertEqual(recruiter.read_bytes(), b'add_wu(GetLevel())')
+            # Vá lần 1 ghi 2 file; vá lần 2 và --check đều báo 0 thay đổi.
+            self.assertEqual(len(w.patch(root, check=False)), 2)
+            self.assertEqual(w.patch(root, check=False), [])
+            self.assertEqual(w.patch(root, check=True), [])

@@ -13,6 +13,7 @@ import sync_quest_data as sync
 MANIFEST = Path(__file__).with_name('wudu_data_manifest.json')
 RECRUITER = 'script/global/各派接引弟子/五毒接引弟子.lua'
 MASTER = 'script/江南区/五毒教/总寨/npc/路人_教主黑面郎君.lua'
+BOM = b'\xef\xbb\xbf'
 
 
 def verify_fallbacks(client, server, output, manifest):
@@ -42,26 +43,39 @@ def validate_patches(client, server, output):
 
 
 def patch_recruiter(raw):
+    bom = BOM if raw.startswith(BOM) else b''
+    body = raw.removeprefix(bom)
     old, new = b'add_wu(GetLevel())', b'add_wu(10)'
-    if raw.count(old) == 1:
-        return raw.replace(old, new)
-    if old not in raw and raw.count(new) == 1:
-        return raw
+    if body.count(old) == 1:
+        return bom + body.replace(old, new)
+    if old not in body and body.count(new) == 1:
+        return bom + body
     raise sync.SyncError(f'{RECRUITER}: không nhận diện lời nhập môn')
 
 
 def patch_master(raw):
-    eol = b'\r\n' if b'\r\n' in raw else b'\n'
+    bom = BOM if raw.startswith(BOM) else b''
+    body = raw.removeprefix(bom)
+    eol = b'\r\n' if b'\r\n' in body else b'\n'
     def section(name):
-        matches = list(re.finditer(rb'(?m)^function ' + name + rb'\(\)', raw))
+        matches = list(re.finditer(rb'(?m)^function ' + name + rb'\(\)', body))
         if len(matches) != 1:
             raise sync.SyncError(f'{MASTER}: cần đúng một hàm {name!r}')
         return matches[0].start()
     start, old, legacy, tail = [section(n) for n in (b'main', b'oldMain', b'oldentence', b'common_talk')]
     if not start < old < legacy < tail:
         raise sync.SyncError(f'{MASTER}: thứ tự hàm không hợp lệ')
-    head = raw[:start]
-    hooks = (b'allbrother', b'daiyitoushi', b'lv120skill', b'dailogsys', b'mastergift', b'vt06', b'vng_event')
+    head = body[:start]
+    hooks = (
+        b'allbrother',
+        b'daiyitoushi',
+        b'lv120skill',
+        b'dailogsys',
+        b'mastergift',
+        b'vt06',
+        b'teachersday06_v',
+        b'vng_event',
+    )
     include_line = re.compile(rb'''[ \t]*Include[ \t]*\([ \t]*(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\[\[[^\r\n]*\]\])[ \t]*\)[ \t]*;?[ \t]*(?:--[^\r\n]*)?(?:\r?\n|$)''')
     kept = []
     for line in head.splitlines(keepends=True):
@@ -74,15 +88,18 @@ def patch_master(raw):
             kept.append(line)
     head = b''.join(kept)
     entry = b'function main()\n\toldMain()\nend\nfunction oldMain()\n\toldentence()\nend;\n'.replace(b'\n', eol)
-    block = raw[legacy:tail]
+    block = body[legacy:tail]
     pattern = rb'(?m)^[ \t]*local tbDes = [^\r\n]*daiyitoushi_main\(3\)[^\r\n]*common_talk[^\r\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*Say\([^\r\n]*getn\(tbDes\)[^\r\n]*\r?\n'
     block, count = re.subn(pattern, b'\tcommon_talk()' + eol, block)
     if count > 1 or not re.search(rb'(?m)^[ \t]*common_talk\(\)[ \t]*\r?\nend;?[ \t]*(?:\r?\n)*\Z', block):
         raise sync.SyncError(f'{MASTER}: không nhận diện menu')
-    result = head + entry + block + raw[tail:]
-    if any(h in result for h in (b'tbVNG_LY2011', b'allbrother_0801', b'vt06_', b'lvl120skill', b'daiyitoushi')):
+    result = head + entry + block + body[tail:]
+    if any(
+        h in result
+        for h in (b'tbVNG_LY2011', b'allbrother_0801', b'vt06_', b'teachersday06_v', b'lvl120skill', b'daiyitoushi')
+    ):
         raise sync.SyncError(f'{MASTER}: còn hook hậu SHXT')
-    return result
+    return bom + result
 
 
 def patch(root, check=False):
@@ -109,7 +126,8 @@ def main():
         args = parser.parse_args()
         try:
             changed = patch(args.server_root, args.check)
-            print(f'{len(changed)} file cần vá')
+            verb = 'cần vá' if args.check else 'đã vá'
+            print(f'{len(changed)} file {verb}')
             return int(args.check and bool(changed))
         except (OSError, ValueError, sync.SyncError) as error:
             print(f'LỖI: {error}')
@@ -130,7 +148,8 @@ def main():
         if rc:
             return rc
         changed = patch(args.output / 'server', args.check)
-        print(f'{len(changed)} file cần vá')
+        verb = 'cần vá' if args.check else 'đã vá'
+        print(f'{len(changed)} file {verb}')
         return int(args.check and bool(changed))
     except (OSError, ValueError, sync.SyncError) as error:
         print(f'LỖI: {error}')
