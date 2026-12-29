@@ -86,6 +86,10 @@ pub enum UiSurfaceKind {
     TeamPanel,
     TongPanel,
     TongModal,
+    FriendPanel,
+    FriendPopup,
+    SysMsgIcon,
+    SysMsgConfirm,
     NearbyPanel,
     RankPanel,
 }
@@ -182,7 +186,7 @@ impl UiPointerState {
     }
 }
 
-/// Standard panel widths used by responsive layout math (`小地图_小.ini` Width=130).
+/// Standard panel widths used by responsive layout math (`tieu_dia_do_tieu.ini` Width=130).
 pub const MINIMAP_STRIP_W: f32 = 138.0; // 4px margin + 130px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
 pub const MINIMAP_TOP: f32 = 4.0;
@@ -433,7 +437,7 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::MoneyModal)
     } else if p.shop.open && p.shop.confirm.is_some() {
         Some(UiSurfaceKind::ShopConfirm)
-    } else if p.tong.prompt.is_some() {
+    } else if p.tong.open && p.tong.prompt.is_some() {
         Some(UiSurfaceKind::TongModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
@@ -484,7 +488,7 @@ pub struct ExclusivityParams<'w> {
     net: Res<'w, Net>,
     dialog: Res<'w, DialogState>,
     ui_state: ResMut<'w, InGameUiState>,
-    quest: ResMut<'w, QuestJournalState>,
+    quest: Option<ResMut<'w, QuestJournalState>>,
     p0: ResMut<'w, P0State>,
     inv: ResMut<'w, InventoryState>,
     shop: ResMut<'w, ShopState>,
@@ -521,7 +525,9 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         p.ui_state.inventory_open = true;
         p.ui_state.skills_open = false;
         p.ui_state.status_open = false;
-        p.quest.open = false;
+        if let Some(quest) = &mut p.quest {
+            quest.open = false;
+        }
         p.p0.auto.settings_open = false;
         if p.p0.datau.open {
             p.p0.datau.open = false;
@@ -557,7 +563,9 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         if !prev.trade {
             p.ui_state.skills_open = false;
             p.ui_state.skill_picker = None;
-            p.quest.open = false;
+            if let Some(quest) = &mut p.quest {
+                quest.open = false;
+            }
             p.p0.auto.settings_open = false;
             if p.p0.datau.open {
                 p.p0.datau.open = false;
@@ -582,7 +590,7 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
 
     *prev = ExclusivityPrev {
         status: p.ui_state.status_open,
-        quest: p.quest.open,
+        quest: p.quest.as_ref().is_some_and(|quest| quest.open),
         auto_settings: p.p0.auto.settings_open,
         datau: p.p0.datau.open,
         inventory: p.ui_state.inventory_open,
@@ -611,10 +619,11 @@ pub struct EscapeParams<'w> {
     wm: ResMut<'w, WorldMapState>,
     minimap: ResMut<'w, MinimapState>,
     p0: ResMut<'w, P0State>,
-    quest: ResMut<'w, QuestJournalState>,
+    quest: Option<ResMut<'w, QuestJournalState>>,
+    friend: ResMut<'w, crate::friend_ui::FriendState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
     tong: ResMut<'w, crate::tong_ui::TongState>,
-    rank: ResMut<'w, crate::rank_ui::RankState>,
+    rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -632,11 +641,12 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.shop.open
         || p.wm.open
         || p.minimap.expanded
-        || p.quest.open
+        || p.quest.as_ref().is_some_and(|quest| quest.open)
+        || p.friend.open
         || p.team.panel_open
         || p.tong.open
         || p.team.nearby_open
-        || p.rank.open;
+        || p.rank.as_ref().is_some_and(|rank| rank.open);
     if !any_open {
         return false;
     }
@@ -667,12 +677,18 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.shop.open = false;
     p.wm.open = false;
     p.minimap.expanded = false;
-    p.quest.open = false;
+    if let Some(quest) = &mut p.quest {
+        quest.open = false;
+    }
+    p.friend.open = false;
+    p.friend.context_menu = None;
     p.team.panel_open = false;
     p.tong.open = false;
     p.tong.prompt = None;
     p.team.nearby_open = false;
-    p.rank.open = false;
+    if let Some(rank) = &mut p.rank {
+        rank.open = false;
+    }
     true
 }
 
@@ -680,7 +696,10 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
 /// key first; then one Esc closes all windows, and the system menu opens only when none was
 /// open. Other systems must not close a window on Esc: this one runs after them in the same
 /// frame, so it would then open the menu at once.
-pub fn handle_escape_key(mut p: EscapeParams) {
+pub fn handle_escape_key(
+    mut p: EscapeParams,
+    sysmsg: Res<crate::sysmsg_ui::SysMsgState>,
+) {
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
     }
@@ -719,6 +738,10 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
+    if p.friend.close_overlays() {
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
     // Only the focus goes; the draft stays for the next Enter (original `KUiPlayerBar`).
     if p.chat.typing {
         p.chat.typing = false;
@@ -734,7 +757,12 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     }
     // Both need an answer, and the original gives them the keyboard and ignores Esc
     // (`KUiMsgSel` for the NPC dialog, `KUiInformation` for the invite).
-    if p.dialog.open || p.team.invite.is_some() || p.team.trade_invite.is_some() {
+    if p.dialog.open
+        || p.team.invite.is_some()
+        || p.team.trade_invite.is_some()
+        || !p.friend.pending_invites.is_empty()
+        || sysmsg.active_confirm.is_some()
+    {
         return;
     }
     if !close_windows_in_game(&mut p) {
@@ -956,6 +984,8 @@ mod tests {
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
         world.init_resource::<crate::tong_ui::TongState>();
+        world.init_resource::<crate::friend_ui::FriendState>();
+        world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());

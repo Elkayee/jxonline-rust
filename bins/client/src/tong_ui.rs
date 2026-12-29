@@ -21,7 +21,7 @@ use crate::ui::{parse_ini, Rect4, Section};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
-const SCALE: f32 = 1.24;
+const SCALE: f32 = 1.0;
 const ROWS: usize = 20;
 const GOLD: Color = Color::srgb_u8(255, 253, 122);
 const TEXT: Color = Color::srgb_u8(255, 252, 178);
@@ -29,7 +29,7 @@ const BG: Color = Color::srgba(0.12, 0.10, 0.07, 0.96);
 const SELECT: Color = Color::srgba(0.6, 0.55, 0.34, 0.8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum Rank {
+pub(crate) enum Rank {
     #[default]
     Member,
     Manager,
@@ -259,6 +259,7 @@ impl TongState {
         match action {
             Button::Close => {
                 self.open = false;
+                self.prompt = None;
             }
             Button::Refresh => return Some("tong_open".into()),
             Button::Create if self.guild.is_none() => {
@@ -433,7 +434,7 @@ fn root_node(w: f32, h: f32) -> Node {
 #[derive(Component)]
 pub(crate) struct Root(u8);
 #[derive(Component, Clone, Copy)]
-pub(crate) struct Action(Button);
+pub(crate) struct Action(u8, Button);
 #[derive(Component)]
 pub(crate) struct ButtonFrames {
     frames: Vec<Handle<Image>>,
@@ -462,6 +463,7 @@ fn add_button(
     layout: &Layout,
     files: &crate::files::Files,
     images: &mut Assets<Image>,
+    root: u8,
     section: &str,
     action: Button,
     label: &str,
@@ -493,7 +495,7 @@ fn add_button(
         p.spawn((
             rect_node(rect),
             ImageNode::new(image.clone()),
-            Action(action),
+            Action(root, action),
             art,
         ));
     } else {
@@ -501,7 +503,7 @@ fn add_button(
             rect_node(rect),
             BackgroundColor(BG),
             BitmapText::label(label, 12.0 * SCALE, TEXT),
-            Action(action),
+            Action(root, action),
         ));
     }
 }
@@ -544,8 +546,8 @@ pub fn spawn_tong_ui(
     files: &crate::files::Files,
     images: &mut Assets<Image>,
 ) {
-    let layout = load_layout(files, "帮会管理界面");
-    let appoint = load_layout(files, "帮会职位任命");
+    let layout = load_layout(files, "bang_hoi_quan_ly_gioi_dien");
+    let appoint = load_layout(files, "bang_hoi_chuc_vi_nhiem_menh");
     let main = layout.rect("Main");
     let w = if main.w > 0.0 { main.w } else { 433.0 };
     let h = if main.h > 0.0 { main.h } else { 463.0 };
@@ -580,7 +582,7 @@ pub fn spawn_tong_ui(
                 ("BtnRefresh", Button::Refresh, "Làm mới"),
                 ("BtnClose", Button::Close, "Đóng"),
             ] {
-                add_button(p, &layout, files, images, section, btn, name);
+                add_button(p, &layout, files, images, 0, section, btn, name);
             }
             for side in 0..2 {
                 let r = layout.rect(if side == 0 { "ListLeft" } else { "ListRight" });
@@ -616,7 +618,7 @@ pub fn spawn_tong_ui(
                     }),
                     BackgroundColor(BG),
                     BitmapText::label(label, 12.0 * SCALE, TEXT),
-                    Action(btn),
+                    Action(0, btn),
                 ));
             }
             // Available when not in a guild; the original creation window is opened by Lua.
@@ -629,7 +631,7 @@ pub fn spawn_tong_ui(
                 }),
                 BackgroundColor(BG),
                 BitmapText::label("Lập bang", 12.0 * SCALE, TEXT),
-                Action(Button::Create),
+                Action(0, Button::Create),
             ));
         });
     let m = appoint.rect("Main");
@@ -652,7 +654,7 @@ pub fn spawn_tong_ui(
                 ("BtnConfirm", Button::Confirm, "Xác nhận"),
                 ("BtnCancel", Button::Cancel, "Hủy"),
             ] {
-                add_button(p, &appoint, files, images, section, btn, label);
+                add_button(p, &appoint, files, images, 1, section, btn, label);
             }
         });
     // Creation, application and confirmation use a separate prompt from the
@@ -697,7 +699,7 @@ pub fn spawn_tong_ui(
                     }),
                     BackgroundColor(BG),
                     BitmapText::label(label, 12.0 * SCALE, TEXT),
-                    Action(Button::Camp(i as u8 + 1)),
+                    Action(2, Button::Camp(i as u8 + 1)),
                 ));
             }
             for (x, action, label) in [
@@ -713,15 +715,32 @@ pub fn spawn_tong_ui(
                     }),
                     BackgroundColor(BG),
                     BitmapText::label(label, 12.0 * SCALE, TEXT),
-                    Action(action),
+                    Action(2, action),
                 ));
             }
         });
 }
 
 impl TongState {
-    fn button_visible(&self, b: Button, me: &str, modal: bool) -> bool {
+    fn root_visible(&self, root: u8) -> bool {
+        if !self.open {
+            return false;
+        }
+        match root {
+            0 => true,
+            1 => matches!(self.prompt, Some(Prompt::Appoint { .. })),
+            _ => self.prompt.is_some() && !matches!(self.prompt, Some(Prompt::Appoint { .. })),
+        }
+    }
+
+    fn button_visible(&self, root: u8, b: Button, me: &str, modal: bool) -> bool {
+        if !self.root_visible(root) {
+            return false;
+        }
         if modal {
+            if root == 0 {
+                return false;
+            }
             return match b {
                 Button::Confirm | Button::Cancel => self.prompt.is_some(),
                 Button::Camp(_) => matches!(self.prompt, Some(Prompt::Create { .. })),
@@ -729,9 +748,13 @@ impl TongState {
                 _ => false,
             };
         }
+        if root != 0 {
+            return false;
+        }
         let in_guild = self.guild.is_some();
         match b {
-            Button::Close | Button::Refresh => true,
+            Button::Close => true,
+            Button::Refresh => self.applicant.is_none(),
             Button::Create | Button::Apply => !in_guild,
             Button::Tab(_) => in_guild,
             Button::Kick => self.mine(me).is_some_and(|r| r >= Rank::Director),
@@ -863,10 +886,11 @@ pub fn update_tong_ui(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: MessageReader<KeyboardInput>,
     mut wheel: MessageReader<MouseWheel>,
-    pointer: Res<UiPointerState>,
+    mut pointer: ResMut<UiPointerState>,
     net: Res<Net>,
     mut chat: ResMut<crate::chat_ui::ChatState>,
     dialog: Res<crate::dialog_ui::DialogState>,
+    minimap: Res<crate::minimap::MinimapState>,
     p0: Res<crate::p0_ui::P0State>,
     mut state: ResMut<TongState>,
     buttons: Query<(&Action, &ComputedNode, &UiGlobalTransform)>,
@@ -886,17 +910,19 @@ pub fn update_tong_ui(
         && !chat.typing
         && !dialog.open
         && !dialog.dead
+        && !minimap.blocks_keyboard()
         && !p0.blocks_keyboard()
         && pointer.active_modal.is_none();
     if requested || toggle_requested {
         if state.open {
             state.open = false;
+            state.prompt = None;
         } else {
             let cmd = state.open_panel();
             let _ = net.tx.send(cmd.into());
         }
     }
-    if state.prompt.is_some() {
+    if state.open && state.prompt.is_some() {
         for key in keyboard.read() {
             if let Some(cmd) = state.edit(key) {
                 let _ = net.tx.send(cmd);
@@ -955,17 +981,21 @@ pub fn update_tong_ui(
     } else {
         wheel.clear();
     }
-    if !mouse.just_released(MouseButton::Left) {
+    if !mouse.just_released(MouseButton::Left) || !pointer.allows_left(surface) {
         return;
     }
     if let Some((a, _, _)) = buttons.iter().find(|(a, n, t)| {
-        state.button_visible(a.0, &f.role, modal) && state.button_enabled(a.0, &f.role) && hit(n, t)
+        state.button_visible(a.0, a.1, &f.role, modal)
+            && state.button_enabled(a.1, &f.role)
+            && hit(n, t)
     }) {
-        if let Some(cmd) = state.click(a.0, &f.role) {
+        pointer.consume_left();
+        if let Some(cmd) = state.click(a.1, &f.role) {
             let _ = net.tx.send(cmd);
         }
     } else if !modal {
         if let Some((r, _, _)) = rows.iter().find(|(_, n, t)| hit(n, t)) {
+            pointer.consume_left();
             state.select_row(r.0, r.1, &f.role);
         }
     }
@@ -999,27 +1029,17 @@ pub fn sync_tong_ui(
     >,
 ) {
     for (root, mut node) in &mut roots {
-        let visible = match root.0 {
-            0 => true,
-            1 => matches!(state.prompt, Some(Prompt::Appoint { .. })),
-            _ => state.prompt.is_some() && !matches!(state.prompt, Some(Prompt::Appoint { .. })),
-        };
-        node.display = if state.open && visible {
+        node.display = if state.root_visible(root.0) {
             Display::Flex
         } else {
             Display::None
         };
     }
     for (action, mut node, art, image, bg, bounds, transform) in &mut buttons {
-        // Modal-only controls have a modal ancestor. Both groups are evaluated separately below.
-        let b = action.0;
-        let modal_button = matches!(
-            b,
-            Button::Confirm | Button::Cancel | Button::Camp(_) | Button::Rank(_)
-        );
-        let visible = state.button_visible(b, &f.role, modal_button);
-        let selected = state.applicant.is_some();
-        let visible = visible && !(selected && matches!(b, Button::Transfer | Button::Refresh));
+        let root = action.0;
+        let b = action.1;
+        let modal_button = root != 0;
+        let visible = state.button_visible(root, b, &f.role, modal_button);
         node.display = if visible {
             Display::Flex
         } else {
@@ -1229,13 +1249,39 @@ mod tests {
     }
 
     #[test]
+    fn reject_hides_refresh_and_modal_roots_are_mutually_exclusive() {
+        let mut t = guild();
+        t.open = true;
+        assert!(t.button_visible(0, Button::Refresh, "Master", false));
+        assert!(!t.button_visible(0, Button::Reject, "Master", false));
+        t.select_row(true, 0, "Master");
+        assert!(!t.button_visible(0, Button::Refresh, "Master", false));
+        assert!(t.button_visible(0, Button::Reject, "Master", false));
+
+        t.select_row(false, 1, "Master");
+        t.action(Button::Appoint, "Master");
+        assert!(t.button_visible(1, Button::Confirm, "Master", true));
+        assert!(!t.button_visible(2, Button::Confirm, "Master", true));
+
+        t.prompt = Some(Prompt::Confirm {
+            text: "Confirm".into(),
+            command: "tong_leave".into(),
+        });
+        assert!(!t.button_visible(1, Button::Confirm, "Master", true));
+        assert!(t.button_visible(2, Button::Confirm, "Master", true));
+
+        t.action(Button::Close, "Master");
+        assert!(!t.open);
+        assert!(t.prompt.is_none());
+    }
+
+    #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn shxt_layout_contains_required_controls() {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/Ui/Ui3");
-        let main = Layout::parse(&std::fs::read_to_string(root.join("帮会管理界面.ini")).unwrap());
-        let appoint =
-            Layout::parse(&std::fs::read_to_string(root.join("帮会职位任命.ini")).unwrap());
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = crate::files::Files::scan(&root);
+        let main = load_layout(&files, "bang_hoi_quan_ly_gioi_dien");
+        let appoint = load_layout(&files, "bang_hoi_chuc_vi_nhiem_menh");
         for section in [
             "Main",
             "ListLeft",

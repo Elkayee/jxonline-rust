@@ -1,6 +1,6 @@
 //! Party panel on `P` (`UiTeamManage.ini`) with the VLOFFLINE art.
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use super::*;
 
 impl TeamState {
@@ -64,7 +64,7 @@ impl TeamState {
 }
 
 /// `[Main]` of `UiTeamManage.ini`, copied from the VLOFFLINE client with the original names.
-const PANEL_IMG: &str = r"\Spr\Ui3\组队\组队2.spr";
+const PANEL_IMG: &str = r"\Spr\Ui3\to_doi\to_doi_2.spr";
 pub(crate) const PANEL_W: f32 = 340.0;
 /// The art height. `[Main]` says 257, but the art is 229 and has the buttons drawn in.
 pub(crate) const PANEL_H: f32 = 229.0;
@@ -79,8 +79,8 @@ pub(crate) fn is_bare_at(p_scaled: Vec2) -> bool {
         return false;
     }
     let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
-    let on_members = inside(LIST_LEFT, LIST_TOP, LIST_W, 140.0);
-    let on_nearby = inside(NEAR_LEFT, LIST_TOP, NEAR_W, 140.0);
+    let on_members = inside(LIST_LEFT, LIST_TOP, LIST_W, LIST_H);
+    let on_nearby = inside(NEAR_LEFT, LIST_TOP, NEAR_W, LIST_H);
     let on_btn = PanelBtn::ALL.into_iter().any(|b| {
         let s = b.spec();
         inside(s.left, s.top, s.w, s.h)
@@ -89,12 +89,13 @@ pub(crate) fn is_bare_at(p_scaled: Vec2) -> bool {
 }
 /// Above other windows, below the menu and the invite prompt.
 const PANEL_LAYER: i32 = UiLayer::POPUP - 1;
-/// `[MemberList]`: 8 lines fit 140 px (leader + 7 members).
+/// `[MemberList]`: 8 painted grid rows in `to_doi_2.spr` (`y = 53, 66, 80, 94, 108, 122, 136, 150, 164`).
 const LIST_LEFT: f32 = 5.0;
-const LIST_TOP: f32 = 54.0;
+const LIST_TOP: f32 = 53.0;
 const LIST_W: f32 = 125.0;
 const LIST_ROWS: usize = 8;
-const ROW_H: f32 = 140.0 / LIST_ROWS as f32;
+const ROW_H: f32 = 14.0;
+const LIST_H: f32 = ROW_H * LIST_ROWS as f32;
 /// `[NearbyList]`: same rows as `MemberList`.
 const NEAR_LEFT: f32 = 210.0;
 const NEAR_W: f32 = 110.0;
@@ -156,16 +157,16 @@ impl PanelBtn {
             disable: Some(2),
         };
         match self {
-            PanelBtn::Invite => b(r"\Spr\Ui3\组队\邀请加入.spr", 140.0, 58.0),
-            PanelBtn::Kick => b(r"\Spr\Ui3\组队\踢出队伍.spr", 140.0, 78.0),
+            PanelBtn::Invite => b(r"\Spr\Ui3\to_doi\yeu_thinh_gia_nhap.spr", 140.0, 58.0),
+            PanelBtn::Kick => b(r"\Spr\Ui3\to_doi\dich_xuat_doi_ngu.spr", 140.0, 78.0),
             // The sprite has one frame only: the disabled state is drawn dimmed.
-            PanelBtn::Appoint => BtnSpec { up: 0, down: 0, over: None, disable: None, ..b(r"\Spr\Ui3\组队\队长移交.spr", 140.0, 98.0) },
-            PanelBtn::Refresh => b(r"\Spr\Ui3\组队\刷新列表.spr", 140.0, 118.0),
-            PanelBtn::Leave => b(r"\Spr\Ui3\组队\离开队伍.spr", 140.0, 138.0),
-            PanelBtn::Dismiss => b(r"\Spr\Ui3\组队\解散队伍.spr", 140.0, 138.0),
+            PanelBtn::Appoint => BtnSpec { up: 0, down: 0, over: None, disable: None, ..b(r"\Spr\Ui3\to_doi\doi_truong_di_giao.spr", 140.0, 98.0) },
+            PanelBtn::Refresh => b(r"\Spr\Ui3\to_doi\loat_tan_liet_bieu.spr", 140.0, 118.0),
+            PanelBtn::Leave => b(r"\Spr\Ui3\to_doi\ly_khai_doi_ngu.spr", 140.0, 138.0),
+            PanelBtn::Dismiss => b(r"\Spr\Ui3\to_doi\giai_tan_doi_ngu.spr", 140.0, 138.0),
             // Check box: Up=0, Down=2, DisableFrame=1.
             PanelBtn::CloseTeam => BtnSpec {
-                path: r"\Spr\Ui3\组队\组队开关.spr",
+                path: r"\Spr\Ui3\to_doi\to_doi_khai_quan.spr",
                 left: 4.0,
                 top: 207.0,
                 w: 173.0,
@@ -176,7 +177,7 @@ impl PanelBtn {
                 disable: Some(1),
             },
             PanelBtn::Cancel => BtnSpec {
-                path: r"\spr\Ui3\组队\关闭.spr",
+                path: r"\spr\Ui3\to_doi\quan_be.spr",
                 left: 177.0,
                 top: 207.0,
                 w: 159.0,
@@ -258,8 +259,15 @@ pub fn spawn_team_panel(
                 .with_children(|list| {
                     for i in 0..LIST_ROWS {
                         list.spawn((
-                            Node { width: px(LIST_W), height: px(ROW_H), padding: UiRect::left(px(2.0)), ..default() },
-                            BitmapText::label("", 13.0 * SCALE, LIST_COLOR),
+                            Node {
+                                width: px(LIST_W),
+                                height: px(ROW_H),
+                                padding: UiRect::left(px(3.0)),
+                                align_items: AlignItems::Center,
+                                overflow: Overflow::clip(),
+                                ..default()
+                            },
+                            BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelRow(i),
                         ));
@@ -277,8 +285,15 @@ pub fn spawn_team_panel(
                 .with_children(|list| {
                     for i in 0..LIST_ROWS {
                         list.spawn((
-                            Node { width: px(NEAR_W), height: px(ROW_H), padding: UiRect::left(px(2.0)), ..default() },
-                            BitmapText::label("", 13.0 * SCALE, LIST_COLOR),
+                            Node {
+                                width: px(NEAR_W),
+                                height: px(ROW_H),
+                                padding: UiRect::left(px(3.0)),
+                                align_items: AlignItems::Center,
+                                overflow: Overflow::clip(),
+                                ..default()
+                            },
+                            BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelNearRow(i),
                         ));
@@ -297,7 +312,7 @@ pub fn spawn_team_panel(
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BitmapText::label("", 14.0 * SCALE, LIST_COLOR),
+                BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                 TeamPanelCap,
             ));
             for (btn, frames) in buttons {
