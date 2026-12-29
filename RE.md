@@ -1921,4 +1921,15 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Chịu lỗi file hỏng / thiếu khóa (`parse_config_tolerant`):** không làm treo client; giữ nguyên mọi khóa hợp lệ, dùng `AutoConfig::safe_default()` cho khóa thiếu/sai kiểu và báo trực tiếp lên khung chat hệ thống.
 - **Mặc định an toàn & tắt khi vào game:** `AutoConfig::safe_default()` tắt mọi tùy chọn tiêu bạc/bán đồ/rời bãi rủi ro (`auto_portal = false`); `AutoPlayConfig::load_for_character` luôn ép `state.enabled = false` khi vào nhân vật.
 
+---
+
+## Phần 41 - Auto cất đồ, rút bạc và xếp hành trang (`#681`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherInventoryItemCK`, `OtherInventoryMoneyCK`, `RutTienBoxCK`, `SortEquipmentCK`) của VLOFFLINE:
+
+- **Không lưu mật khẩu rương:** `AutoConfig` tuyệt đối không chứa trường mật khẩu rương. Khi rương đang khóa (`stash_locked == true`), `plan_stash` dừng toàn bộ thao tác và trả `MSG_STASH_LOCKED`.
+- **Cất đồ & cất/rút bạc (`plan_stash`):** cất vật phẩm theo chỗ trống còn lại (dừng và báo `MSG_STASH_FULL` khi đầy); cất bạc vượt `stash_keep_money` hoặc rút bạc lên tối đa `withdraw_target_money` (bảo toàn tổng bạc giữa túi và rương).
+- **Xếp hành trang (`can_sort_bag`):** chỉ cho phép khi `fight_state == 0`, không giao dịch, không mở cửa sổ modal và hết cooldown.
+
+
 

@@ -559,6 +559,10 @@ pub enum P0Btn {
     AutoToggleBuff,
     AutoCyclePickup,
     AutoToggleReturn,
+    AutoToggleStashItems,
+    AutoToggleStashMoney,
+    AutoToggleWithdrawMoney,
+    AutoToggleSortBag,
     AutoTogglePortal,
     AutoFocusPresetInput,
     AutoExportConfig,
@@ -1050,8 +1054,12 @@ pub fn rebuild_p0_panels(
                         row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
                     }
                     AutoPlayTab::Other => {
-                        page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
+                        page.spawn(BitmapText::label("Thiết lập hậu cần & rương", 12.0, Color::srgb_u8(245, 232, 164)));
                         row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
+                        row_item(page, "Cất đồ vào rương:", if a.config.stash_items { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashItems, a.config.stash_items);
+                        row_item(page, "Cất bạc (giữ 5 vạn):", if a.config.stash_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashMoney, a.config.stash_money);
+                        row_item(page, "Rút bạc (tối thiểu 2 vạn):", if a.config.withdraw_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleWithdrawMoney, a.config.withdraw_money);
+                        row_item(page, "Xếp hành trang định kỳ:", if a.config.sort_bag { format!("{}s", a.config.sort_bag_interval_secs) } else { "Tắt".into() }, P0Btn::AutoToggleSortBag, a.config.sort_bag);
 
                         page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
                         let preset_display = if a.preset_editing {
@@ -1526,6 +1534,10 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::AutoToggleBuff
         | P0Btn::AutoCyclePickup
         | P0Btn::AutoToggleReturn
+        | P0Btn::AutoToggleStashItems
+        | P0Btn::AutoToggleStashMoney
+        | P0Btn::AutoToggleWithdrawMoney
+        | P0Btn::AutoToggleSortBag
         | P0Btn::AutoTogglePortal
         | P0Btn::AutoFocusPresetInput
         | P0Btn::AutoExportConfig
@@ -1749,6 +1761,26 @@ pub fn handle_p0_buttons_and_keys(
             }
             P0Btn::AutoToggleReturn => {
                 p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashItems => {
+                p0.auto.config.stash_items = !p0.auto.config.stash_items;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashMoney => {
+                p0.auto.config.stash_money = !p0.auto.config.stash_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleWithdrawMoney => {
+                p0.auto.config.withdraw_money = !p0.auto.config.withdraw_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSortBag => {
+                p0.auto.config.sort_bag = !p0.auto.config.sort_bag;
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }

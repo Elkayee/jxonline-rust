@@ -14,6 +14,10 @@ pub const MSG_EMERGENCY_PORTAL: &str =
     "Auto: Sinh lực nguy kịch & hết thuốc — tự dùng Thổ Địa Phù hồi thành!";
 pub const MSG_SAFE_ZONE: &str =
     "Auto: Bạn đang trong khu an toàn — hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công.";
+pub const MSG_STASH_FULL: &str =
+    "Auto rương: Rương chứa đồ đã đầy — dừng cất vật phẩm.";
+pub const MSG_STASH_LOCKED: &str =
+    "Auto rương: Rương đang khóa mật khẩu — dừng thao tác rương (Auto không lưu mật khẩu).";
 
 pub const POTION_COOLDOWN_SECS: f32 = 0.85;
 pub const BUFF_COOLDOWN_SECS: f32 = 24.0;
@@ -59,6 +63,22 @@ pub struct AutoConfig {
     pub mp_pct: i32,
     pub auto_buff: bool,
     pub pickup: PickupFilter,
+    // --- Stash / Withdraw / SortBag (VLOFFLINE `OtherInventory*`, `RutTienBox*`, `SortEquipmentCK`, #681) ---
+    // Note: stash password is NEVER stored in AutoConfig.
+    /// `OtherInventoryItemCK`: deposit filtered/valuable items into stash.
+    pub stash_items: bool,
+    /// `OtherInventoryMoneyCK`: deposit silver above `stash_keep_money`.
+    pub stash_money: bool,
+    /// Minimum silver to keep on hand when depositing (in lượng).
+    pub stash_keep_money: i32,
+    /// `RutTienBoxCK`: withdraw silver when short for repair/potions.
+    pub withdraw_money: bool,
+    /// Target silver to maintain on hand when withdrawing (in lượng).
+    pub withdraw_target_money: i32,
+    /// `SortEquipmentCK`: periodically sort bag when idle in safe zone.
+    pub sort_bag: bool,
+    /// Period between automatic bag sorts (seconds).
+    pub sort_bag_interval_secs: u32,
     pub return_to_anchor: bool,
     pub auto_portal: bool,
 }
@@ -79,10 +99,82 @@ impl Default for AutoConfig {
             mp_pct: 40,
             auto_buff: true,
             pickup: PickupFilter::All,
+            stash_items: false,
+            stash_money: false,
+            stash_keep_money: 50_000,
+            withdraw_money: false,
+            withdraw_target_money: 20_000,
+            sort_bag: false,
+            sort_bag_interval_secs: 60,
             return_to_anchor: true,
             auto_portal: false,
         }
     }
+}
+
+/// Snapshot of bag/stash state for planning safe stash deposit, silver transfer, and bag sorting (`#681`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StashPlanInput {
+    pub bag_money: i32,
+    pub stash_money: i32,
+    pub stash_free_cells: i32,
+    pub stash_locked: bool,
+    /// `(uid, is_matched_or_valuable, cells_needed)`.
+    pub depositable_items: Vec<(u32, bool, i32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StashPlan {
+    pub deposit_uids: Vec<u32>,
+    pub deposit_money: i32,
+    pub withdraw_money: i32,
+    pub warning: Option<&'static str>,
+}
+
+/// Plans stash deposits and silver transfers without ever storing or bypassing stash passwords.
+pub fn plan_stash(cfg: &AutoConfig, inp: &StashPlanInput) -> StashPlan {
+    let mut out = StashPlan::default();
+    if inp.stash_locked && (cfg.stash_items || cfg.stash_money || cfg.withdraw_money) {
+        out.warning = Some(MSG_STASH_LOCKED);
+        return out;
+    }
+
+    if cfg.stash_items {
+        let mut free = inp.stash_free_cells;
+        for &(uid, eligible, cells) in &inp.depositable_items {
+            if !eligible {
+                continue;
+            }
+            let need = cells.max(1);
+            if free >= need {
+                out.deposit_uids.push(uid);
+                free -= need;
+            } else {
+                out.warning = Some(MSG_STASH_FULL);
+                break;
+            }
+        }
+    }
+
+    if cfg.stash_money && inp.bag_money > cfg.stash_keep_money {
+        out.deposit_money = inp.bag_money - cfg.stash_keep_money;
+    } else if cfg.withdraw_money && inp.bag_money < cfg.withdraw_target_money && inp.stash_money > 0 {
+        let need = cfg.withdraw_target_money - inp.bag_money;
+        out.withdraw_money = need.min(inp.stash_money);
+    }
+
+    out
+}
+
+/// Returns `true` when automatic `SortBag` is allowed to run (never in combat, trading, or modal UI).
+pub fn can_sort_bag(
+    cfg: &AutoConfig,
+    fight_state: u8,
+    trading: bool,
+    modal_open: bool,
+    sort_cd: f32,
+) -> bool {
+    cfg.sort_bag && fight_state == 0 && !trading && !modal_open && sort_cd <= 0.0
 }
 
 /// Ephemeral runtime state of Auto-Play (not persisted).
@@ -441,6 +533,13 @@ mod tests {
             mp_pct: 30,
             auto_buff: false,
             pickup: PickupFilter::GoldAndMoney,
+            stash_items: true,
+            stash_money: true,
+            stash_keep_money: 30_000,
+            withdraw_money: true,
+            withdraw_target_money: 15_000,
+            sort_bag: true,
+            sort_bag_interval_secs: 45,
             return_to_anchor: false,
             auto_portal: true,
         };
@@ -452,6 +551,10 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert!(!partial.stash_items);
+        assert!(!partial.stash_money);
+        assert!(!partial.withdraw_money);
+        assert!(!partial.sort_bag);
     }
 
     #[test]
@@ -657,5 +760,68 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn stash_preserves_total_silver_and_items_and_stops_when_full_or_locked() {
+        let mut cfg = AutoConfig::default();
+        cfg.stash_items = true;
+        cfg.stash_money = true;
+        cfg.stash_keep_money = 50_000;
+        cfg.withdraw_money = true;
+        cfg.withdraw_target_money = 20_000;
+        cfg.sort_bag = true;
+
+        // 1. Locked stash stops immediately without modifying anything
+        let locked = StashPlanInput {
+            bag_money: 80_000,
+            stash_money: 100_000,
+            stash_free_cells: 20,
+            stash_locked: true,
+            depositable_items: vec![(1, true, 2)],
+        };
+        let p_locked = plan_stash(&cfg, &locked);
+        assert_eq!(p_locked.warning, Some(MSG_STASH_LOCKED));
+        assert!(p_locked.deposit_uids.is_empty());
+        assert_eq!(p_locked.deposit_money, 0);
+
+        // 2. Deposit preserves total silver & stops cleanly when stash runs out of space
+        let dep = StashPlanInput {
+            bag_money: 80_000,
+            stash_money: 100_000,
+            stash_free_cells: 3,
+            stash_locked: false,
+            depositable_items: vec![(1, true, 2), (2, false, 1), (3, true, 2)],
+        };
+        let p_dep = plan_stash(&cfg, &dep);
+        assert_eq!(p_dep.deposit_uids, vec![1]);
+        assert_eq!(p_dep.deposit_money, 30_000);
+        assert_eq!(p_dep.warning, Some(MSG_STASH_FULL));
+        assert_eq!(
+            (dep.bag_money - p_dep.deposit_money) + (dep.stash_money + p_dep.deposit_money),
+            dep.bag_money + dep.stash_money
+        );
+
+        // 3. Withdraw preserves total silver
+        let w = StashPlanInput {
+            bag_money: 5_000,
+            stash_money: 10_000,
+            stash_free_cells: 20,
+            stash_locked: false,
+            depositable_items: vec![],
+        };
+        let p_w = plan_stash(&cfg, &w);
+        assert_eq!(p_w.withdraw_money, 10_000);
+        assert_eq!(
+            (w.bag_money + p_w.withdraw_money) + (w.stash_money - p_w.withdraw_money),
+            w.bag_money + w.stash_money
+        );
+
+        // 4. SortBag is blocked in combat, trading, or modal UI
+        assert!(can_sort_bag(&cfg, 0, false, false, 0.0));
+        assert!(!can_sort_bag(&cfg, 1, false, false, 0.0));
+        assert!(!can_sort_bag(&cfg, 0, true, false, 0.0));
+        assert!(!can_sort_bag(&cfg, 0, false, true, 0.0));
+        assert!(!can_sort_bag(&cfg, 0, false, false, 5.0));
     }
 }

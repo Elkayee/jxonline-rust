@@ -194,6 +194,42 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
         },
     }
 
+    let parse_bool = |key: &'static str, out: &mut bool, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_bool() {
+                Some(b) => *out = b,
+                None => invalid.push(key),
+            },
+        }
+    };
+    let parse_i32_range = |key: &'static str, min: i32, max: i32, out: &mut i32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_i64() {
+                Some(n) if n >= min as i64 && n <= max as i64 => *out = n as i32,
+                Some(n) => {
+                    *out = (n as i32).clamp(min, max);
+                    invalid.push(key);
+                }
+                None => invalid.push(key),
+            },
+        }
+    };
+    let parse_u32_range = |key: &'static str, min: u32, max: u32, out: &mut u32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_u64() {
+                Some(n) if n >= min as u64 && n <= max as u64 => *out = n as u32,
+                Some(n) => {
+                    *out = (n as u32).clamp(min, max);
+                    invalid.push(key);
+                }
+                None => invalid.push(key),
+            },
+        }
+    };
+
     match obj.get("pickup") {
         None => missing.push("pickup"),
         Some(v) => match serde_json::from_value::<PickupFilter>(v.clone()) {
@@ -201,6 +237,13 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             Err(_) => invalid.push("pickup"),
         },
     }
+    parse_bool("stash_items", &mut cfg.stash_items, &mut missing, &mut invalid);
+    parse_bool("stash_money", &mut cfg.stash_money, &mut missing, &mut invalid);
+    parse_i32_range("stash_keep_money", 0, 1_000_000_000, &mut cfg.stash_keep_money, &mut missing, &mut invalid);
+    parse_bool("withdraw_money", &mut cfg.withdraw_money, &mut missing, &mut invalid);
+    parse_i32_range("withdraw_target_money", 0, 1_000_000_000, &mut cfg.withdraw_target_money, &mut missing, &mut invalid);
+    parse_bool("sort_bag", &mut cfg.sort_bag, &mut missing, &mut invalid);
+    parse_u32_range("sort_bag_interval_secs", 10, 600, &mut cfg.sort_bag_interval_secs, &mut missing, &mut invalid);
 
     match obj.get("return_to_anchor") {
         None => missing.push("return_to_anchor"),
@@ -392,6 +435,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: false,
             auto_portal: true,
+            ..AutoConfig::default()
         };
         let cfg_b = AutoConfig {
             radius: 450.0,
@@ -401,6 +445,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: true,
             auto_portal: false,
+            ..AutoConfig::default()
         };
 
         // Two characters on the same account with accented vs unaccented Vietnamese names must never collide.
@@ -472,6 +517,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: false,
             auto_portal: false,
+            ..AutoConfig::default()
         };
         let preset_cfg = AutoConfig {
             radius: 1100.0,
@@ -481,6 +527,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: true,
             auto_portal: true,
+            ..AutoConfig::default()
         };
 
         save_character(&dir, "huy", "NgaMi", &old_cfg).unwrap();
