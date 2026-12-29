@@ -168,6 +168,7 @@ fn kunlun_continuous_journey_578() {
     relog(&mut p, &root, &tables);
     assert!((112..=116).all(|id| p.stats.quest_item_count(id) > 0));
     p.world = 131;
+    guide!("Nhiệm vụ Côn Lôn cấp 10", "active", "giao đủ 5 vị thuốc");
     run!(XIAO, "main");
     task!(20 * 256);
     back!(XIAO);
@@ -188,6 +189,7 @@ fn kunlun_continuous_journey_578() {
     }
     assert_eq!(p.stats.quest_item_count(7), 1);
     p.world = 131;
+    guide!("Nhiệm vụ Côn Lôn cấp 20", "active", "giao xương đầu lạc đà");
     run!(TANXI, "L20_prise");
     task!(30 * 256);
     back!(TANXI);
@@ -207,6 +209,7 @@ fn kunlun_continuous_journey_578() {
     }
     assert_eq!(p.stats.quest_item_count(111), 3);
     p.world = 131;
+    guide!("Nhiệm vụ Côn Lôn cấp 30", "active", "giao 3 viên Dạ Minh Châu");
     run!(ZHU, "main");
     task!(40 * 256);
     back!(ZHU);
@@ -232,12 +235,14 @@ fn kunlun_continuous_journey_578() {
         );
     }
     assert_eq!(p.stats.quest_item_count(212), 1);
+    guide!("Nhiệm vụ Côn Lôn cấp 40", "active", "Mở bảo rương");
     run!(
         r"\script\tay_bac_bac_khu\con_lon_phai\kien_tinh_phong_son_dong\obj\kiem_thap_kll40_bao_tuong.lua",
         "main"
     );
     assert_eq!(p.stats.quest_item_count(9), 1);
     p.world = 139;
+    guide!("Nhiệm vụ Côn Lôn cấp 40", "active", "giao Huyết Hồn Thần Kiếm");
     run!(LIAN, "L40_prise");
     task!(50 * 256);
     back!(LIAN);
@@ -252,6 +257,7 @@ fn kunlun_continuous_journey_578() {
         let path =
             format!(r"{BASE}\bang_huyet_son_dong\npc\chien_dau_kll50_dai_tuyet_quai_{n:02}.lua");
         run!(&path, "OnDeath");
+        if n < 5 { guide!("Nhiệm vụ Côn Lôn cấp 50", "active", &format!("{n}/5")); }
         let before = p.stats.tasks[&9];
         run!(&path, "OnDeath");
         task!(before);
@@ -263,6 +269,7 @@ fn kunlun_continuous_journey_578() {
     );
     assert_eq!(p.stats.quest_item_count(10), 1);
     p.world = 137;
+    guide!("Nhiệm vụ Côn Lôn cấp 50", "active", "giao nắm tóc");
     run!(YUHENG, "main");
     task!(60 * 256);
     back!(YUHENG);
@@ -300,14 +307,17 @@ fn kunlun_continuous_journey_578() {
             run!(&path, "OnDeath");
         }
         assert_eq!(p.stats.quest_item_count(id), 1);
+        if i < 4 { guide!("Nhiệm vụ Côn Lôn cấp 60", "active", &format!("{}/5", i + 1)); }
     }
     p.world = 130;
+    guide!("Nhiệm vụ Côn Lôn cấp 60", "active", "Mở bảo rương");
     run!(
         &format!(r"{river}\luu_tien_dong_tang_6\obj\kiem_thap_kll60_bao_tuong.lua"),
         "main"
     );
     assert_eq!(p.stats.quest_item_count(16), 1);
     p.world = 138;
+    guide!("Nhiệm vụ Côn Lôn cấp 60", "active", "giao Ngũ Sắc Thạch");
     run!(MASTER, "L60_prise");
     task!(70 * 256);
     assert_eq!(p.stats.camp, 4);

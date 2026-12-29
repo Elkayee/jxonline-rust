@@ -2605,8 +2605,8 @@ impl QuestGuideIndex {
         stats: &CharacterStats,
     ) -> (String, String) {
         let step = stats.tasks.get(&9).copied().unwrap_or(0) - tier_lv * 256;
-        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
-        let count = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
+        let count = |id: &str| id.parse::<u16>().map(|id| stats.quest_item_count(id)).unwrap_or(0);
+        let has = |id: &str| count(id) > 0;
         let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
 
         match tier_lv {
@@ -2683,14 +2683,18 @@ impl QuestGuideIndex {
                 ),
                 "Đánh bại Băng Huyệt Quái Nhân lấy nắm tóc làm bằng chứng (0/1).".into(),
             ),
-            50 => (
-                self.target_or_fallback(cur_world, 
-                    "Đại Tuyết Quái (Băng Huyệt)",
-                    r"\script\tay_bac_bac_khu\con_lon_phai\bang_huyet_son_dong\npc\chien_dau_kll50_dai_tuyet_quai_01.lua",
-                    "Băng Huyệt Sơn Động",
-                ),
-                "Vào Băng Huyệt Sơn Động đánh Đại Tuyết Quái tìm chỗ ẩn náu của quái nhân.".into(),
-            ),
+            50 => {
+                // Mỗi Đại Tuyết Quái chỉ được tính một lần, theo bit 1–5 của task 9.
+                let next = (1..=5).find(|n| step & (1 << (n - 1)) == 0).unwrap_or(1);
+                let script = format!(
+                    r"\script\tay_bac_bac_khu\con_lon_phai\bang_huyet_son_dong\npc\chien_dau_kll50_dai_tuyet_quai_{next:02}.lua"
+                );
+                let found = (1..=5).filter(|n| step & (1 << (n - 1)) != 0).count();
+                (
+                    self.target_or_fallback(cur_world, "Đại Tuyết Quái (Băng Huyệt)", &script, "Băng Huyệt Sơn Động"),
+                    format!("Đánh đủ 5 Đại Tuyết Quái khác nhau tại Băng Huyệt Sơn Động ({found}/5)."),
+                )
+            }
             60 if has("16") => back("giao Ngũ Sắc Thạch để xuất sư"),
             60 if ["11", "12", "13", "14", "15"].iter().all(|id| has(id)) => (
                 self.target_or_fallback(cur_world, 
