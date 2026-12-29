@@ -319,19 +319,32 @@ impl TeamState {
         self.id != 0 && self.members.iter().any(|m| m.id == id)
     }
 
-    /// The line of the invite prompt.
+    /// The line of the invite prompt (party invite, trade invite, or pending join application).
     fn invite_text(&self) -> Option<String> {
-        let party = self.invite.as_ref().map(|(_, name)| format!("[{name}] mời bạn gia nhập đội ngũ."));
-        party.or_else(|| self.trade_invite.as_ref().map(|name| format!("{name} mời được giao dịch với bạn.")))
+        if let Some((_, name)) = self.invite.as_ref() {
+            return Some(format!("[{name}] mời bạn gia nhập đội ngũ."));
+        }
+        if let Some(name) = self.trade_invite.as_ref() {
+            return Some(format!("{name} mời được giao dịch với bạn."));
+        }
+        self.applications
+            .first()
+            .map(|(_, name)| format!("[{name}] xin gia nhập đội ngũ."))
     }
 
-    /// Answers the shown invite. Returns the command.
+    /// Answers the shown invite or pending join application. Returns the command.
     fn answer_invite(&mut self, accept: bool) -> Option<String> {
         if let Some((leader, _)) = self.invite.take() {
             return Some(format!("team_reply {leader} {}", u8::from(accept)));
         }
-        self.trade_invite.take()?;
-        Some(if accept { "trade_accept" } else { "trade_decline" }.into())
+        if self.trade_invite.take().is_some() {
+            return Some(if accept { "trade_accept" } else { "trade_decline" }.into());
+        }
+        if !self.applications.is_empty() {
+            let (applicant, _) = self.applications.remove(0);
+            return Some(format!("team_reply_apply {applicant} {}", u8::from(accept)));
+        }
+        None
     }
 
     /// The "Mời vào nhóm" item shows with no party, or for the leader of a party that is not full.
