@@ -569,7 +569,7 @@ pub fn tick_auras(
     deaths
 }
 
-fn is_aura_ally(caster_camp: i32, caster_pk: u8, caster_team: u32, target: &crate::listen::Role) -> bool {
+pub(crate) fn is_aura_ally(caster_camp: i32, caster_pk: u8, caster_team: u32, target: &crate::listen::Role) -> bool {
     let t_camp = target.stats.cur_camp;
     if caster_pk == 2 || target.stats.pk_mode == 2 {
         return false;

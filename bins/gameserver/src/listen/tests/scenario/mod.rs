@@ -1404,6 +1404,7 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
 
 mod auto;
 mod cuiyan;
+mod emei;
 mod late_maps;
 mod pack_scripts;
 mod pvp;

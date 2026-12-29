@@ -5417,7 +5417,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .stats
                 .attack_interval_ms(&world.player_tables, skill_id)
                 .clamp(220, 1200) as u32;
-            let msg = if is_aura {
+            let mut emei_93_ally_heal: Option<(i32, i32, u64, (i32, i32, i32), crate::player::SkillDef)> = None;
+            let (msg, caster_camp, caster_pk, caster_team) = {
+                let camp = role.stats.cur_camp;
+                let pk = role.stats.pk_mode;
+                let team = role.team_id;
+                let m = if is_aura {
                 if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
                     role.active_aura = Some((skill_id, lv));
                     "Vòng sáng hỗ trợ đang bật!".to_string()
@@ -5466,7 +5471,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stat_dirty = true;
                 }
                 match skill_id {
-                    // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Băng Tâm Thiện Duyên, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
+                    // Heal / Restore HP (Băng Tâm Trái Ảnh 269, Từ Hàng Phổ Độ 93)
                     269 => {
                         let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
                         if let Some(d) = sdef {
@@ -5476,15 +5481,23 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                         format!("Thi triển Băng Tâm Trái Ảnh, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
                     }
-                    93 | 332 | 712 => {
+                    93 => {
+                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                        if let Some(d) = sdef {
+                            let now = world.frames.load(Ordering::Relaxed);
+                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
+                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
+                            emei_93_ally_heal = Some((lv, d.missle_dmg_range.max(1), now, heal, d.clone()));
+                        }
+                        format!("Thi triển Từ Hàng Phổ Độ, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
+                    }
+                    89 | 332 => {
+                        "Vui lòng bật kỹ năng này như vòng sáng hỗ trợ!".to_string()
+                    }
+                    712 => {
                         let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
                         role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
                         format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
-                    }
-                    89 => {
-                        let mp_gain = (role.stats.mana_max * (20 + lv).min(50)) / 100;
-                        role.stats.mana = (role.stats.mana + mp_gain).min(role.stats.mana_max);
-                        format!("Thi triển Mộng Điệp hồi phục +{mp_gain} Nội lực!")
                     }
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
@@ -5521,6 +5534,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
+                };
+                (m, camp, pk, team)
             };
             let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
             let out = format!(
@@ -5533,6 +5548,26 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let caster_hash = crate::team::fnv1a(&name);
             let cast_line = format!("pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
             push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
+            if let Some((hlv, hrange, hnow, heal, hdef)) = emei_93_ally_heal {
+                for (acct_name, acct_state) in accounts.iter_mut() {
+                    if acct_name == &name {
+                        continue;
+                    }
+                    let Some(ally) = acct_state.role.as_mut() else {
+                        continue;
+                    };
+                    if ally.world != cworld || ally.stats.life <= 0 {
+                        continue;
+                    }
+                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
+                        continue;
+                    }
+                    if crate::combat::in_missile_damage_cells((cx, cy), (ally.x, ally.y), hrange, false) {
+                        let acell = crate::replenish::cell_of(ally.world, ally.x, ally.y);
+                        ally.stats.life_replenish.cast(93, hlv, &hdef, heal, hnow, acell);
+                    }
+                }
+            }
             out
         }
         "aura" => {
