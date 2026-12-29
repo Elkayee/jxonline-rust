@@ -1109,7 +1109,7 @@ mod tests {
     fn esc_cancels_the_number_box_without_a_chest_and_tells_the_server() {
         let (mut world, mut schedule, sent) = esc_world();
         world.resource_mut::<P0State>().number_prompt =
-            Some(crate::ui::number_input::NumberPrompt::ask(9));
+            Some(crate::p0_ui::NumberPrompt::ask(9));
         press_esc(&mut world, &mut schedule);
         assert!(world.resource::<P0State>().number_prompt.is_none() && !menu_open(&world));
         assert_eq!(sent.try_iter().collect::<Vec<_>>(), ["dialog_close"]);
@@ -1122,7 +1122,7 @@ mod tests {
         {
             let mut p0 = world.resource_mut::<P0State>();
             p0.box_open = true;
-            p0.number_prompt = Some(crate::ui::number_input::NumberPrompt::store_money(
+            p0.number_prompt = Some(crate::p0_ui::NumberPrompt::store_money(
                 crate::store_box_layout::MoneyMove::Deposit,
                 9,
             ));

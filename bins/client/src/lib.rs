@@ -75,7 +75,7 @@ use files::Files;
 use module::ClientSet;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
-use ui::number_input::{NumberInputKind, NumberPrompt};
+use p0_ui::{NumberInputKind, NumberPrompt};
 
 #[derive(Resource)]
 pub(crate) struct Net {

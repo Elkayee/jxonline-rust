@@ -19,8 +19,8 @@ use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
-use crate::store_box_layout::BoxBtn;
-use crate::ui::number_input::NumberPrompt;
+use crate::store_box_layout::{BoxBtn, MoneyMove};
+use crate::ui::number_input::NumberInput;
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
@@ -236,6 +236,66 @@ impl DaTauState {
 
     pub fn is_completable(&self, _cash: i32) -> bool {
         false
+    }
+}
+
+/// What a [`NumberPrompt`] is asking a number for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberInputKind {
+    /// Deposit or withdraw silver with the chest (`KUiGetMoney`).
+    StoreMoney(MoneyMove),
+    /// The server asks for a number (`Input` of the scripts). It needs no open chest.
+    Ask,
+    /// Click on a "+" of the status window, with the name of the attribute for `addstat`.
+    Stat(&'static str),
+}
+
+impl NumberInputKind {
+    pub fn needs_chest(self) -> bool {
+        matches!(self, NumberInputKind::StoreMoney(_))
+    }
+}
+
+/// The open number input box paired with the gameplay action it confirms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberPrompt {
+    pub kind: NumberInputKind,
+    pub input: NumberInput,
+}
+
+impl NumberPrompt {
+    pub fn new(kind: NumberInputKind, max: i32) -> Self {
+        Self { kind, input: NumberInput::new(max) }
+    }
+
+    pub fn store_money(kind: MoneyMove, max: i32) -> Self {
+        Self::new(NumberInputKind::StoreMoney(kind), max)
+    }
+
+    pub fn ask(max: i32) -> Self {
+        Self::new(NumberInputKind::Ask, max)
+    }
+
+    pub fn stat(stat: &'static str, max: i32) -> Self {
+        Self::new(NumberInputKind::Stat(stat), max)
+    }
+
+    /// The command of "Xác nhận"; nothing for 0 (`KUiStoreBox::OnGetMoney`).
+    pub fn command(&self) -> Option<String> {
+        let verb = match self.kind {
+            NumberInputKind::StoreMoney(MoneyMove::Deposit) => "box_deposit",
+            NumberInputKind::StoreMoney(MoneyMove::Withdraw) => "box_withdraw",
+            NumberInputKind::Ask => "dlg_number",
+            NumberInputKind::Stat(stat) => &format!("addstat {stat}"),
+        };
+        (self.input.amount > 0)
+            .then(|| format!("{verb} {}", self.input.amount))
+            .or_else(|| self.cancel_command())
+    }
+
+    /// The server waits for an answer only when it asked for the number.
+    pub fn cancel_command(&self) -> Option<String> {
+        (self.kind == NumberInputKind::Ask).then(|| "dialog_close".into())
     }
 }
 

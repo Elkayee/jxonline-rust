@@ -25,7 +25,7 @@ use crate::store_box_layout::{
     INPUT_RGB, MONEY_H, MONEY_IMG, MONEY_RECT, MONEY_W, PAGE_COUNT, PAGE_NAMES, PAGE_RECT, POINTS_IMG, POINTS_TITLE,
     TEXT_FONT, TEXT_RGB, TITLE_RECT, TITLE_RGB,
 };
-use crate::ui::number_input::{NumberInputKind, NumberPrompt};
+use crate::p0_ui::{NumberInputKind, NumberPrompt};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
@@ -195,8 +195,8 @@ pub fn update_store_box(
             let Some(m) = p0.number_prompt.as_mut() else { break };
             match &ev.logical_key {
                 Key::Enter => confirm = true,
-                Key::Backspace => m.backspace(),
-                _ => ev.text.iter().flat_map(|t| t.chars()).filter_map(|c| c.to_digit(10)).for_each(|d| m.push_digit(d)),
+                Key::Backspace => m.input.backspace(),
+                _ => ev.text.iter().flat_map(|t| t.chars()).filter_map(|c| c.to_digit(10)).for_each(|d| m.input.push_digit(d)),
             }
         }
         if confirm {
@@ -425,7 +425,7 @@ pub fn sync_store_box(
             BoxText::Page => PAGE_NAMES[page.min(PAGE_COUNT - 1) as usize].into(),
             BoxText::Amount => {
                 t.border = rgb(INPUT_BORDER_RGB);
-                format!("{}|", money.map_or(0, |m| m.amount))
+                format!("{}|", money.map_or(0, |m| m.input.amount))
             }
             BoxText::Title => match money.map(|m| m.kind) {
                 Some(NumberInputKind::Stat(_)) => POINTS_TITLE.into(),
@@ -528,7 +528,10 @@ mod tests {
     fn ok_with_zero_and_cancel_close_the_money_box_and_send_nothing() {
         for (btn, amount) in [(BoxBtn::MoneyOk, 0), (BoxBtn::MoneyCancel, 9)] {
             let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(btn));
-            c.p0().number_prompt = Some(NumberPrompt { kind: NumberInputKind::StoreMoney(MoneyMove::Deposit), amount, max: 50 });
+            c.p0().number_prompt = Some(NumberPrompt {
+                kind: NumberInputKind::StoreMoney(MoneyMove::Deposit),
+                input: crate::ui::number_input::NumberInput { amount, max: 50 },
+            });
             assert!(c.release(MouseButton::Left).is_empty(), "{btn:?}");
             assert!(c.p0().number_prompt.is_none(), "{btn:?}");
         }
@@ -685,7 +688,10 @@ mod tests {
         assert_eq!(shown::<BoxTile>(&mut world), 1, "the carried item leaves its cells");
 
         world.resource_mut::<P0State>().box_active_tab = 2;
-        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt { kind: NumberInputKind::StoreMoney(MoneyMove::Deposit), amount: 70, max: 90 });
+        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt {
+            kind: NumberInputKind::StoreMoney(MoneyMove::Deposit),
+            input: crate::ui::number_input::NumberInput { amount: 70, max: 90 },
+        });
         sync.run(&mut world);
         assert_eq!((shown::<BoxTile>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (1, 1));
         assert_eq!(text(&mut world, |k| matches!(k, BoxText::Page)), "Rương mở rộng 2");
@@ -695,7 +701,10 @@ mod tests {
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 0));
 
-        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt { kind: NumberInputKind::Ask, amount: 8, max: 9 });
+        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt {
+            kind: NumberInputKind::Ask,
+            input: crate::ui::number_input::NumberInput { amount: 8, max: 9 },
+        });
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 1));
         assert_eq!(text(&mut world, |k| matches!(k, BoxText::Amount)), "8|");

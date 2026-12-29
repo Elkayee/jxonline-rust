@@ -2353,7 +2353,7 @@ fn spawn_status_panel(
 pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State, cash: i32) {
     use crate::bag_layout::BagBtn;
     use crate::store_box_layout::MoneyMove;
-    use crate::ui::number_input::NumberPrompt;
+    use crate::p0_ui::NumberPrompt;
     match b {
         BagBtn::OpenStatus => ui_state.status_open = true,
         BagBtn::Close => ui_state.inventory_open = false,
@@ -2698,7 +2698,7 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    p0.number_prompt = Some(crate::ui::number_input::NumberPrompt::stat(stat, stats.attr_pts));
+                    p0.number_prompt = Some(crate::p0_ui::NumberPrompt::stat(stat, stats.attr_pts));
                     ui_pointer.consume_left();
                 }
             }
@@ -3113,7 +3113,7 @@ mod tests {
     fn get_money_opens_the_money_box_only_while_the_chest_is_open() {
         use crate::bag_layout::BagBtn;
         use crate::store_box_layout::MoneyMove;
-        use crate::ui::number_input::NumberPrompt;
+        use crate::p0_ui::NumberPrompt;
         let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
         let mut p0 = crate::p0_ui::P0State::default();
         apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
@@ -3125,7 +3125,7 @@ mod tests {
 
     #[test]
     fn a_plus_opens_number_prompt_capped_by_attr_pts() {
-        use crate::ui::number_input::NumberPrompt;
+        use crate::p0_ui::NumberPrompt;
         use bevy::ecs::system::RunSystemOnce;
         for (key, points) in [(None, 9), (Some(KeyCode::ControlLeft), 9), (Some(KeyCode::ControlRight), 9), (None, 0)] {
             let mut world = World::new();
