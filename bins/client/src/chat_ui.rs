@@ -261,6 +261,13 @@ pub struct ChatState {
 
 impl Default for ChatState {
     fn default() -> Self {
+        Self::welcome("Võ Lâm Truyền Kỳ")
+    }
+}
+
+impl ChatState {
+    /// An empty chat with a greeting in the name of the game.
+    pub fn welcome(game: &str) -> Self {
         let mut state = Self {
             typing: false,
             draft: String::new(),
@@ -285,7 +292,7 @@ impl Default for ChatState {
             moved: Vec2::ZERO,
             drag: None,
         };
-        state.push_sys("Chào mừng đến với Võ Lâm Truyền Kỳ!");
+        state.push_sys(&format!("Chào mừng đến với {game}!"));
         state
     }
 }
@@ -297,6 +304,14 @@ const LIST_COLUMNS: usize = (280.0 / CHAR_W) as usize;
 impl ChatState {
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// Releases keyboard focus from the chat input and closes channel/emote popups while
+    /// keeping `draft` intact so the player can resume typing later.
+    pub fn unfocus_keep_draft(&mut self) {
+        self.typing = false;
+        self.menu = false;
+        self.face_picker = false;
     }
 
     pub fn moved(&self) -> Vec2 {
