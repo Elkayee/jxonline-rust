@@ -191,3 +191,112 @@ fn scenario_shaolin_at_firer_11_14_20_319() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_shaolin_buffs_15_16_273_320() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Thiếu Lâm: buff 15, 273 và vòng sáng 16 (#320)");
+
+    sc.spawn_player(PlayerCfg {
+        faction: "少林派",
+        series: 0,
+        camp: 1,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 1_000,
+        mana: 10_000,
+        skills: vec![(15, 20), (16, 20), (273, 20)],
+        ..PlayerCfg::new("sl", "ThieuLamBuff")
+    });
+    sc.spawn_player(PlayerCfg {
+        camp: 1,
+        fight_state: 1,
+        x: 1064,
+        y: 1000,
+        life: 1_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally_near", "AllyNear")
+    });
+    sc.spawn_player(PlayerCfg {
+        camp: 1,
+        fight_state: 1,
+        x: 3000,
+        y: 1000,
+        life: 1_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally_far", "AllyFar")
+    });
+    sc.with_role_mut("sl", |r| { r.team_id = 55; r.stats.life_max = 10_000; r.stats.life = 1_000; });
+    sc.with_role_mut("ally_near", |r| { r.team_id = 55; r.stats.life_max = 10_000; r.stats.life = 1_000; });
+    sc.with_role_mut("ally_far", |r| { r.team_id = 55; r.stats.life_max = 10_000; r.stats.life = 1_000; });
+
+    // 1. Skill 15 (Bất Động Minh Vương, SkillStyle=0): buffs AR + def, NO HP heal, hits near ally only.
+    let (ar_before, def_before) = {
+        let acc = sc.world.accounts.lock().unwrap();
+        let r = acc.get("sl").unwrap().role.as_ref().unwrap();
+        (r.stats.attack_rating(), r.stats.defense())
+    };
+    let out_15 = sc.exec("sl", "cast 15");
+    let (hp_after_15, ar_after_15, def_after_15, near_has_15, far_has_15) = {
+        let acc = sc.world.accounts.lock().unwrap();
+        let r = acc.get("sl").unwrap().role.as_ref().unwrap();
+        let near = acc.get("ally_near").unwrap().role.as_ref().unwrap();
+        let far = acc.get("ally_far").unwrap().role.as_ref().unwrap();
+        (
+            r.stats.life,
+            r.stats.attack_rating(),
+            r.stats.defense(),
+            near.stats.skill_states.iter().any(|s| s.skill_id == 15),
+            far.stats.skill_states.iter().any(|s| s.skill_id == 15),
+        )
+    };
+    let ok_15 = !out_15.contains("fail ")
+        && hp_after_15 == 1_000
+        && (ar_after_15 > ar_before || def_after_15 > def_before)
+        && near_has_15
+        && !far_has_15;
+    report.record(
+        "Skill 15 buff AR/def, không hồi máu, áp đúng đồng minh trong vùng",
+        "hp=1000, AR/def tăng, near=true, far=false",
+        format!("hp={hp_after_15} ar={ar_before}->{ar_after_15} def={def_before}->{def_after_15} near={near_has_15} far={far_has_15}"),
+        ok_15,
+        out_15,
+    );
+
+    // 2. Skill 273 (Như Lai Thiên Diệp): timed bonus has addphysicsdamage_p, addcolddamage_v, deadlystrikeenhance_p.
+    let (b273, f273) = {
+        let s273 = sc.world.player_tables.skill_def(273).unwrap();
+        let attrs = skill_attribs(&sc.world, s273, 20);
+        crate::aura::extract_timed_bonus_from_attrs(&attrs)
+    };
+    let ok_273 = f273 > 0 && b273.add_physics_dmg_p > 0 && b273.add_cold_dmg_v > 0 && b273.deadly_strike_p > 0;
+    report.record(
+        "Skill 273 (Như Lai Thiên Diệp) đủ 3 dòng vật lý/băng/chí mạng",
+        "frames>0, add_physics_dmg_p>0, add_cold_dmg_v>0, deadly_strike_p>0",
+        format!("frames={f273} phys=({}, {}) cold={} deadly={}", b273.add_physics_dmg_p, b273.add_physics_dmg_weapon, b273.add_cold_dmg_v, b273.deadly_strike_p),
+        ok_273,
+        String::new(),
+    );
+
+    // 3. Skill 16 (La Hán Trận): aura has addphysicsdamage_p with param3=6 (all weapons & unarmed).
+    let b16 = {
+        let s16 = sc.world.player_tables.skill_def(16).unwrap();
+        let attrs = skill_attribs(&sc.world, s16, 20);
+        crate::aura::extract_timed_bonus_from_attrs(&attrs).0
+    };
+    let ok_16 = b16.add_physics_dmg_p > 0 && b16.add_physics_dmg_weapon == 6;
+    report.record(
+        "Skill 16 (La Hán Trận) có addphysicsdamage_p param3=6",
+        "add_physics_dmg_p>0, param3=6",
+        format!("phys=({}, {})", b16.add_physics_dmg_p, b16.add_physics_dmg_weapon),
+        ok_16,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
