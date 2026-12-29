@@ -43,11 +43,7 @@ fn player(tables: &PlayerTables, level: i32, cash: i32) -> ScriptPlayerView {
 }
 
 fn count(p: &ScriptPlayerView, item: i32) -> i32 {
-    p.stats
-        .event_items
-        .get(&item.to_string())
-        .copied()
-        .unwrap_or(0)
+    p.stats.quest_item_count(item as u16)
 }
 
 fn task(p: &ScriptPlayerView, id: i32) -> i32 {
@@ -162,17 +158,17 @@ fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
     // 1. Yểm Nhật (127, byte 1): Thợ rèn 1 (tiejiang_city -> #g_DailogBack(1)) -> 63 -> Trương quả phụ -> 64 -> Thợ rèn 1 -> 127.
     choose_say_label(&root, &tables, &mut p, BLACKSMITH, "nói giúp");
     assert_eq!((count(&p, 63), task(&p, 28) & 0xff), (1, 1));
-    p.stats.event_items.remove("63");
+    p.stats.remove_test_quest_item(63);
     step(&root, &tables, &mut p, BLACKSMITH, "main");
     assert_eq!(count(&p, 63), 1, "mất Ngân trâm 63 phải cấp lại");
     step(&root, &tables, &mut p, WIDOW, "main");
     assert_eq!((count(&p, 63), count(&p, 64), task(&p, 28) & 0xff), (0, 1, 2));
-    p.stats.event_items.remove("64");
+    p.stats.remove_test_quest_item(64);
     step(&root, &tables, &mut p, WIDOW, "main");
     assert_eq!(count(&p, 64), 1, "mất Hương nang 64 phải cấp lại");
     step(&root, &tables, &mut p, BLACKSMITH, "main");
     assert_eq!((count(&p, 64), count(&p, 127), task(&p, 28) & 0xff), (0, 1, 10));
-    p.stats.event_items.remove("127");
+    p.stats.remove_test_quest_item(127);
     step(&root, &tables, &mut p, BLACKSMITH, "main");
     assert_eq!(count(&p, 127), 1, "mất Yểm Nhật 127 phải cấp lại");
 
@@ -202,7 +198,7 @@ fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
     }
     step(&root, &tables, &mut p, SCHOLAR, "L60_sub2_prise");
     assert_eq!((count(&p, 128), (task(&p, 28) >> 8) & 0xff), (1, 10));
-    p.stats.event_items.remove("128");
+    p.stats.remove_test_quest_item(128);
     step(&root, &tables, &mut p, SCHOLAR, "main");
     assert_eq!(count(&p, 128), 1, "mất Đoản Thủy 128 phải cấp lại");
 
@@ -222,7 +218,7 @@ fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
     assert_eq!((task(&p, 28) >> 16) & 0xff, 4);
     step(&root, &tables, &mut p, DONGMEI, "main");
     assert_eq!((count(&p, 130), (task(&p, 28) >> 16) & 0xff), (1, 10));
-    p.stats.event_items.remove("130");
+    p.stats.remove_test_quest_item(130);
     step(&root, &tables, &mut p, DONGMEI, "main");
     assert_eq!(count(&p, 130), 1, "mất Khứ Tà 130 phải cấp lại");
 
@@ -247,7 +243,7 @@ fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
         ),
         (1, 10, 10, 10, 10)
     );
-    p.stats.event_items.remove("131");
+    p.stats.remove_test_quest_item(131);
     step(&root, &tables, &mut p, BEGGAR, "main");
     assert_eq!(count(&p, 131), 1, "mất Diệt Hồn 131 phải cấp lại");
 
@@ -266,9 +262,9 @@ fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
     shaolin.stats.faction = "".into();
     shaolin.stats.tasks.insert(4, 0);
     shaolin.stats.tasks.insert(38, 10 << 8);
-    shaolin.stats.event_items.insert("121".into(), 1);
-    shaolin.stats.event_items.insert("122".into(), 1);
-    shaolin.stats.event_items.insert("218".into(), 1);
+    shaolin.stats.add_test_quest_item(121, 1);
+    shaolin.stats.add_test_quest_item(122, 1);
+    shaolin.stats.add_test_quest_item(218, 1);
     choose(&root, &tables, &mut shaolin, BEGGAR, "SLenroll_S4_yes");
     assert_eq!((task(&shaolin, 38) >> 8) & 0xff, 20);
     assert_eq!(count(&shaolin, 219), 1);

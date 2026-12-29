@@ -90,7 +90,8 @@ fn emei_disciple_questions_drop_and_reward_114() {
     assert_eq!(p.stats.quest_item_count(17), 1);
     run_script_with_arg(&overlay, &tables, &worlds, &enemy, "test_roll", 0, &mut p).unwrap();
     assert_eq!(p.stats.quest_item_count(17), 1);
-    p.stats.event_items.remove("17");
+    p.stats.remove_test_quest_item(17);
+    assert_eq!(p.stats.quest_item_count(17), 0);
     run_script_with_arg(&overlay, &tables, &worlds, &enemy, "test_roll", 0, &mut p).unwrap();
     assert_eq!(p.stats.quest_item_count(17), 1);
     let repute = p.stats.repute();
