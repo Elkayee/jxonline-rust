@@ -8,6 +8,7 @@ pub mod chat;
 pub mod chatter;
 pub mod config;
 pub mod companion_paths;
+pub mod companion_store;
 pub mod economy;
 pub mod events;
 pub mod lod;
