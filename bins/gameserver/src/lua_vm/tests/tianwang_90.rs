@@ -29,11 +29,7 @@ fn player(tables: &PlayerTables, level: i32, repute: i32, task3: i32) -> ScriptP
 }
 
 fn count(p: &ScriptPlayerView, item: i32) -> i32 {
-    p.stats
-        .event_items
-        .get(&item.to_string())
-        .copied()
-        .unwrap_or(0)
+    p.stats.quest_item_count(item as u16)
 }
 
 fn task(p: &ScriptPlayerView, id: i32) -> i32 {
@@ -137,14 +133,14 @@ fn tianwang_90_full_flow_lost_items_and_both_reward_branches() {
     assert_eq!((task(&p, 121), count(&p, 373)), (10, 1));
 
     // Mất kéo 373 -> Trương Tiểu Tuyền cấp lại.
-    p.stats.event_items.remove("373");
+    p.stats.remove_test_quest_item(373);
     step(&root, &tables, &mut p, ZHANG_XIAOQUAN, "main");
     assert_eq!(count(&p, 373), 1);
 
     // Hà Mộ Tuyết (155): thu 373, trao búi tóc 10, task 121 = 20.
     follow(&root, &tables, &mut p, HE_MUXUE, "Uworld121_lose");
     assert_eq!((task(&p, 121), count(&p, 373), count(&p, 10)), (20, 0, 1));
-    p.stats.event_items.remove("10");
+    p.stats.remove_test_quest_item(10);
     step(&root, &tables, &mut p, HE_MUXUE, "main");
     assert_eq!(count(&p, 10), 1, "mất búi tóc 10 phải cấp lại");
 
@@ -166,7 +162,7 @@ fn tianwang_90_full_flow_lost_items_and_both_reward_branches() {
     ));
     step(&root, &tables, &mut p, HE_MUXUE, "Uworld121_sijin");
     assert_eq!((task(&p, 121), count(&p, 376)), (40, 1));
-    p.stats.event_items.remove("376");
+    p.stats.remove_test_quest_item(376);
     step(&root, &tables, &mut p, HE_MUXUE, "main");
     assert_eq!(count(&p, 376), 1, "mất khăn thêu 376 phải cấp lại");
 
@@ -230,9 +226,9 @@ fn tianwang_90_preserves_cuiyan_level30_branch_on_he_muxue() {
     assert_eq!(task(&cy, 6), 30 * 256 + 10);
 
     cy.stats.tasks.insert(6, 30 * 256 + 40);
-    cy.stats.event_items.insert("2".into(), 1);
-    cy.stats.event_items.insert("3".into(), 1);
-    cy.stats.event_items.insert("4".into(), 1);
+    cy.stats.add_test_quest_item(2, 1);
+    cy.stats.add_test_quest_item(3, 1);
+    cy.stats.add_test_quest_item(4, 1);
     step(&root, &tables, &mut cy, HE_MUXUE, "main");
     assert_eq!((task(&cy, 6), cy.stats.rank), (40 * 256, 34));
     for id in [2, 3, 4] {
