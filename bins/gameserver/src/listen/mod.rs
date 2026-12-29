@@ -437,7 +437,7 @@ impl Role {
     }
 }
 
-fn item_to_data(it: &ItemInstance) -> ItemData {
+pub(crate) fn item_to_data(it: &ItemInstance) -> ItemData {
     ItemData {
         uid: it.uid,
         name: it.name.clone(),
@@ -1256,6 +1256,14 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                     let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
                     if next != role.stats.life {
                         role.stats.life = next;
+                        role.stat_dirty = true;
+                    }
+                }
+                let curse_mp = role.status.curse_mana_replenish_v(now);
+                if curse_mp != 0 && !role.stats.is_dead() {
+                    let next = (role.stats.mana + curse_mp).clamp(0, role.stats.mana_max);
+                    if next != role.stats.mana {
+                        role.stats.mana = next;
                         role.stat_dirty = true;
                     }
                 }

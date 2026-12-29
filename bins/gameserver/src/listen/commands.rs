@@ -4,7 +4,7 @@ pub(super) fn clean_line(s: &str) -> String {
     s.replace('\r', "").replace('\n', " ")
 }
 
-pub(super) fn escape_dlg_text(s: &str) -> String {
+pub(crate) fn escape_dlg_text(s: &str) -> String {
     s.replace('\r', "").replace('\n', "\\n")
 }
 
@@ -13,7 +13,7 @@ pub(super) const SYNC_REGION_WIDTH: i32 = 512;
 pub(super) const SYNC_REGION_HEIGHT: i32 = 1024;
 
 /// Kiểm tra tọa độ (ax, ay) có nằm trong vùng 3x3 region quanh (bx, by) hay không (KRegion::m_nConnectRegion[8]).
-pub(super) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+pub(crate) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
     (ax.div_euclid(SYNC_REGION_WIDTH) - bx.div_euclid(SYNC_REGION_WIDTH)).abs() <= 1
         && (ay.div_euclid(SYNC_REGION_HEIGHT) - by.div_euclid(SYNC_REGION_HEIGHT)).abs() <= 1
 }
@@ -602,6 +602,9 @@ fn emit_script_outcome_inner(
 ) {
     for m in &outcome.messages {
         out.push_str(&format!("msg {}\n", clean_line(m)));
+    }
+    for name in &outcome.brothers_added {
+        out.push_str(&format!("friend_entry brother {} - 1\n", crate::social::wire_token(name)));
     }
     if !outcome.ladder_boards.is_empty() {
         let ids = outcome
@@ -5501,7 +5504,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
-                            if d.skill_style == 2 && !d.lvl_set_script.is_empty() {
+                            if (d.skill_style == 2 || d.skill_style == 0) && !d.lvl_set_script.is_empty() {
                                 let (bonus, frames) =
                                     crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
@@ -7706,6 +7709,24 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
                 .is_some_and(|r| !r.stats.social.invisible);
+            let req_full = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| {
+                    !crate::social::is_friend(&r.stats.social, &my_name)
+                        && r.stats.social.friends.len() >= crate::social::MAX_SOCIAL_ENTRIES
+                });
+            if req_full {
+                return format!("msg Danh sách hảo hữu của {req_name} đã đầy!\nfail friends_full\n");
+            }
+            let me_was_enemy = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::is_enemy(&r.stats.social, &req_name));
+            let req_was_enemy = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::is_enemy(&r.stats.social, &my_name));
             let add_me = accounts
                 .get_mut(&name)
                 .and_then(|a| a.role.as_mut())
@@ -7755,6 +7776,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if my_visible { 1 } else { 0 }
             );
             if let Some(req) = accounts.get_mut(&req_acct).and_then(|a| a.role.as_mut()) {
+                if req_was_enemy {
+                    req.pending_events
+                        .push(format!("enemy_removed {}", crate::social::wire_token(&my_name)));
+                }
                 req.pending_events.push(req_ev);
                 req.pending_msgs
                     .push(format!("Bạn đã {my_name} trở thành bằng hữu!"));
@@ -7764,7 +7789,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 crate::social::wire_token(&req_name),
                 if req_visible { 1 } else { 0 }
             );
-            format!("{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n")
+            let mut out = String::new();
+            if me_was_enemy {
+                out.push_str(&format!(
+                    "enemy_removed {}\n",
+                    crate::social::wire_token(&req_name)
+                ));
+            }
+            out.push_str(&format!(
+                "{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n"
+            ));
+            out
         }
         "friend_refuse" => {
             let Some(name) = account.clone() else {
@@ -8420,9 +8455,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     other.pending_events.push(line.clone());
                 }
             }
-            if channel == "near" {
+            if matches!(channel, "near" | "world") {
                 drop(accounts);
-                world.modules.on_near_chat(world, &name, &bot_text);
+                world.modules.on_chat(world, &name, channel, &bot_text);
             }
             format!("{line}\nok say\n")
         }

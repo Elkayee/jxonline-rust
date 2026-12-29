@@ -68,6 +68,20 @@ impl ServerModule for SimbotModule {
         ID
     }
 
+    fn commands(&self) -> &'static [&'static str] {
+        &["simbot_stall"]
+    }
+
+    fn command(&self, world: &World, call: &crate::module::Call) -> String {
+        if call.name == "simbot_stall" {
+            let Some(id) = call.args.first().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail simbot_stall <player_id>\n".into();
+            };
+            return stall::open_dialog(world, call.account, id);
+        }
+        "fail unknown command\n".into()
+    }
+
     fn requires(&self) -> &'static [&'static str] {
         &["admin-card"]
     }
@@ -100,12 +114,18 @@ impl ServerModule for SimbotModule {
     }
 
     fn choose(&self, world: &World, choice: Choice) -> String {
+        if let Some(stall_dlg) = choice.data.downcast_ref::<stall::StallDialog>() {
+            return stall::handle_choice(world, choice.account, stall_dlg, choice.index);
+        }
         let answer = bot_card::handle_bot_card_action(world, choice.account, choice.index);
         format!("dlg_close\nmsg {answer}\nok dlg\n")
     }
 
-    fn on_near_chat(&self, world: &World, account: &str, text: &str) {
-        let _ = bot_card::respond_to_player_chat(world, account, text);
+    fn on_chat(&self, world: &World, account: &str, channel: &str, text: &str) {
+        stall::queue_chat(world, account, channel, text);
+        if channel == "near" {
+            let _ = bot_card::respond_to_player_chat(world, account, text);
+        }
     }
 
     fn is_bound(&self, item: &ItemInstance) -> bool {
@@ -147,14 +167,14 @@ pub(crate) fn lock_host(world: &World) -> MutexGuard<'_, Option<SimbotHost>> {
 pub struct SimbotHost {
     config_path: PathBuf,
     pub config: SimbotConfig,
-    store: FileSimbotStore,
+    pub(crate) store: FileSimbotStore,
     pub snapshot: BotSnapshot,
     pub spawned_accounts: HashSet<String>,
     pub last_lod: LodCounts,
     life: Life,
     last_save_tick: u64,
     /// Bots changed since the last save.
-    dirty: bool,
+    pub(crate) dirty: bool,
     /// `bots.json` was read (or is absent). Before that nothing may be saved over it.
     loaded: bool,
     /// The save that runs now.
@@ -172,6 +192,7 @@ pub struct SimbotHost {
     trades: Vec<(String, i32)>,
     events: EventLog,
     chatter: EventChat,
+    stall_chat: stall::ChatReplies,
     seen: HashMap<u32, observe::Seen>,
     /// Commands that a test adds to the next tick, as `(rank, command)`.
     #[cfg(test)]
@@ -276,6 +297,7 @@ impl SimbotHost {
             trades: Vec::new(),
             events,
             chatter: EventChat::default(),
+            stall_chat: stall::ChatReplies::default(),
             seen: HashMap::new(),
             #[cfg(test)]
             test_cmds: Vec::new(),
@@ -663,6 +685,13 @@ impl SimbotHost {
             if let Some((rank, key)) = who.map(|(rank, b)| (rank, account_of(b))).filter(|w| self.spawned_accounts.contains(&w.1)) {
                 bot_cmds.push(PlannedCommand { rank, key, cmd: format!("say world {line}") });
                 quest_chatter_sent = true;
+            }
+        }
+        for (key, cmd) in self.stall_chat.drain_ready(now) {
+            if let Some((rank, _)) = self.snapshot.bots.iter().enumerate().find(|(_, b)| birth::account_of(b) == key) {
+                if self.spawned_accounts.contains(&key) {
+                    bot_cmds.push(PlannedCommand { rank, key, cmd });
+                }
             }
         }
         #[cfg(test)]
