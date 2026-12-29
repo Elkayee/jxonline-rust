@@ -403,3 +403,80 @@ fn scenario_emei_aoe_82_91_380_106() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_emei_child_events_243_329_331_107() {
+    let Some(sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Nga Mi: skill con 243, 329, 331 (#107)");
+    let root = sc.world.root.lock().unwrap();
+
+    // 1. 82 always triggers 243 at level 1 (4 missiles).
+    let s82_lv1 = sc.world.player_tables.skill_def(82).unwrap().resolved_at_level(&root, 1);
+    let s82_lv20 = sc.world.player_tables.skill_def(82).unwrap().resolved_at_level(&root, 20);
+    let s243 = sc.world.player_tables.skill_def(243).unwrap().resolved_at_level(&root, 1);
+    let ok_243 = s82_lv1.start_event_skill_for(1) == Some((243, 1))
+        && s82_lv20.start_event_skill_for(20) == Some((243, 1))
+        && s243.child_skill_num == 4;
+    report.record(
+        "Skill 82 luôn gọi 243 cấp 1 (4 viên)",
+        "lv1/lv20 -> Some((243, 1)), num=4",
+        format!(
+            "lv1={:?}, lv20={:?}, num={}",
+            s82_lv1.start_event_skill_for(1),
+            s82_lv20.start_event_skill_for(20),
+            s243.child_skill_num
+        ),
+        ok_243,
+        String::new(),
+    );
+
+    // 2. 328 triggers 329 starting at level 11 (same level as 328).
+    let s328_10 = sc.world.player_tables.skill_def(328).unwrap().resolved_at_level(&root, 10);
+    let s328_11 = sc.world.player_tables.skill_def(328).unwrap().resolved_at_level(&root, 11);
+    let s328_20 = sc.world.player_tables.skill_def(328).unwrap().resolved_at_level(&root, 20);
+    let ok_329 = s328_10.start_event_skill_for(10).is_none()
+        && s328_11.start_event_skill_for(11) == Some((329, 11))
+        && s328_20.start_event_skill_for(20) == Some((329, 20));
+    report.record(
+        "Skill 328 gọi 329 từ cấp 11 (cùng cấp)",
+        "lv10=None, lv11=Some((329, 11)), lv20=Some((329, 20))",
+        format!(
+            "lv10={:?}, lv11={:?}, lv20={:?}",
+            s328_10.start_event_skill_for(10),
+            s328_11.start_event_skill_for(11),
+            s328_20.start_event_skill_for(20)
+        ),
+        ok_329,
+        String::new(),
+    );
+
+    // 3. 380 triggers 331 starting at level 11 (1/2/3 missiles at lv 11/15/20).
+    let s380_10 = sc.world.player_tables.skill_def(380).unwrap().resolved_at_level(&root, 10);
+    let s380_11 = sc.world.player_tables.skill_def(380).unwrap().resolved_at_level(&root, 11);
+    let s380_20 = sc.world.player_tables.skill_def(380).unwrap().resolved_at_level(&root, 20);
+    let n11 = sc.world.player_tables.skill_def(331).unwrap().resolved_at_level(&root, 11).child_skill_num;
+    let n15 = sc.world.player_tables.skill_def(331).unwrap().resolved_at_level(&root, 15).child_skill_num;
+    let n20 = sc.world.player_tables.skill_def(331).unwrap().resolved_at_level(&root, 20).child_skill_num;
+    let ok_331 = s380_10.start_event_skill_for(10).is_none()
+        && s380_11.start_event_skill_for(11) == Some((331, 11))
+        && s380_20.start_event_skill_for(20) == Some((331, 20))
+        && (n11, n15, n20) == (1, 2, 3);
+    report.record(
+        "Skill 380 gọi 331 từ cấp 11 (1/2/3 viên ở cấp 11/15/20)",
+        "lv10=None, lv11=Some((331, 11)), lv20=Some((331, 20)), nums=(1, 2, 3)",
+        format!(
+            "lv10={:?}, lv11={:?}, lv20={:?}, nums=({n11}, {n15}, {n20})",
+            s380_10.start_event_skill_for(10),
+            s380_11.start_event_skill_for(11),
+            s380_20.start_event_skill_for(20)
+        ),
+        ok_331,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
