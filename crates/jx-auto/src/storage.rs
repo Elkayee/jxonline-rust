@@ -194,6 +194,16 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
         },
     }
 
+    let parse_bool = |key: &'static str, out: &mut bool, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_bool() {
+                Some(b) => *out = b,
+                None => invalid.push(key),
+            },
+        }
+    };
+
     match obj.get("pickup") {
         None => missing.push("pickup"),
         Some(v) => match serde_json::from_value::<PickupFilter>(v.clone()) {
@@ -201,6 +211,45 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             Err(_) => invalid.push("pickup"),
         },
     }
+    parse_bool("follow_enabled", &mut cfg.follow_enabled, &mut missing, &mut invalid);
+    match obj.get("follow_name") {
+        None => missing.push("follow_name"),
+        Some(v) => match v.as_str() {
+            Some(s) => cfg.follow_name = s.to_string(),
+            None => invalid.push("follow_name"),
+        },
+    }
+    match obj.get("follow_radius") {
+        None => missing.push("follow_radius"),
+        Some(v) => match v.as_f64() {
+            Some(r) if r.is_finite() => cfg.follow_radius = (r as f32).clamp(40.0, 1200.0),
+            _ => invalid.push("follow_radius"),
+        },
+    }
+    parse_bool("move_waypoints_enabled", &mut cfg.move_waypoints_enabled, &mut missing, &mut invalid);
+    match obj.get("move_waypoints") {
+        None => missing.push("move_waypoints"),
+        Some(v) => match serde_json::from_value::<Vec<[i32; 2]>>(v.clone()) {
+            Ok(wps) => cfg.move_waypoints = wps,
+            Err(_) => invalid.push("move_waypoints"),
+        },
+    }
+    parse_bool("party_enabled", &mut cfg.party_enabled, &mut missing, &mut invalid);
+    match obj.get("party_kind") {
+        None => missing.push("party_kind"),
+        Some(v) => match serde_json::from_value::<crate::PartyKind>(v.clone()) {
+            Ok(k) => cfg.party_kind = k,
+            Err(_) => invalid.push("party_kind"),
+        },
+    }
+    match obj.get("party_list") {
+        None => missing.push("party_list"),
+        Some(v) => match serde_json::from_value::<Vec<String>>(v.clone()) {
+            Ok(list) => cfg.party_list = list,
+            Err(_) => invalid.push("party_list"),
+        },
+    }
+    parse_bool("auto_horse", &mut cfg.auto_horse, &mut missing, &mut invalid);
 
     match obj.get("return_to_anchor") {
         None => missing.push("return_to_anchor"),
@@ -392,6 +441,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: false,
             auto_portal: true,
+            ..AutoConfig::default()
         };
         let cfg_b = AutoConfig {
             radius: 450.0,
@@ -401,6 +451,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: true,
             auto_portal: false,
+            ..AutoConfig::default()
         };
 
         // Two characters on the same account with accented vs unaccented Vietnamese names must never collide.
@@ -472,6 +523,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: false,
             auto_portal: false,
+            ..AutoConfig::default()
         };
         let preset_cfg = AutoConfig {
             radius: 1100.0,
@@ -481,6 +533,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: true,
             auto_portal: true,
+            ..AutoConfig::default()
         };
 
         save_character(&dir, "huy", "NgaMi", &old_cfg).unwrap();

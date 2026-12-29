@@ -1921,4 +1921,16 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Chịu lỗi file hỏng / thiếu khóa (`parse_config_tolerant`):** không làm treo client; giữ nguyên mọi khóa hợp lệ, dùng `AutoConfig::safe_default()` cho khóa thiếu/sai kiểu và báo trực tiếp lên khung chat hệ thống.
 - **Mặc định an toàn & tắt khi vào game:** `AutoConfig::safe_default()` tắt mọi tùy chọn tiêu bạc/bán đồ/rời bãi rủi ro (`auto_portal = false`); `AutoPlayConfig::load_for_character` luôn ép `state.enabled = false` khi vào nhân vật.
 
+---
+
+## Phần 42 - Auto theo sau, đi theo tọa độ, tổ đội và lên ngựa (`#682`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 4: `FollowChecker`, `MoveMpsCK`, `PTChecker`, `AutoHorseCK`) của VLOFFLINE:
+
+- **Theo sau (`plan_follow`):** bám `follow_name` khi xa hơn `follow_radius`; mất dấu thì đi tới vị trí thấy lần cuối (`follow_last_pos`) rồi dừng.
+- **Đi vòng theo tọa độ (`next_waypoint`):** lặp qua danh sách `move_waypoints` trên cùng bản đồ, tự chuyển điểm khi cách `<= 60px`.
+- **Tổ đội tự động (`should_auto_invite`, `should_auto_accept`):** lọc theo `PartyKind` (`InviteOnly` / `AcceptOnly` / `InviteAndAccept`) và danh sách tên `party_list` (không phân biệt hoa-thường; danh sách rỗng = chấp nhận mọi người chơi).
+- **Tự lên/xuống ngựa (`desired_horse_state`):** lên ngựa khi di chuyển xa (`>= 320px`), xuống ngựa khi kỹ năng đang đánh không dùng được trên ngựa.
+
+
 

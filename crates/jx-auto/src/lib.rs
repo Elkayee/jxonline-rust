@@ -50,6 +50,32 @@ impl PickupFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartyKind {
+    InviteOnly,
+    AcceptOnly,
+    #[default]
+    InviteAndAccept,
+}
+
+impl PartyKind {
+    pub fn next(self) -> Self {
+        match self {
+            Self::InviteOnly => Self::AcceptOnly,
+            Self::AcceptOnly => Self::InviteAndAccept,
+            Self::InviteAndAccept => Self::InviteOnly,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InviteOnly => "Chỉ mời",
+            Self::AcceptOnly => "Chỉ nhận",
+            Self::InviteAndAccept => "Mời & nhận",
+        }
+    }
+}
+
 /// Serializable Auto-Play settings shared between client and simbot (`#635`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +85,20 @@ pub struct AutoConfig {
     pub mp_pct: i32,
     pub auto_buff: bool,
     pub pickup: PickupFilter,
+    // --- Follow, Waypoints, Party, AutoHorse (Tab 4: Hậu cần, VLOFFLINE `UiAutoPlay.ini`, #682) ---
+    /// `Follow`: follow `follow_name` while farther than `follow_radius`.
+    pub follow_enabled: bool,
+    pub follow_name: String,
+    pub follow_radius: f32,
+    /// `MoveCK`: patrol/loop through same-map waypoints `[x, y]`.
+    pub move_waypoints_enabled: bool,
+    pub move_waypoints: Vec<[i32; 2]>,
+    /// `Party` / `PartyKind` / `PTListL`: auto-invite or auto-accept party members.
+    pub party_enabled: bool,
+    pub party_kind: PartyKind,
+    pub party_list: Vec<String>,
+    /// `AutoHorseCK`: mount when moving far, dismount when skill cannot be used on horse.
+    pub auto_horse: bool,
     pub return_to_anchor: bool,
     pub auto_portal: bool,
 }
@@ -79,10 +119,107 @@ impl Default for AutoConfig {
             mp_pct: 40,
             auto_buff: true,
             pickup: PickupFilter::All,
+            follow_enabled: false,
+            follow_name: String::new(),
+            follow_radius: 180.0,
+            move_waypoints_enabled: false,
+            move_waypoints: Vec::new(),
+            party_enabled: false,
+            party_kind: PartyKind::InviteAndAccept,
+            party_list: Vec::new(),
+            auto_horse: false,
             return_to_anchor: true,
             auto_portal: false,
         }
     }
+}
+
+/// Plans follow movement (`Follow` / `FollowName` / `FollowRadius`).
+/// On losing sight of the leader, walks to the last known position and stops.
+pub fn plan_follow(
+    cfg: &AutoConfig,
+    state: &mut AutoState,
+    player_pos: [f32; 2],
+    leader_pos: Option<[f32; 2]>,
+) -> Option<[f32; 2]> {
+    if !cfg.follow_enabled || cfg.follow_name.trim().is_empty() {
+        state.follow_last_pos = None;
+        return None;
+    }
+    if let Some(pos) = leader_pos {
+        state.follow_last_pos = Some(pos);
+        if dist(player_pos, pos) > cfg.follow_radius {
+            return Some(pos);
+        }
+        return None;
+    }
+    if let Some(last) = state.follow_last_pos {
+        if dist(player_pos, last) <= 40.0 {
+            state.follow_last_pos = None;
+            return None;
+        }
+        return Some(last);
+    }
+    None
+}
+
+/// Returns the next same-map waypoint when `move_waypoints_enabled` is on (`MoveCK`).
+pub fn next_waypoint(
+    cfg: &AutoConfig,
+    state: &mut AutoState,
+    player_pos: [f32; 2],
+) -> Option<[f32; 2]> {
+    if !cfg.move_waypoints_enabled || cfg.move_waypoints.is_empty() {
+        return None;
+    }
+    let idx = state.waypoint_idx % cfg.move_waypoints.len();
+    let wp = [cfg.move_waypoints[idx][0] as f32, cfg.move_waypoints[idx][1] as f32];
+    if dist(player_pos, wp) <= 60.0 {
+        state.waypoint_idx = (idx + 1) % cfg.move_waypoints.len();
+        let next = cfg.move_waypoints[state.waypoint_idx];
+        return Some([next[0] as f32, next[1] as f32]);
+    }
+    Some(wp)
+}
+
+fn party_list_matches(list: &[String], name: &str) -> bool {
+    if list.is_empty() {
+        return true;
+    }
+    let needle = name.trim().to_lowercase();
+    list.iter().any(|entry| entry.trim().to_lowercase() == needle)
+}
+
+pub fn should_auto_invite(cfg: &AutoConfig, name: &str) -> bool {
+    cfg.party_enabled
+        && matches!(cfg.party_kind, PartyKind::InviteOnly | PartyKind::InviteAndAccept)
+        && party_list_matches(&cfg.party_list, name)
+}
+
+pub fn should_auto_accept(cfg: &AutoConfig, name: &str) -> bool {
+    cfg.party_enabled
+        && matches!(cfg.party_kind, PartyKind::AcceptOnly | PartyKind::InviteAndAccept)
+        && party_list_matches(&cfg.party_list, name)
+}
+
+/// Returns `Some(true)` to mount when traveling far, `Some(false)` to dismount when a
+/// combat skill cannot be used on horseback (`AutoHorseCK`).
+pub fn desired_horse_state(
+    cfg: &AutoConfig,
+    currently_mounted: bool,
+    travel_dist: f32,
+    skill_horse_ok: bool,
+) -> Option<bool> {
+    if !cfg.auto_horse {
+        return None;
+    }
+    if !skill_horse_ok && currently_mounted {
+        return Some(false);
+    }
+    if travel_dist >= 320.0 && !currently_mounted {
+        return Some(true);
+    }
+    None
 }
 
 /// Ephemeral runtime state of Auto-Play (not persisted).
@@ -98,6 +235,8 @@ pub struct AutoState {
     pub stuck_t: f32,
     pub blacklist: HashMap<u32, f32>,
     pub warned_safe_zone: bool,
+    pub follow_last_pos: Option<[f32; 2]>,
+    pub waypoint_idx: usize,
 }
 
 impl AutoState {
@@ -107,6 +246,8 @@ impl AutoState {
         self.stuck_target = None;
         self.stuck_t = 0.0;
         self.blacklist.clear();
+        self.follow_last_pos = None;
+        self.waypoint_idx = 0;
     }
 
     /// Toggle Auto on/off, anchoring at `pos` when enabling.
@@ -441,6 +582,15 @@ mod tests {
             mp_pct: 30,
             auto_buff: false,
             pickup: PickupFilter::GoldAndMoney,
+            follow_enabled: true,
+            follow_name: "Leader".into(),
+            follow_radius: 200.0,
+            move_waypoints_enabled: true,
+            move_waypoints: vec![[100, 200], [300, 400]],
+            party_enabled: true,
+            party_kind: PartyKind::AcceptOnly,
+            party_list: vec!["BanA".into()],
+            auto_horse: true,
             return_to_anchor: false,
             auto_portal: true,
         };
@@ -452,6 +602,9 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert!(!partial.follow_enabled);
+        assert!(!partial.party_enabled);
+        assert!(!partial.auto_horse);
     }
 
     #[test]
@@ -657,5 +810,47 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn follow_waypoints_party_and_auto_horse_rules() {
+        let mut cfg = AutoConfig::default();
+        cfg.follow_enabled = true;
+        cfg.follow_name = "TieuSuMuoi".into();
+        cfg.follow_radius = 150.0;
+        let mut st = state_on();
+
+        // Within follow_radius -> stay put, record last known pos
+        assert_eq!(plan_follow(&cfg, &mut st, [0.0, 0.0], Some([100.0, 0.0])), None);
+        assert_eq!(st.follow_last_pos, Some([100.0, 0.0]));
+        // Beyond follow_radius -> move toward leader
+        assert_eq!(plan_follow(&cfg, &mut st, [0.0, 0.0], Some([300.0, 0.0])), Some([300.0, 0.0]));
+        // Lost sight -> go to last known pos, then stop upon arrival
+        assert_eq!(plan_follow(&cfg, &mut st, [0.0, 0.0], None), Some([300.0, 0.0]));
+        assert_eq!(plan_follow(&cfg, &mut st, [280.0, 0.0], None), None);
+        assert_eq!(st.follow_last_pos, None);
+
+        // Waypoints loop
+        cfg.move_waypoints_enabled = true;
+        cfg.move_waypoints = vec![[100, 0], [300, 0]];
+        assert_eq!(next_waypoint(&cfg, &mut st, [0.0, 0.0]), Some([100.0, 0.0]));
+        assert_eq!(next_waypoint(&cfg, &mut st, [90.0, 0.0]), Some([300.0, 0.0]));
+        assert_eq!(next_waypoint(&cfg, &mut st, [295.0, 0.0]), Some([100.0, 0.0]));
+
+        // Party list & PartyKind
+        cfg.party_enabled = true;
+        cfg.party_kind = PartyKind::InviteOnly;
+        cfg.party_list = vec!["HoaSon".into()];
+        assert!(should_auto_invite(&cfg, "hoason"));
+        assert!(!should_auto_invite(&cfg, "Khac"));
+        assert!(!should_auto_accept(&cfg, "HoaSon"));
+        cfg.party_kind = PartyKind::AcceptOnly;
+        assert!(should_auto_accept(&cfg, "HoaSon"));
+
+        // AutoHorseCK
+        cfg.auto_horse = true;
+        assert_eq!(desired_horse_state(&cfg, false, 400.0, true), Some(true));
+        assert_eq!(desired_horse_state(&cfg, true, 50.0, false), Some(false));
+        assert_eq!(desired_horse_state(&cfg, true, 400.0, true), None);
     }
 }

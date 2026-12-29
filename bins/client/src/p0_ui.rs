@@ -559,6 +559,14 @@ pub enum P0Btn {
     AutoToggleBuff,
     AutoCyclePickup,
     AutoToggleReturn,
+    AutoToggleFollow,
+    AutoCycleFollowRadius,
+    AutoToggleMoveWaypoints,
+    AutoWaypointAdd,
+    AutoWaypointDelAll,
+    AutoToggleParty,
+    AutoCyclePartyKind,
+    AutoToggleAutoHorse,
     AutoTogglePortal,
     AutoFocusPresetInput,
     AutoExportConfig,
@@ -1050,8 +1058,25 @@ pub fn rebuild_p0_panels(
                         row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
                     }
                     AutoPlayTab::Other => {
-                        page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
+                        page.spawn(BitmapText::label("Tự động di chuyển & tổ đội", 12.0, Color::srgb_u8(245, 232, 164)));
                         row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
+                        row_item(page, "Theo sau:", if a.config.follow_enabled { format!("{}px", a.config.follow_radius as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFollow, a.config.follow_enabled);
+                        row_item(page, "Phạm vi theo sau:", format!("{}px", a.config.follow_radius as i32), P0Btn::AutoCycleFollowRadius, a.config.follow_enabled);
+                        row_item(page, "Đi theo tọa độ:", if a.config.move_waypoints_enabled { format!("{} điểm", a.config.move_waypoints.len()) } else { "Tắt".into() }, P0Btn::AutoToggleMoveWaypoints, a.config.move_waypoints_enabled);
+                        page.spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            spawn_btn(r, "Thêm tọa độ", P0Btn::AutoWaypointAdd, BTN_ACTIVE, TEXT_MAIN, 11.0);
+                            spawn_btn(r, "Xóa hết", P0Btn::AutoWaypointDelAll, BTN_DANGER, TEXT_MAIN, 11.0);
+                        });
+                        row_item(page, "Tổ đội tự động:", if a.config.party_enabled { a.config.party_kind.label().into() } else { "Tắt".into() }, P0Btn::AutoToggleParty, a.config.party_enabled);
+                        row_item(page, "Chế độ tổ đội:", a.config.party_kind.label().into(), P0Btn::AutoCyclePartyKind, a.config.party_enabled);
+                        row_item(page, "Tự lên/xuống ngựa:", if a.config.auto_horse { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleAutoHorse, a.config.auto_horse);
 
                         page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
                         let preset_display = if a.preset_editing {
@@ -1526,6 +1551,14 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::AutoToggleBuff
         | P0Btn::AutoCyclePickup
         | P0Btn::AutoToggleReturn
+        | P0Btn::AutoToggleFollow
+        | P0Btn::AutoCycleFollowRadius
+        | P0Btn::AutoToggleMoveWaypoints
+        | P0Btn::AutoWaypointAdd
+        | P0Btn::AutoWaypointDelAll
+        | P0Btn::AutoToggleParty
+        | P0Btn::AutoCyclePartyKind
+        | P0Btn::AutoToggleAutoHorse
         | P0Btn::AutoTogglePortal
         | P0Btn::AutoFocusPresetInput
         | P0Btn::AutoExportConfig
@@ -1749,6 +1782,51 @@ pub fn handle_p0_buttons_and_keys(
             }
             P0Btn::AutoToggleReturn => {
                 p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollow => {
+                p0.auto.config.follow_enabled = !p0.auto.config.follow_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFollowRadius => {
+                p0.auto.config.follow_radius = match p0.auto.config.follow_radius as i32 {
+                    0..=150 => 180.0,
+                    151..=220 => 280.0,
+                    221..=350 => 400.0,
+                    _ => 120.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleMoveWaypoints => {
+                p0.auto.config.move_waypoints_enabled = !p0.auto.config.move_waypoints_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoWaypointAdd => {
+                p0.auto.config.move_waypoints.push([player.pos.x as i32, player.pos.y as i32]);
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoWaypointDelAll => {
+                p0.auto.config.move_waypoints.clear();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleParty => {
+                p0.auto.config.party_enabled = !p0.auto.config.party_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCyclePartyKind => {
+                p0.auto.config.party_kind = p0.auto.config.party_kind.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAutoHorse => {
+                p0.auto.config.auto_horse = !p0.auto.config.auto_horse;
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
