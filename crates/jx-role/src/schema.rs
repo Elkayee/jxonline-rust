@@ -256,6 +256,56 @@ impl TongData {
     }
 }
 
+/// Default friend group name (`KPlayerChat::Release` `0x081de8c7`, SHXT `"Hảo hữu"`).
+pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
+/// Maximum queued offline whisper messages per recipient (`#754`).
+pub const MAX_OFFLINE_WHISPERS: usize = 50;
+
+fn default_friend_group() -> String {
+    DEFAULT_FRIEND_GROUP.to_string()
+}
+
+/// One entry in a player's friend list (`CChatFriend` in `KPlayerChat`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FriendEntry {
+    pub name: String,
+    #[serde(default = "default_friend_group")]
+    pub group: String,
+}
+
+/// One queued private message sent while the recipient was offline (`#754`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflineWhisper {
+    pub from: String,
+    pub text: String,
+}
+
+/// Persistent social lists (`KPlayerChat`, `CChatFriendTeam`, `PR_Brother`, `PR_Enemy`, blacklist).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SocialData {
+    /// Custom friend group names (excluding default `"Hảo hữu"`).
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// Mutual friends (`UnitBtnFriend`).
+    #[serde(default)]
+    pub friends: Vec<FriendEntry>,
+    /// Sworn brothers (`UnitBtnBrother`, populated by `SwearBrother`).
+    #[serde(default)]
+    pub brothers: Vec<String>,
+    /// Enemies (`UnitBtnEnemy`, populated on PK death via `KPlayer::PkPunish` -> `KPlayerChat::MakeEnemy`).
+    #[serde(default)]
+    pub enemies: Vec<String>,
+    /// Blacklist (`UnitBtnOther` / "Sổ bìa đen"): blocks whispers and friend invites.
+    #[serde(default)]
+    pub blacklist: Vec<String>,
+    /// Invisible status toggle (`Invisible` in `lieu_thien_chu_song_khau.ini`).
+    #[serde(default)]
+    pub invisible: bool,
+    /// Queued whisper messages received while offline; drained & delivered on next login.
+    #[serde(default)]
+    pub offline_whispers: Vec<OfflineWhisper>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleData {
     pub version: u32,
@@ -346,6 +396,12 @@ pub struct RoleData {
     /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
     #[serde(default)]
     pub mate_name: String,
+    /// Chat forbidden flag (`KPlayer + 0x20394` bit `0x1`, Lua `SetChatFlag`).
+    #[serde(default)]
+    pub chat_forbidden: bool,
+    /// Persistent social relations (friends, groups, brothers, enemies, blacklist, invisible).
+    #[serde(default)]
+    pub social: SocialData,
     /// Guild name the character belongs to (empty when not in a guild).
     #[serde(default)]
     pub tong_name: String,
@@ -517,6 +573,8 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         timer_rest_frames: 0,
         world_stat: 0,
         mate_name: String::new(),
+        chat_forbidden: false,
+        social: SocialData::default(),
         tong_name: String::new(),
         tong_figure: None,
         tong_joined_at_unix: 0,

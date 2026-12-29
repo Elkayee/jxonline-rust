@@ -13,7 +13,7 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use jx_spr::Spr;
 
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
@@ -230,9 +230,6 @@ impl P0State {
     }
 
     pub fn handle_server_line(&mut self, msg: &str) -> bool {
-        if self.enchase.handle_server_line(msg) {
-            return true;
-        }
         if msg == "box_open" {
             self.box_open = true;
             self.incoming_box.clear();
@@ -350,7 +347,7 @@ pub fn ensure_elite_aura_assets(
         r"\spr\vongsangjackie15_10frame.spr",
         r"\spr\vongsangjackie10_10frame.spr",
         r"\spr\vongsangjackie12_15frame.spr",
-        r"\spr\skill\少林\sl_07_罗汉阵.spr",
+        r"\spr\skill\thieu_lam\sl_07_la_han_tran.spr",
     ] {
         if let Some(spr) = files.spr(path) {
             let frames = decode_spr_frames(&spr, images);
@@ -1069,7 +1066,7 @@ pub fn rebuild_p0_panels(
                     notice.spawn(
                         BitmapText {
                             align: Align::Center,
-                            ..BitmapText::label(heading, 13.5, dt_layout.notice_color)
+                            ..BitmapText::label(heading, UiFont::SM_F32, dt_layout.notice_color)
                         }
                         .wrapped(dt_layout.notice.w),
                     );
@@ -1077,7 +1074,7 @@ pub fn rebuild_p0_panels(
                         notice.spawn(
                             BitmapText {
                                 align: Align::Center,
-                                ..BitmapText::label(format!("{}. {lbl}", idx + 1), 12.0, TEXT_GOLD)
+                                ..BitmapText::label(format!("{}. {lbl}", idx + 1), UiFont::SM_F32, TEXT_GOLD)
                             }
                             .wrapped(dt_layout.notice.w),
                         );
@@ -1149,7 +1146,7 @@ pub fn rebuild_p0_panels(
                 .with_children(|h| {
                     h.spawn(BitmapText {
                         align: Align::Center,
-                        ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), 13.0, TEXT_GOLD)
+                        ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), UiFont::SM_F32, TEXT_GOLD)
                     });
                 });
 
@@ -1160,7 +1157,7 @@ pub fn rebuild_p0_panels(
                     ..default()
                 })
                 .with_children(|h| {
-                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 11.5);
+                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, UiFont::XS_F32);
                 });
 
                 // [Notice] area: quest description + streak note
@@ -1176,17 +1173,17 @@ pub fn rebuild_p0_panels(
                 })
                 .with_children(|notice| {
                     notice.spawn(
-                        BitmapText::label(dt.quest_desc(), 13.0, dt_layout.notice_color)
+                        BitmapText::label(dt.quest_desc(), UiFont::SM_F32, dt_layout.notice_color)
                             .wrapped(dt_layout.notice.w),
                     );
                     if dt.reward_ready {
                         notice.spawn(
-                            BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", 12.5, TEXT_GOLD)
+                            BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", UiFont::SM_F32, TEXT_GOLD)
                                 .wrapped(dt_layout.notice.w),
                         );
                     } else {
                         notice.spawn(
-                            BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", 11.5, TEXT_MUTED)
+                            BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", UiFont::XS_F32, TEXT_MUTED)
                                 .wrapped(dt_layout.notice.w),
                         );
                     }
@@ -1319,21 +1316,21 @@ pub fn rebuild_p0_panels(
                     col.spawn(abs(bl.title)).with_children(|c| {
                         c.spawn(BitmapText {
                             align: Align::Center,
-                            ..BitmapText::label("Tách vật phẩm", 12.0, bl.title_color)
+                            ..BitmapText::label("Tách vật phẩm", UiFont::SM_F32, bl.title_color)
                         });
                     });
                     // [ItemName]
                     col.spawn(abs(bl.item_name)).with_children(|c| {
                         c.spawn(BitmapText {
                             align: Align::Center,
-                            ..BitmapText::label(format!("{} (x{total})", sp.name), 12.0, bl.item_color)
+                            ..BitmapText::label(format!("{} (x{total})", sp.name), UiFont::SM_F32, bl.item_color)
                         });
                     });
                     // [StringInput]
                     col.spawn(abs(bl.input)).with_children(|c| {
                         c.spawn(BitmapText {
                             align: Align::Center,
-                            ..BitmapText::label(display_val, 12.0, bl.input_color)
+                            ..BitmapText::label(display_val, UiFont::SM_F32, bl.input_color)
                         });
                     });
 
@@ -1346,7 +1343,7 @@ pub fn rebuild_p0_panels(
                             b.with_children(|c| {
                                 c.spawn(BitmapText {
                                     align: Align::Center,
-                                    ..BitmapText::label(fallback_lbl, 11.0, TEXT_MAIN)
+                                    ..BitmapText::label(fallback_lbl, UiFont::XS_F32, TEXT_MAIN)
                                 });
                             });
                         }
