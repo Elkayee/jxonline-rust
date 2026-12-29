@@ -6,6 +6,47 @@
 pub const INVITE_INTERVAL_SECS: f32 = 1.0;
 pub const RESTOCK_OUT_OF_COMBAT_SECS: f32 = 10.0;
 pub const STAY_ORDER_RADIUS: f32 = 280.0;
+pub const PK_RETALIATE_WINDOW_SECS: f32 = 10.0;
+
+/// Tracks defensive PK retaliation for companion bots (`#721`).
+/// Bots NEVER initiate PK; they only switch to PK mode 1 for 10s after a party member is hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PkRetaliationState {
+    pub attacker_id: Option<u32>,
+    pub last_hit_secs: f32,
+    pub desired_pk_mode: u8,
+}
+
+impl PkRetaliationState {
+    /// Record an attack from `attacker_id` on a party member. Ignored under `Hold`.
+    pub fn on_party_hit(&mut self, attacker_id: u32, now_secs: f32, orders: &SquadOrders) -> Option<u8> {
+        if !orders.allows_attack() {
+            return None;
+        }
+        self.attacker_id = Some(attacker_id);
+        self.last_hit_secs = now_secs;
+        if self.desired_pk_mode != 1 {
+            self.desired_pk_mode = 1;
+            return Some(1);
+        }
+        None
+    }
+
+    /// Advance retaliation window; returns `Some(0)` when returning to peaceful PK mode 0.
+    pub fn tick(&mut self, now_secs: f32, orders: &SquadOrders) -> Option<u8> {
+        let expired = self
+            .attacker_id
+            .is_some_and(|_| now_secs - self.last_hit_secs >= PK_RETALIATE_WINDOW_SECS);
+        if (!orders.allows_attack() || expired) && self.attacker_id.is_some() {
+            self.attacker_id = None;
+            if self.desired_pk_mode != 0 {
+                self.desired_pk_mode = 0;
+                return Some(0);
+            }
+        }
+        None
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MoveOrder {
@@ -322,5 +363,29 @@ mod tests {
         assert!(ord.allows_attack());
         assert!(ord.stay_anchor.is_none());
         assert!(ord.apply("invalid", 53, [0.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn pk_retaliation_never_initiates_expires_after_10s_and_respects_hold() {
+        let mut pk = PkRetaliationState::default();
+        let mut ord = SquadOrders::default();
+        assert_eq!(pk.attacker_id, None);
+        assert_eq!(pk.desired_pk_mode, 0);
+
+        // Hit at t=10s -> switch to PK mode 1
+        assert_eq!(pk.on_party_hit(77, 10.0, &ord), Some(1));
+        assert_eq!(pk.attacker_id, Some(77));
+        // Still active at t=19.9s
+        assert_eq!(pk.tick(19.9, &ord), None);
+        assert_eq!(pk.attacker_id, Some(77));
+        // Expires at t=20.0s -> back to PK mode 0
+        assert_eq!(pk.tick(20.0, &ord), Some(0));
+        assert_eq!(pk.attacker_id, None);
+        assert_eq!(pk.desired_pk_mode, 0);
+
+        // Hold disables retaliation completely
+        ord.apply("hold", 53, [0.0, 0.0]).unwrap();
+        assert_eq!(pk.on_party_hit(88, 25.0, &ord), None);
+        assert_eq!(pk.attacker_id, None);
     }
 }
