@@ -1411,4 +1411,5 @@ mod pvp;
 #[cfg(feature = "simbot")]
 mod simbot;
 mod tianren;
+mod tianwang;
 mod wudang;
