@@ -1762,6 +1762,7 @@ dependencies = [
  "libloading",
  "symphonia",
  "wayland-sys",
+ "wgpu",
 ]
 
 [[package]]

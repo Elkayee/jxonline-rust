@@ -817,6 +817,20 @@ impl Drop for Leave {
 /// Ba Lăng Huyện
 const DEFAULT_START_MAP: i32 = 53;
 
+/// Returns `true` when a hardware GPU adapter is available on a primary backend
+/// (Vulkan/Metal/DX12/WebGPU). Machines without one fall back to `Backends::all()` and
+/// windowed mode at startup.
+fn has_hardware_gpu() -> bool {
+    let instance = wgpu::Instance::default();
+    let adapters = bevy::tasks::block_on(instance.enumerate_adapters(Backends::PRIMARY));
+    adapters.into_iter().any(|adapter| {
+        matches!(
+            adapter.get_info().device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        )
+    })
+}
+
 fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
     let start_map = pack.as_ref().map_or(DEFAULT_START_MAP, |pack| pack.start.map);
     let name = pack.as_ref().map(|pack| pack.name.clone());
@@ -859,37 +873,42 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let options = options::Options::load();
     let forced_size = std::env::var("JX_WINDOW").ok().and_then(|v| options::parse_size(&v));
     let (window_mode, window_size) = options.start_window(forced_size);
+    let (start_mode, render_backends) = if has_hardware_gpu() {
+        (window_mode, Backends::PRIMARY)
+    } else {
+        (WindowMode::Windowed, Backends::all())
+    };
 
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
     let mut initial_chat = chat_ui::ChatState::welcome(name.as_deref().unwrap_or("Võ Lâm Truyền Kỳ"));
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     let mut app = App::new();
     app.add_plugins(
-            DefaultPlugins
+        DefaultPlugins
             .set(bevy::log::LogPlugin {
-            // the text shaper warns once per Chinese string; it is harmless
-            filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
-            ..default()
+                // the text shaper warns once per Chinese string; it is harmless
+                filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
+                ..default()
             })
             .set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: name.clone().unwrap_or_else(|| "JX Online".into()),
+                    title: "JX Online".into(),
                     resolution: window_size.into(),
-                    mode: window_mode,
+                    mode: start_mode,
                     resizable: true,
                     ..default()
                 }),
                 ..default()
             })
             .set(RenderPlugin {
-                    render_creation: WgpuSettings {
-                        // Bạn có thể ép buộc sử dụng backend cụ thể nếu gặp lỗi surface (ví dụ: Vulkan, Gl, hoặc Dx12)
-                        backends: Some(Backends::PRIMARY), // Hoặc Backends::PRIMARY
-                        ..default()
-                    }.into(),
+                render_creation: WgpuSettings {
+                    backends: Some(render_backends),
                     ..default()
-            })
-        )
+                }
+                .into(),
+                ..default()
+            }),
+    )
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)

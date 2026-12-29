@@ -33,14 +33,14 @@ bevy = { version = "0.20", default-features = false, features = [
     "jpeg",
     "multi_threaded",
     "ico",
-    "wayland",
-    "x11",
 ] }
 
 icu_provider = { version = "2.4", features = ["logging"] }
 # Pure-Rust MP3/WAV decoder + runtime dlopen for audio output (no pkg-config/dev headers)
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "adpcm"] }
 libloading = "0.8"
+wgpu = { version = "30", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+bevy = { version = "0.20", default-features = false, features = ["wayland", "x11"] }
 wayland-sys = { version = "0.31", features = ["dlopen"] }
