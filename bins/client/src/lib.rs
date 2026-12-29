@@ -18,6 +18,7 @@ mod esc_menu;
 mod follow;
 mod team_ui;
 mod tong_ui;
+mod view_equip_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;

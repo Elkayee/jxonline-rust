@@ -630,6 +630,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -728,6 +729,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -7625,4 +7627,69 @@ fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
     let q86 = role.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 86).expect("q86");
     assert!(q86.uid < crate::lua_vm::SCRIPT_TEMP_UID_BASE, "temp uid must be reassigned");
     assert!(out.contains("taskobj080.spr") && out.contains("inv_end\n"), "out={out}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
+    let Some(world) = world_with_role("alice") else { return };
+    add_role(&world, "bob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bob = accounts.get_mut("bob").unwrap().role.as_mut().unwrap();
+        bob.name = "Bob".into();
+        bob.world = 53;
+        bob.x = ax + 32;
+        bob.y = ay;
+        bob.stats.level = 75;
+        bob.stats.pk_value = 4; // Must clamp to 0
+        bob.stats.mate_name = "Linh".into();
+        let mut bag_item = world
+            .item_catalog
+            .make_lua_item(4, 86, 0, 1, 0, 999)
+            .expect("quest item 86");
+        bag_item.name = "SECRET_BAG_ITEM".into();
+        bob.stats.bag.push(bag_item);
+    }
+    let alice_id = crate::team::fnv1a("alice");
+    let bob_id = crate::team::fnv1a("bob");
+    let mut acct = Some("alice".to_string());
+
+    // Self-view rejected
+    let out = command(&format!("viewequip {alice_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail viewequip_self"), "out={out}");
+
+    // Out of range rejected
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().x = 999_999;
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail out_of_range"), "out={out}");
+
+    // In range succeeds, pk_value 4 -> 0, no bag leak
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let ax = accounts.get("alice").unwrap().role.as_ref().unwrap().x;
+        accounts.get_mut("bob").unwrap().role.as_mut().unwrap().x = ax + 32;
+    }
+    world.frames.store(100, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("equip_view_begin"), "out={out}");
+    assert!(out.contains(&format!("{bob_id} Bob 75")), "out={out}");
+    assert!(out.contains(" 0 Linh\n"), "pk < 5 must report 0, out={out}");
+    assert!(!out.contains("SECRET_BAG_ITEM"), "must not leak bag items, out={out}");
+    assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
+
+    // Cooldown <= 29 frames rejected
+    world.frames.store(129, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail viewequip_cooldown"), "out={out}");
+
+    // Frame 130 (diff == 30 > 29) allowed, pk_value 7 -> 7
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().stats.pk_value = 7;
+    world.frames.store(130, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains(" 7 Linh\n"), "pk 7 must report 7, out={out}");
 }
