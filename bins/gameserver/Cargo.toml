@@ -10,6 +10,7 @@ default = ["simbot"]
 simbot = ["dep:jx-simbot", "dep:jx-nav"]
 
 [dependencies]
+jx-aura = { path = "../../crates/jx-aura" }
 jx-combat = { path = "../../crates/jx-combat" }
 jx-data = { path = "../../crates/jx-data" }
 jx-events = { path = "../../crates/jx-events" }
