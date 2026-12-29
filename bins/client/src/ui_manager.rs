@@ -435,7 +435,7 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::DialogModal)
     } else if p.p0.split.is_some() {
         Some(UiSurfaceKind::SplitModal)
-    } else if p.p0.money_prompt().is_some() {
+    } else if p.p0.active_number_prompt().is_some() {
         Some(UiSurfaceKind::MoneyModal)
     } else if p.shop.open && p.shop.confirm.is_some() {
         Some(UiSurfaceKind::ShopConfirm)
@@ -721,8 +721,8 @@ pub fn handle_escape_key(
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
-    if let Some(prompt) = p.p0.money_prompt() {
-        p.p0.money_box = None;
+    if let Some(prompt) = p.p0.active_number_prompt() {
+        p.p0.number_prompt = None;
         if let Some(cmd) = prompt.cancel_command() {
             let _ = p.net.tx.send(cmd);
         }
@@ -1108,10 +1108,10 @@ mod tests {
     #[test]
     fn esc_cancels_the_number_box_without_a_chest_and_tells_the_server() {
         let (mut world, mut schedule, sent) = esc_world();
-        world.resource_mut::<P0State>().money_box =
-            Some(crate::store_box_layout::MoneyPrompt::new(crate::store_box_layout::MoneyMove::Ask, 9));
+        world.resource_mut::<P0State>().number_prompt =
+            Some(crate::ui::number_input::NumberPrompt::ask(9));
         press_esc(&mut world, &mut schedule);
-        assert!(world.resource::<P0State>().money_box.is_none() && !menu_open(&world));
+        assert!(world.resource::<P0State>().number_prompt.is_none() && !menu_open(&world));
         assert_eq!(sent.try_iter().collect::<Vec<_>>(), ["dialog_close"]);
     }
 
@@ -1122,7 +1122,10 @@ mod tests {
         {
             let mut p0 = world.resource_mut::<P0State>();
             p0.box_open = true;
-            p0.money_box = Some(crate::store_box_layout::MoneyPrompt::new(crate::store_box_layout::MoneyMove::Deposit, 9));
+            p0.number_prompt = Some(crate::ui::number_input::NumberPrompt::store_money(
+                crate::store_box_layout::MoneyMove::Deposit,
+                9,
+            ));
             p0.split = Some(crate::p0_ui::SplitPrompt {
                 origin: HeldOrigin::Bag,
                 uid: 1,
@@ -1134,11 +1137,11 @@ mod tests {
 
         press_esc(&mut world, &mut schedule);
         let p0 = world.resource::<P0State>();
-        assert!(p0.split.is_none() && p0.money_box.is_some() && p0.box_open, "1st Esc: the split popup");
+        assert!(p0.split.is_none() && p0.number_prompt.is_some() && p0.box_open, "1st Esc: the split popup");
 
         press_esc(&mut world, &mut schedule);
         let p0 = world.resource::<P0State>();
-        assert!(p0.money_box.is_none() && p0.box_open, "2nd Esc: the money box");
+        assert!(p0.number_prompt.is_none() && p0.box_open, "2nd Esc: the money box");
         assert!(sent.try_recv().is_err(), "the chest is still open on the server");
 
         press_esc(&mut world, &mut schedule);

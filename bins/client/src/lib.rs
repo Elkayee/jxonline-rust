@@ -75,7 +75,7 @@ use files::Files;
 use module::ClientSet;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
-use store_box_layout::{MoneyMove, MoneyPrompt};
+use ui::number_input::{NumberInputKind, NumberPrompt};
 
 #[derive(Resource)]
 pub(crate) struct Net {
@@ -1851,7 +1851,7 @@ fn network(
             continue;
         }
         if let Some(max) = msg.strip_prefix("num_input ").and_then(|n| n.parse().ok()) {
-            p0.money_box = Some(MoneyPrompt::new(MoneyMove::Ask, max));
+            p0.number_prompt = Some(NumberPrompt::ask(max));
             continue;
         }
         if let Some(rest) = msg.strip_prefix("give_item_ui ") {
@@ -1885,7 +1885,7 @@ fn network(
         }
         if msg == "dlg_end" {
             // The server has forgotten the number it asked for before this page.
-            p0.money_box = p0.money_box.filter(|m| m.kind != MoneyMove::Ask);
+            p0.number_prompt = p0.number_prompt.filter(|m| m.kind != NumberInputKind::Ask);
             dialog.give_item_uids = None;
             dialog.open = true;
             dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();

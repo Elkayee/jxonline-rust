@@ -2352,12 +2352,13 @@ fn spawn_status_panel(
 /// "Gửi tiền" opens the "Số tiền" box while the chest is open (`KUiItem::WndProc`).
 pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State, cash: i32) {
     use crate::bag_layout::BagBtn;
-    use crate::store_box_layout::{MoneyMove, MoneyPrompt};
+    use crate::store_box_layout::MoneyMove;
+    use crate::ui::number_input::NumberPrompt;
     match b {
         BagBtn::OpenStatus => ui_state.status_open = true,
         BagBtn::Close => ui_state.inventory_open = false,
         BagBtn::GetMoney if p0.box_open => {
-            p0.money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, cash));
+            p0.number_prompt = Some(NumberPrompt::store_money(MoneyMove::Deposit, cash));
         }
         BagBtn::GetMoney | BagBtn::MakeAdv | BagBtn::MarkPrice | BagBtn::MakeStall => {}
     }
@@ -2697,8 +2698,7 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    use crate::store_box_layout::{MoneyMove, MoneyPrompt};
-                    p0.money_box = Some(MoneyPrompt::new(MoneyMove::Stat(stat), stats.attr_pts));
+                    p0.number_prompt = Some(crate::ui::number_input::NumberPrompt::stat(stat, stats.attr_pts));
                     ui_pointer.consume_left();
                 }
             }
@@ -3112,19 +3112,20 @@ mod tests {
     #[test]
     fn get_money_opens_the_money_box_only_while_the_chest_is_open() {
         use crate::bag_layout::BagBtn;
-        use crate::store_box_layout::{MoneyMove, MoneyPrompt};
+        use crate::store_box_layout::MoneyMove;
+        use crate::ui::number_input::NumberPrompt;
         let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
         let mut p0 = crate::p0_ui::P0State::default();
         apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
-        assert!(p0.money_box.is_none());
+        assert!(p0.number_prompt.is_none());
         p0.box_open = true;
         apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
-        assert_eq!(p0.money_box, Some(MoneyPrompt { kind: MoneyMove::Deposit, amount: 0, max: 70 }));
+        assert_eq!(p0.number_prompt, Some(NumberPrompt::store_money(MoneyMove::Deposit, 70)));
     }
 
     #[test]
     fn a_plus_opens_number_prompt_capped_by_attr_pts() {
-        use crate::store_box_layout::{MoneyMove, MoneyPrompt};
+        use crate::ui::number_input::NumberPrompt;
         use bevy::ecs::system::RunSystemOnce;
         for (key, points) in [(None, 9), (Some(KeyCode::ControlLeft), 9), (Some(KeyCode::ControlRight), 9), (None, 0)] {
             let mut world = World::new();
@@ -3164,11 +3165,11 @@ mod tests {
             let (added, fill, asked) = (
                 world.resource::<HudActions>().add_stat,
                 world.resource::<HudActions>().add_stat_fill,
-                world.resource::<crate::p0_ui::P0State>().money_box,
+                world.resource::<crate::p0_ui::P0State>().number_prompt,
             );
             let want = match points {
                 0 => (None, false, None),
-                n => (None, false, Some(MoneyPrompt::new(MoneyMove::Stat("dex"), n))),
+                n => (None, false, Some(NumberPrompt::stat("dex", n))),
             };
             assert_eq!((added, fill, asked), want, "{key:?} with {points} points");
         }

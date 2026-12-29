@@ -19,7 +19,8 @@ use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
-use crate::store_box_layout::{BoxBtn, MoneyPrompt};
+use crate::store_box_layout::BoxBtn;
+use crate::ui::number_input::NumberPrompt;
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
@@ -280,8 +281,8 @@ pub struct P0State {
     pub box_open: bool,
     pub box_active_tab: u8,
     pub store_cash: i32,
-    /// The open "Số tiền" box.
-    pub money_box: Option<MoneyPrompt>,
+    /// The open number input box (`KUiGetMoney` / `KUiGetString`).
+    pub number_prompt: Option<NumberPrompt>,
     pub box_items: Vec<ClientItem>,
     pub incoming_box: Vec<ClientItem>,
     pub hovered_box_cell: Option<(u8, u8)>,
@@ -299,15 +300,15 @@ pub struct P0State {
 impl P0State {
     pub fn blocks_keyboard(&self) -> bool {
         (self.auto.settings_open && self.auto.preset_editing)
-            || self.money_prompt().is_some()
+            || self.active_number_prompt().is_some()
             || self.split.is_some()
             || self.trade.has_keyboard()
             || self.ktc.has_keyboard()
     }
 
     /// The shown number box. The ones for money need the open chest.
-    pub fn money_prompt(&self) -> Option<MoneyPrompt> {
-        self.money_box.filter(|m| self.box_open || !m.kind.needs_chest())
+    pub fn active_number_prompt(&self) -> Option<NumberPrompt> {
+        self.number_prompt.filter(|m| self.box_open || !m.kind.needs_chest())
     }
 
     pub fn any_modal_open(&self) -> bool {
@@ -317,7 +318,7 @@ impl P0State {
     /// Closes the chest window with its "Số tiền" box. The caller tells the server.
     pub fn close_box(&mut self) {
         self.box_open = false;
-        self.money_box = None;
+        self.number_prompt = None;
         self.hovered_box_cell = None;
         self.hovered_box_uid = None;
         self.hovered_box_btn = None;

@@ -21,10 +21,11 @@ use crate::item_hover::{
 };
 use crate::p0_ui::{P0State, SplitPrompt};
 use crate::store_box_layout::{
-    turn_page, BoxBtn, MoneyMove, MoneyPrompt, Rect4, BOX_H, BOX_IMG, BOX_W, INPUT_BORDER_RGB, INPUT_FONT, INPUT_RECT,
+    turn_page, BoxBtn, MoneyMove, Rect4, BOX_H, BOX_IMG, BOX_W, INPUT_BORDER_RGB, INPUT_FONT, INPUT_RECT,
     INPUT_RGB, MONEY_H, MONEY_IMG, MONEY_RECT, MONEY_W, PAGE_COUNT, PAGE_NAMES, PAGE_RECT, POINTS_IMG, POINTS_TITLE,
     TEXT_FONT, TEXT_RGB, TITLE_RECT, TITLE_RGB,
 };
+use crate::ui::number_input::{NumberInputKind, NumberPrompt};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
@@ -151,13 +152,13 @@ pub fn spawn_store_box(commands: &mut Commands, files: &Files, images: &mut Asse
 }
 
 fn cancel_money(p0: &mut P0State, net: &Net) {
-    if let Some(cmd) = p0.money_box.take().and_then(|m| m.cancel_command()) {
+    if let Some(cmd) = p0.number_prompt.take().and_then(|m| m.cancel_command()) {
         let _ = net.tx.send(cmd);
     }
 }
 
 fn confirm_money(p0: &mut P0State, net: &Net) {
-    if let Some(cmd) = p0.money_box.take().and_then(|m| m.command()) {
+    if let Some(cmd) = p0.number_prompt.take().and_then(|m| m.command()) {
         let _ = net.tx.send(cmd);
     }
 }
@@ -179,9 +180,9 @@ pub fn update_store_box(
 ) {
     p0.hovered_box_cell = None;
     p0.hovered_box_uid = None;
-    if !f.in_game || !(p0.box_open || p0.money_prompt().is_some()) {
+    if !f.in_game || !(p0.box_open || p0.active_number_prompt().is_some()) {
         p0.hovered_box_btn = None;
-        p0.money_box = None;
+        p0.number_prompt = None;
         kb.clear();
         return;
     }
@@ -191,7 +192,7 @@ pub fn update_store_box(
     if money_on_top {
         let mut confirm = false;
         for ev in kb.read().filter(|ev| ev.state.is_pressed()) {
-            let Some(m) = p0.money_box.as_mut() else { break };
+            let Some(m) = p0.number_prompt.as_mut() else { break };
             match &ev.logical_key {
                 Key::Enter => confirm = true,
                 Key::Backspace => m.backspace(),
@@ -247,7 +248,7 @@ pub fn update_store_box(
         pointer.consume_left();
         audio.play_ui(UiSound::WndOpenClose);
         match btn {
-            BoxBtn::Withdraw => p0.money_box = Some(MoneyPrompt::new(MoneyMove::Withdraw, p0.store_cash)),
+            BoxBtn::Withdraw => p0.number_prompt = Some(NumberPrompt::store_money(MoneyMove::Withdraw, p0.store_cash)),
             BoxBtn::Close => {
                 let _ = net.tx.send("box_close".into());
                 p0.close_box();
@@ -316,17 +317,17 @@ pub fn update_store_box(
 /// Place of the "Số tiền" box (`KUiGetMoney::Show`): at the money line of the window whose
 /// button opened it. The box of a question of the server is in the middle of the screen, and
 /// the one for points at the mouse (`KUiGetString::Show`).
-fn money_box_place(kind: MoneyMove, cursor: Option<Vec2>, windows: &MovedWindows, m: &UiLayoutMetrics) -> Vec2 {
+fn number_prompt_place(kind: NumberInputKind, cursor: Option<Vec2>, windows: &MovedWindows, m: &UiLayoutMetrics) -> Vec2 {
     let size = Vec2::new(MONEY_W, MONEY_H) * SCALE;
     let (window, (l, t, w, _)): (MovableWindow, Rect4) = match kind {
-        MoneyMove::Stat(_) if cursor.is_some() => {
+        NumberInputKind::Stat(_) if cursor.is_some() => {
             return popup_position(cursor.unwrap_or_default(), size, Vec2::new(m.win_w, m.win_h));
         }
-        MoneyMove::Ask | MoneyMove::Stat(_) => {
+        NumberInputKind::Ask | NumberInputKind::Stat(_) => {
             return ((Vec2::new(m.win_w, m.win_h) - size) / 2.0).max(Vec2::ZERO).floor();
         }
-        MoneyMove::Deposit => (MovableWindow::Bag, bag_layout::MONEY_RECT),
-        MoneyMove::Withdraw => (MovableWindow::Chest, MONEY_RECT),
+        NumberInputKind::StoreMoney(MoneyMove::Deposit) => (MovableWindow::Bag, bag_layout::MONEY_RECT),
+        NumberInputKind::StoreMoney(MoneyMove::Withdraw) => (MovableWindow::Chest, MONEY_RECT),
     };
     let line = windows.place(window, m) + Vec2::new(l + w / 2.0, t) * SCALE;
     popup_position(line, size, Vec2::new(m.win_w, m.win_h))
@@ -364,19 +365,19 @@ pub fn sync_store_box(
     for mut node in &mut roots.p0() {
         show(&mut node, p0.box_open);
     }
-    let money = p0.money_prompt();
+    let money = p0.active_number_prompt();
     for (art, mut node, mut img) in &mut roots.p1() {
         let opened = node.display == Display::None;
         show(&mut node, money.is_some());
         let Some(m) = money else { continue };
-        let for_points = matches!(m.kind, MoneyMove::Stat(_));
+        let for_points = matches!(m.kind, NumberInputKind::Stat(_));
         let picture = if for_points { &art.points } else { &art.money };
         if let Some(h) = picture.as_ref().filter(|h| img.image != **h) {
             img.image = h.clone();
         }
         // The box for points stays where the mouse was.
         if opened || !for_points {
-            let at = money_box_place(m.kind, pointer.cursor_logical, &windows, &layout);
+            let at = number_prompt_place(m.kind, pointer.cursor_logical, &windows, &layout);
             node.left = Val::Px(at.x);
             node.top = Val::Px(at.y);
         }
@@ -427,7 +428,7 @@ pub fn sync_store_box(
                 format!("{}|", money.map_or(0, |m| m.amount))
             }
             BoxText::Title => match money.map(|m| m.kind) {
-                Some(MoneyMove::Stat(_)) => POINTS_TITLE.into(),
+                Some(NumberInputKind::Stat(_)) => POINTS_TITLE.into(),
                 _ => String::new(),
             },
             BoxText::Count(k) => item(k).map(|(_, it)| stack_text(it)).unwrap_or_default(),
@@ -514,41 +515,41 @@ mod tests {
     fn withdraw_opens_the_money_box_and_enter_sends_the_amount() {
         let mut c = client(UiSurfaceKind::StoreBoxPanel, BoxBtnArea(BoxBtn::Withdraw));
         assert!(c.release(MouseButton::Left).is_empty(), "the click sends nothing by itself");
-        assert_eq!(c.p0().money_box, Some(MoneyPrompt { kind: MoneyMove::Withdraw, amount: 0, max: 500 }));
+        assert_eq!(c.p0().number_prompt, Some(NumberPrompt::store_money(MoneyMove::Withdraw, 500)));
         c.world.resource_mut::<UiPointerState>().top_surface = Some(UiSurfaceKind::MoneyModal);
         for d in ["4", "x", "2"] {
             assert!(c.key(Key::Character(d.into()), Some(d)).is_empty());
         }
         assert_eq!(c.key(Key::Enter, None), ["box_withdraw 42"]);
-        assert!(c.p0().money_box.is_none() && c.p0().box_open);
+        assert!(c.p0().number_prompt.is_none() && c.p0().box_open);
     }
 
     #[test]
     fn ok_with_zero_and_cancel_close_the_money_box_and_send_nothing() {
         for (btn, amount) in [(BoxBtn::MoneyOk, 0), (BoxBtn::MoneyCancel, 9)] {
             let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(btn));
-            c.p0().money_box = Some(MoneyPrompt { kind: MoneyMove::Deposit, amount, max: 50 });
+            c.p0().number_prompt = Some(NumberPrompt { kind: NumberInputKind::StoreMoney(MoneyMove::Deposit), amount, max: 50 });
             assert!(c.release(MouseButton::Left).is_empty(), "{btn:?}");
-            assert!(c.p0().money_box.is_none(), "{btn:?}");
+            assert!(c.p0().number_prompt.is_none(), "{btn:?}");
         }
     }
 
     #[test]
     fn a_number_for_the_server_needs_no_chest() {
-        let prompt = Some(MoneyPrompt::new(MoneyMove::Ask, 100_000));
+        let prompt = Some(NumberPrompt::ask(100_000));
         let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::MoneyCancel));
         c.p0().box_open = false;
-        c.p0().money_box = prompt;
+        c.p0().number_prompt = prompt;
         assert!(c.p0().blocks_keyboard());
         c.key(Key::Character("7".into()), Some("7"));
         assert_eq!(c.key(Key::Enter, None), ["dlg_number 7"]);
-        assert!(c.p0().money_box.is_none());
+        assert!(c.p0().number_prompt.is_none());
 
-        c.p0().money_box = prompt;
+        c.p0().number_prompt = prompt;
         assert_eq!(c.release(MouseButton::Left), ["dialog_close"]);
-        assert!(c.p0().money_box.is_none());
+        assert!(c.p0().number_prompt.is_none());
 
-        c.p0().money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, 5));
+        c.p0().number_prompt = Some(NumberPrompt::store_money(MoneyMove::Deposit, 5));
         assert!(!c.p0().blocks_keyboard(), "money needs the open chest");
     }
 
@@ -556,8 +557,8 @@ mod tests {
     fn the_points_box_needs_no_chest_and_sends_one_command() {
         let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::MoneyCancel));
         c.p0().box_open = false;
-        let prompt = Some(MoneyPrompt::new(MoneyMove::Stat("str"), 30));
-        c.p0().money_box = prompt;
+        let prompt = Some(NumberPrompt::stat("str", 30));
+        c.p0().number_prompt = prompt;
         assert!(c.p0().blocks_keyboard());
         for d in ["4", "5"] {
             assert!(c.key(Key::Character(d.into()), Some(d)).is_empty());
@@ -565,10 +566,10 @@ mod tests {
         assert_eq!(c.key(Key::Enter, None), ["addstat str 30"]);
         assert!(c.key(Key::Enter, None).is_empty());
 
-        c.p0().money_box = prompt;
+        c.p0().number_prompt = prompt;
         c.key(Key::Character("4".into()), Some("4"));
         assert!(c.release(MouseButton::Left).is_empty(), "Hủy bỏ");
-        assert!(c.p0().money_box.is_none());
+        assert!(c.p0().number_prompt.is_none());
     }
 
     #[test]
@@ -584,9 +585,9 @@ mod tests {
     #[test]
     fn the_chest_is_dead_behind_the_money_box() {
         let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::Close));
-        c.p0().money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, 50));
+        c.p0().number_prompt = Some(NumberPrompt::store_money(MoneyMove::Deposit, 50));
         assert!(c.release(MouseButton::Left).is_empty());
-        assert!(c.p0().box_open && c.p0().money_box.is_some());
+        assert!(c.p0().box_open && c.p0().number_prompt.is_some());
     }
 
     #[test]
@@ -684,7 +685,7 @@ mod tests {
         assert_eq!(shown::<BoxTile>(&mut world), 1, "the carried item leaves its cells");
 
         world.resource_mut::<P0State>().box_active_tab = 2;
-        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt { kind: MoneyMove::Deposit, amount: 70, max: 90 });
+        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt { kind: NumberInputKind::StoreMoney(MoneyMove::Deposit), amount: 70, max: 90 });
         sync.run(&mut world);
         assert_eq!((shown::<BoxTile>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (1, 1));
         assert_eq!(text(&mut world, |k| matches!(k, BoxText::Page)), "Rương mở rộng 2");
@@ -694,7 +695,7 @@ mod tests {
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 0));
 
-        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt { kind: MoneyMove::Ask, amount: 8, max: 9 });
+        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt { kind: NumberInputKind::Ask, amount: 8, max: 9 });
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 1));
         assert_eq!(text(&mut world, |k| matches!(k, BoxText::Amount)), "8|");
@@ -702,9 +703,9 @@ mod tests {
         let picture = |world: &mut World| world.query::<(&MoneyBoxRoot, &ImageNode)>().single(world).unwrap().1.image.clone();
         let money = picture(&mut world);
 
-        world.resource_mut::<P0State>().money_box = None;
+        world.resource_mut::<P0State>().number_prompt = None;
         sync.run(&mut world);
-        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt::new(MoneyMove::Stat("str"), 9));
+        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt::stat("str", 9));
         world.resource_mut::<UiPointerState>().cursor_logical = Some(Vec2::new(300.0, 50.0));
         let left = |world: &mut World| world.query_filtered::<&Node, With<MoneyBoxRoot>>().single(world).unwrap().left;
         sync.run(&mut world);
