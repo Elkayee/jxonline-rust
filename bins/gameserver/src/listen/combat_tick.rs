@@ -110,6 +110,7 @@ pub(crate) struct ActiveMissile {
     pub vy: f64,
     pub speed: f64,
     pub move_kind: i32,
+    pub relative_pos_type: i32,
     pub angle: f64,
     pub orbit_radius: f64,
     pub rolled_back: bool,
@@ -1479,6 +1480,14 @@ fn spawn_skill_missiles_inner(
             vy: sa * speed,
             speed,
             move_kind: sdef.missle_move_kind,
+            relative_pos_type: if sdef.missle_relative_pos_type != 0 {
+                sdef.missle_relative_pos_type
+            } else if sdef.missles_form == 7 && sdef.missle_move_kind == 3 {
+                // `AtFirer` orbit missile tracks launcher live position (`KMissle::GetRelativePos`, `0x0808c030`).
+                2
+            } else {
+                0
+            },
             angle,
             orbit_radius: orbit_r,
             rolled_back: false,
@@ -2099,6 +2108,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 );
                 ends.extend(missile_end(&m, at_x, at_y, "expire"));
                 continue;
+            }
+
+            // `KMissle::GetRelativePos` (`0x0808c030`): `RelativePosType == 2` tracks launcher's live position.
+            if m.relative_pos_type == 2 {
+                m.center_x = role_x as f64;
+                m.center_y = role_y as f64;
             }
 
             // `WaitTime` / `StartLifeTime`: wait before activating movement & collision.
