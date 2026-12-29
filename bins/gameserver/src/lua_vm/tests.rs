@@ -46,15 +46,18 @@ mod emei;
 mod kunlun;
 mod kunlun_30_40;
 mod kunlun_50_departure;
+mod kunlun_90;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
 mod tianren_30_50;
 mod tianren_90;
 mod tianren_disciple;
+mod tianren_graduation;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
+mod tianwang_90;
 mod tianwang_disciple;
 mod wudu_enrollment;
 
@@ -3835,4 +3838,85 @@ end
     assert!(!alice.stats.chat_forbidden);
     assert!(multi.others[&20].0.stats.chat_forbidden, "PlayerIndex switch SetChatFlag(1) must mute target");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swear_brother_validates_all_members_and_lua_make_enemy_is_a_stub_728() {
+    let dir = std::env::temp_dir().join(format!("jx_brother_728_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    std::fs::write(dir.join("script/brother.lua"), r#"
+function run(id)
+    local a = SwearBrother(id)
+    local b = MakeEnemy("x", "y")
+    Msg2Player(a.."|"..b)
+end
+"#).unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let view = |name: &str| ScriptPlayerView {
+        name: name.into(), world: 1, x: 0, y: 0,
+        team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202, 303] },
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let mut a = view("A");
+    let mut b = view("B");
+    b.stats.set_mate_name("C");
+    let run = |a: &mut ScriptPlayerView, b: ScriptPlayerView, c: ScriptPlayerView, id: i64| {
+        run_script_multi(&root, &tables, &HashMap::new(), r"\script\brother.lua", "run", id, 101, a,
+            HashMap::from([(202, b), (303, c)])).unwrap()
+    };
+    let mut c = view("C");
+    c.stats.set_mate_name("B");
+    let refused = run(&mut a, b.clone(), c, 9);
+    assert_eq!(refused.caller.messages, ["0|0"]);
+    assert!(a.stats.social.brothers.is_empty() && refused.others.is_empty());
+    let invalid = run(&mut a, view("B"), view("C"), 0);
+    assert_eq!(invalid.caller.messages, ["0|0"]);
+    let accepted = run(&mut a, view("B"), view("C"), 9);
+    assert_eq!(accepted.caller.messages, ["1|0"]);
+    assert_eq!(a.stats.social.brothers.len(), 2);
+    for id in [202, 303] {
+        assert_eq!(accepted.others[&id].0.stats.social.brothers.len(), 2);
+        assert_eq!(accepted.others[&id].1.brothers_added.len(), 2);
+    }
+    let saved = serde_json::to_string(&a.stats.social).unwrap();
+    let loaded: jx_role::SocialData = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, a.stats.social);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn swear_brother_real_monk_script_728() {
+    let root = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let view = |name: &str| ScriptPlayerView {
+        name: name.into(), world: 1, x: 0, y: 0,
+        team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202] },
+        stats: {
+            let mut s = CharacterStats::new_wood(&tables);
+            s.cash = 4000;
+            s
+        },
+    };
+    let mut a = view("A");
+    let b = view("B");
+    let script = r"\script\luong_ho_khu\nam_nhac_tran\npc\nam_nhac_tran_ket_bai_dich_hoa_thuong.lua";
+    for entry in ["main", "Wswear_select"] {
+        let out = run_script_multi(&root, &tables, &HashMap::new(), script, entry, 0, 101, &mut a,
+            HashMap::from([(202, b.clone())])).unwrap();
+        assert!(out.caller.dialog.is_some());
+    }
+    let out = run_script_multi(&root, &tables, &HashMap::new(), script, "Wswear_yes", 0, 101, &mut a,
+        HashMap::from([(202, b)])).unwrap();
+    assert_eq!(a.stats.cash, 1000);
+    assert_eq!(a.stats.social.brothers, ["B"]);
+    assert_eq!(out.others[&202].0.stats.social.brothers, ["A"]);
+    assert!(out.caller.messages.iter().any(|m| m.contains("kết nghĩa")));
+    assert!(out.others[&202].1.messages.iter().any(|m| m.contains("kết nghĩa")));
+    let mut saved = jx_role::starter_role_data("account", "A", 0, 0, 1);
+    saved.social = a.stats.social.clone();
+    let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert_eq!(reloaded.social.brothers, ["B"]);
 }
