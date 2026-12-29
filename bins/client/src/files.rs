@@ -297,6 +297,30 @@ impl FilesInner {
         self.read(&rel)
     }
 
+    /// The obstacles of a whole map, with the regions that upper layers replace, add or take away.
+    /// `dir` is below the root.
+    pub fn map_obstacles(&self, dir: &Path) -> jx_nav::ObstacleMap {
+        let mut map = jx_nav::ObstacleMap::load_dir(dir);
+        let Ok(rel) = dir.strip_prefix(&self.root) else { return map };
+        let prefix = format!("{}/", key(&rel.to_string_lossy()));
+        let region = |key: &str| {
+            let (row, file) = key.strip_prefix(&prefix)?.split_once('/')?;
+            let column = file.strip_suffix("_region_c.dat")?;
+            Some((column.parse::<i32>().ok()?, row.strip_prefix("v_")?.parse::<i32>().ok()?))
+        };
+        for at in self.hidden.iter().filter_map(|key| region(key)) {
+            map.regions.remove(&at);
+        }
+        for (key, path) in &self.index {
+            let Some(at) = region(key) else { continue };
+            map.regions.remove(&at);
+            if let Some(obstacles) = std::fs::read(path).ok().and_then(|bytes| jx_data::obstacles_of(&bytes)) {
+                map.regions.insert(at, obstacles);
+            }
+        }
+        map
+    }
+
     pub fn exists(&self, vpath: &str) -> bool {
         let k = key(vpath);
         if self.index.contains_key(&k) || self.added.contains_key(&k) || sheet_of(&k).is_some_and(|ron| self.index.contains_key(&ron)) {
@@ -580,6 +604,34 @@ mod tests {
         assert_eq!(region(&town, 3), None);
         let cave = crate::world::map_dir(&files, 2).unwrap();
         assert_eq!(region(&cave, 1).unwrap(), b"cave");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_obstacles_of_a_map_come_from_all_layers() {
+        let (dir, files) = two_layers("obstacles");
+        // One section with the 16 x 32 cells, all of the same kind.
+        let region = |kind: i32| {
+            let cells = std::iter::repeat_n(kind, 16 * 32);
+            [1, 0, 16 * 32 * 4].into_iter().chain(cells).flat_map(i32::to_le_bytes).collect::<Vec<u8>>()
+        };
+        for (path, kind) in [
+            ("top/maps/town/v_001/002_Region_C.dat", 0x11),
+            ("top/maps/Cave/v_001/001_region_c.dat", 0x11),
+            ("low/maps/town/v_001/001_region_c.dat", 0x12),
+            ("low/maps/town/v_001/002_region_c.dat", 0),
+            ("low/maps/town/v_001/003_region_c.dat", 0x11),
+        ] {
+            std::fs::write(dir.join(path), region(kind)).unwrap();
+        }
+        let of = |world: i32| {
+            let map = files.map_obstacles(&crate::world::map_dir(&files, world).unwrap());
+            let mut cells: Vec<_> = map.regions.iter().map(|(at, cells)| (*at, cells[0])).collect();
+            cells.sort_unstable();
+            cells
+        };
+        assert_eq!(of(1), [((1, 1), 0x12), ((2, 1), 0x11)], "region 2 is replaced, and region 3 is hidden");
+        assert_eq!(of(2), [((1, 1), 0x11)], "only the upper layer has this map");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
