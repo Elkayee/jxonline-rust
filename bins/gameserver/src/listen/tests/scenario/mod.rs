@@ -1412,3 +1412,4 @@ mod pvp;
 mod simbot;
 mod tianren;
 mod wudang;
+mod wudu;

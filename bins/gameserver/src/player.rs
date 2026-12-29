@@ -137,6 +137,7 @@ pub struct SkillDef {
     pub missle_col_follow_target: bool,
     pub missle_auto_explode: bool,
     pub missle_move_kind: i32,
+    pub missle_relative_pos_type: i32,
     pub missle_speed: i32,
     pub missle_life_time: i32,
     /// `MissleHeight` in `Missles.txt` (`KMissle` keeps it as `<< 10`).
@@ -1499,7 +1500,7 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32, i32)> =
+        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32, i32, i32)> =
             HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
@@ -1521,6 +1522,7 @@ impl PlayerTables {
                 let height = tab.get_int(row, "MissleHeight", 0);
                 let z_speed = tab.get_int(row, "Zspeed", 0);
                 let z_acc = tab.get_int(row, "Zacc", 0);
+                let relative_pos_type = tab.get_int(row, "RelativePosType", 0);
                 missle_meta.insert(
                     mid,
                     (
@@ -1537,6 +1539,7 @@ impl PlayerTables {
                         height,
                         z_speed,
                         z_acc,
+                        relative_pos_type,
                     ),
                 );
             }
@@ -1593,15 +1596,16 @@ impl PlayerTables {
                     missle_height,
                     missle_z_speed,
                     missle_z_acc,
+                    missle_relative_pos_type,
                 ) = if skill_style == 1 {
                     // `KNpc::CastMeleeSkill` (`0x0809bfa0`): for `SkillStyle == 1`, `ChildSkillId`
                     // references a child skill in `Skills.txt`; missile data is resolved in pass 2.
-                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0)
+                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0, 0)
                 } else {
                     missle_meta
                         .get(&child_skill_id)
                         .copied()
-                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0))
+                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0, 0))
                 };
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
@@ -1667,6 +1671,7 @@ impl PlayerTables {
                         missle_col_follow_target,
                         missle_auto_explode,
                         missle_move_kind,
+                        missle_relative_pos_type,
                         missle_speed,
                         missle_life_time,
                         missle_height,
@@ -1743,6 +1748,7 @@ impl PlayerTables {
                 parent.missle_col_follow_target = child.missle_col_follow_target;
                 parent.missle_auto_explode = child.missle_auto_explode;
                 parent.missle_move_kind = child.missle_move_kind;
+                parent.missle_relative_pos_type = child.missle_relative_pos_type;
                 parent.missle_speed = child.missle_speed;
                 parent.missle_life_time = child.missle_life_time;
                 parent.missle_height = child.missle_height;
