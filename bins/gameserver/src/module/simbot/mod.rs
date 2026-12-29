@@ -987,6 +987,53 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
     };
     match op {
         "status" => host.status_line(),
+        "event" => {
+            let kind = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let online: Vec<(String, i32)> = {
+                let accounts = world.accounts.lock().expect("accounts");
+                accounts
+                    .values()
+                    .filter_map(|a| a.role.as_ref())
+                    .filter(|r| r.is_simbot)
+                    .map(|r| (r.name.clone(), r.stats.level))
+                    .collect()
+            };
+            match kind.as_str() {
+                "tongkim" => {
+                    let tier = parts
+                        .next()
+                        .and_then(jx_simbot::TongKimTier::parse)
+                        .unwrap_or(jx_simbot::TongKimTier::Cao);
+                    let plan = jx_simbot::plan_tongkim_assignments(
+                        &host.config.activities.tong_kim,
+                        0,
+                        0,
+                        &online,
+                        tier,
+                    );
+                    let tong = plan.iter().filter(|(_, s)| *s == jx_simbot::TongKimSide::Tong).count();
+                    let kim = plan.iter().filter(|(_, s)| *s == jx_simbot::TongKimSide::Kim).count();
+                    format!("ok simbot event tongkim tier={} tong={tong} kim={kim}", tier.as_str())
+                }
+                "pld" => {
+                    let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
+                    let wave = jx_simbot::plan_pld_wave(&host.config.activities.pld, &names);
+                    format!("ok simbot event pld bots={}", wave.len())
+                }
+                "boss" => {
+                    let is_major = parts.next().is_some_and(|s| s.eq_ignore_ascii_case("major"));
+                    let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
+                    let parties = jx_simbot::plan_boss_raid_parties(
+                        &host.config.activities.golden_boss,
+                        is_major,
+                        &names,
+                    );
+                    let bots: usize = parties.iter().map(Vec::len).sum();
+                    format!("ok simbot event boss parties={} bots={bots}", parties.len())
+                }
+                _ => "fail usage: simbot event <tongkim|pld|boss>".to_string(),
+            }
+        }
         "reload" => match host.config.reload_from_path(&host.config_path) {
             Ok(()) => {
                 host.store = FileSimbotStore::new(host.config.data_dir.clone());
