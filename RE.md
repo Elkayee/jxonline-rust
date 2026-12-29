@@ -170,6 +170,15 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KPlayerTong::CheckInstatePower(...)` | `0x080e8d30` | 247 | ✅ Có | `tong::check_instate_power` (disassembly `0x080e8d89`: `m_nFigure<=1` tức Bang chủ & Trưởng lão; `0x080e8dad`: `old!=new`; Trưởng lão chỉ đổi `Manager`/`Member`, Bang chủ đổi `Director`/`Manager`/`Member`) |
 | `KPlayerTong::CheckChangeMasterPower(...)` | `0x080e6f60` | 171 | ✅ Có | `tong::check_change_master_power` (chỉ Bang chủ `m_nFigure==0` truyền vị cho thành viên khác) |
 | `KNpcSet::GetRelation(KPlayer*, KPlayer*)` (cùng bang) | `0x080b63d0` (`0x080b6686`) | 1045 | ✅ Có | `pk::relation` / `pk::can_attack` (`bins/gameserver/src/pk.rs`): chặn đánh nhau cùng bang **trước** nhánh Đồ sát `pk_mode==2` (trừ cừu sát đang diễn ra hoặc phe tự do `CAMP_FREE=4`; bỏ qua `KTongWar` ngoài phạm vi SHXT) |
+| Lua `CreateTong` / `OpenTong` (`LuaOpenTong`) | `0x0812b300` | — | ✅ Có | `cb_open_tong` (`lua_vm/api/tong.rs`) → gửi `tong_create_open` |
+| Lua `GetTong` (`LuaGetTong`) | `0x0812ae20` | — | ✅ Có | `cb_get_tong` trả `(tong_name, flag)` |
+| Lua `GetTongName` (`LuaGetTongName`) | `0x0812aea0` | — | ✅ Có | `cb_get_tong_name` trả `(tong_name, tong_name_id)` |
+| Lua `GetTongCamp` (`LuaGetTongCamp`) | `0x08126810` | — | ✅ Có | `cb_get_tong_camp` trả phe bang (`0` nếu chưa bang) |
+| Lua `GetTongFigure` (`LuaGetTongFigure`) | `0x08137940` | — | ✅ Có | `cb_get_tong_figure` khớp `tong_header.lua`: `0=Bang chủ`, `1=Trưởng lão`, `2=Đội trưởng`, `3=Bang chúng`, `-1=chưa bang` |
+| Lua `GetTongMaster` (`LuaGetTongMaster`) | `0x08135470` | — | ✅ Có | `cb_get_tong_master` trả tên Bang chủ (`""` nếu chưa bang) |
+| Lua `GetTongMemberCount` (`LuaGetTongMemberCount` → `KPlayerTong::GetMemberCount`) | `0x0812b000` (`0x080e6c40`) | — | ✅ Có | `cb_get_tong_member_count` nhận bitmask tùy chọn (mặc định `0x0f`=tổng; `1=Member`, `2=Manager`, `4=Director`, `8=Master`) |
+| Lua `ForceLeaveTong` (`LuaForceLaveTong` → `KPlayer::ForceLeaveTong`) | `0x08122d30` (`0x080c1c10`) | — | ✅ Có | `cb_force_leave_tong` rời bang cưỡng bức, đặt `camp=4`, xóa khỏi `World.tongs` + `goddess`, gửi `tong_none`, trả `1`/`0` |
+| Lua `Msg2Tong` (`LuaMsg2Tong` → `ApplyMsg2Tong`) | `0x0812e560` (`0x080e7160`) | — | ✅ Có | `cb_msg2tong` nhận `Msg2Tong(dwTongID, szMsg)` (hỗ trợ fallback 1 tham số `Msg2Tong(szMsg)`), phát tới thành viên trực tuyến cùng bang |
 | `KTaskTimerList::Save(KPlayer*, int)` | `0x081127a0` | 172 | ❌ Chưa có | Lưu task timer nhiệm vụ chưa triển khai |
 | `KTaskValues::Save(KPlayer*)` | `0x08208730` | 520 | ❌ Chưa có | Lưu biến `KTaskValues` theo chuẩn gốc (hiện lưu task trong `player.rs`/`lua_vm.rs`) |
 

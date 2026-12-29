@@ -646,6 +646,43 @@ impl TongManager {
         Ok(updated)
     }
 
+    /// Force-remove a member (`LuaForceLaveTong` `0x08122d30` -> `KPlayer::ForceLeaveTong` `0x080c1c10`).
+    /// Returns the updated guild snapshot (or `None` if the guild no longer exists / became empty).
+    pub fn force_remove_member(
+        &mut self,
+        goddess: Option<&GoddessClient>,
+        tong_name: &str,
+        member_name: &str,
+    ) -> Option<TongData> {
+        if !self.tongs.contains_key(tong_name) {
+            return None;
+        }
+        let updated = if let Some(g) = goddess {
+            match g.remove_tong_member(tong_name, member_name) {
+                Ok(t) => t,
+                Err(_) => {
+                    let mut t = self.tongs.get(tong_name)?.clone();
+                    t.members.retain(|m| m.name != member_name);
+                    t.saved_at_unix = now_unix();
+                    t
+                }
+            }
+        } else {
+            let mut t = self.tongs.get(tong_name)?.clone();
+            t.members.retain(|m| m.name != member_name);
+            t.saved_at_unix = now_unix();
+            t
+        };
+        if updated.members.is_empty() {
+            self.tongs.remove(tong_name);
+            self.applicants.remove(tong_name);
+            None
+        } else {
+            self.tongs.insert(updated.name.clone(), updated.clone());
+            Some(updated)
+        }
+    }
+
     /// Kick a member from the guild.
     pub fn kick_member(
         &mut self,

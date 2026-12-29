@@ -1328,10 +1328,7 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["tong"] {
-        assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
-        assert!(readers().is_empty(), "{closed}");
-    }
+    assert!(say("say tong bí mật").ends_with("fail no_tong\n"));
     assert!(say("say team a").ends_with("fail no_team\n"));
     assert!(say("say faction a").ends_with("fail no_faction\n"));
     assert!(readers().is_empty());
@@ -1343,6 +1340,14 @@ fn only_the_people_of_a_channel_read_it() {
     world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say team a").ends_with("ok say\n"));
     assert_eq!(readers(), ["mate"]);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("me").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+        accounts.get_mut("other").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+    }
+    world.frames.fetch_add(20, Ordering::Relaxed);
+    assert!(say("say tong bí mật").ends_with("ok say\n"));
+    assert_eq!(readers(), ["other"]);
 }
 
 #[test]
