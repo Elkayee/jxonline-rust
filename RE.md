@@ -116,6 +116,13 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - `KSkill::OnStartEvent` (`0x08107780`) thay cấp `-1` bằng cấp cha, chỉ nhận cấp 1–63 và gọi `Cast` với cùng người đánh và tham số mục tiêu.
 - Client đọc `skill_startevent`, `skill_eventskilllevel` và `skill_misslenum_v` qua VM khi nạp danh mục. Phần sát thương trên server thuộc `8jtw`.
 
+**Ghi đè thuộc tính sự kiện đường đạn dùng chung (`#783`)**
+
+- `KSkill::AddMagicAttribute` (`0x081023e0`):
+  - `0x0c` (`skill_eventskilllevel`): gán trực tiếp `m_nEventSkillLevel = v1` (kể cả `0` và `-1`, không bỏ qua `v1 == 0`).
+  - `0x10b` (`skill_startevent`), `0x10c` (`skill_flyevent`), `0x10d` (`skill_collideevent`), `0x10e` (`skill_vanishedevent`): đều bật cờ bằng điều kiện `v1 > 0` (không phải `v1 != 0`) và ghi đè trực tiếp `skill_id = v3` (xóa ID cũ nếu `v3 <= 0`).
+- Rust đã đồng bộ `SkillDef::resolved_at_level` trong `bins/gameserver/src/player.rs` khớp đúng 5 opcode trên.
+
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
