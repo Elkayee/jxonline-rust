@@ -676,9 +676,19 @@ fn spawn_btn(
         });
 }
 
+#[derive(Default)]
+pub struct AutoBarIcons {
+    loaded: bool,
+    sword_frames: Vec<Handle<Image>>,
+    cfg_frames: Vec<Handle<Image>>,
+}
+
 pub fn rebuild_p0_bar(
     mut commands: Commands,
     mut p0: ResMut<P0State>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut icons: Local<AutoBarIcons>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0BarRoot>>,
 ) {
@@ -687,6 +697,11 @@ pub fn rebuild_p0_bar(
             commands.entity(e).despawn();
         }
         return;
+    }
+    if !icons.loaded {
+        icons.sword_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\VTauto\Sword20.spr");
+        icons.cfg_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\UiAutoPlay\autopk.spr");
+        icons.loaded = true;
     }
     let sig = (p0.auto.state.enabled, p0.auto.settings_open);
     if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
@@ -697,25 +712,41 @@ pub fn rebuild_p0_bar(
         commands.entity(e).despawn();
     }
 
-    let auto_bg = if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG };
-    let auto_lbl = if p0.auto.state.enabled {
-        "[Z] Auto: BẬT"
+    let sword_frame = if p0.auto.state.enabled { 1 } else { 0 };
+    let sword_img = icons
+        .sword_frames
+        .get(sword_frame)
+        .or_else(|| icons.sword_frames.first())
+        .cloned();
+    let cfg_frame = if p0.auto.settings_open { 1 } else { 0 };
+    let cfg_img = icons
+        .cfg_frames
+        .get(cfg_frame)
+        .or_else(|| icons.cfg_frames.first())
+        .cloned();
+
+    let auto_border = if p0.auto.state.enabled {
+        Color::srgb_u8(120, 232, 128)
     } else {
-        "[Z] Auto: Tắt"
+        Color::srgba(0.62, 0.48, 0.24, 0.82)
     };
-    let cfg_bg = if p0.auto.settings_open { BTN_GOLD } else { BTN_BG };
+    let cfg_border = if p0.auto.settings_open {
+        TEXT_GOLD
+    } else {
+        Color::srgba(0.62, 0.48, 0.24, 0.82)
+    };
 
     commands
         .spawn((
             P0BarRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(21.0),
-                left: Val::Px(6.0),
+                top: Val::Px(crate::ui_manager::MINIMAP_TOP + 2.0),
+                right: Val::Px(crate::ui_manager::MINIMAP_STRIP_W + 4.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(4.0),
-                padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
+                column_gap: Val::Px(3.0),
+                padding: UiRect::axes(Val::Px(3.0), Val::Px(2.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(4.0)),
                 ..default()
@@ -726,8 +757,61 @@ pub fn rebuild_p0_bar(
             UiSurface::new(UiSurfaceKind::AutoBar, UiLayer::HUD_QUICKBAR),
         ))
         .with_children(|row| {
-            spawn_btn(row, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 11.5);
-            spawn_btn(row, "Cài đặt", P0Btn::OpenAutoSettings, cfg_bg, TEXT_GOLD, 11.5);
+            // Auto ON/OFF toggle icon (Sword20.spr, 20x20)
+            let mut b1 = row.spawn((
+                Node {
+                    width: Val::Px(24.0),
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BackgroundColor(if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG }),
+                BorderColor::all(auto_border),
+                P0Btn::ToggleAuto,
+            ));
+            if let Some(img) = sword_img {
+                b1.with_children(|c| {
+                    c.spawn((
+                        Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() },
+                        ImageNode::new(img),
+                    ));
+                });
+            } else {
+                b1.with_children(|c| {
+                    c.spawn(BitmapText::label("Z", 11.0, TEXT_MAIN));
+                });
+            }
+
+            // Open Auto Settings icon (autopk.spr, 21x23)
+            let mut b2 = row.spawn((
+                Node {
+                    width: Val::Px(24.0),
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BackgroundColor(if p0.auto.settings_open { BTN_GOLD } else { BTN_BG }),
+                BorderColor::all(cfg_border),
+                P0Btn::OpenAutoSettings,
+            ));
+            if let Some(img) = cfg_img {
+                b2.with_children(|c| {
+                    c.spawn((
+                        Node { width: Val::Px(21.0), height: Val::Px(23.0), ..default() },
+                        ImageNode::new(img),
+                    ));
+                });
+            } else {
+                b2.with_children(|c| {
+                    c.spawn(BitmapText::label("A", 11.0, TEXT_GOLD));
+                });
+            }
         });
 }
 
