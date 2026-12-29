@@ -2400,6 +2400,7 @@ dependencies = [
 name = "gameserver"
 version = "0.1.0"
 dependencies = [
+ "jx-aura",
  "jx-auto",
  "jx-combat",
  "jx-data",
@@ -2890,6 +2891,15 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jx-aura"
+version = "0.1.0"
+dependencies = [
+ "jx-combat",
+ "jx-data",
+ "jx-player",
 ]
 
 [[package]]
