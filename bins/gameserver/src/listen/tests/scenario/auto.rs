@@ -70,6 +70,18 @@ fn snapshot_drops(sc: &ScenarioWorld) -> Vec<AutoDrop> {
                 pos: [d.x as f32, d.y as f32],
                 is_money,
                 quality,
+                genre: match &d.kind {
+                    GroundKind::Money(_) => 0,
+                    GroundKind::Item(it) => it.genre,
+                },
+                detail: match &d.kind {
+                    GroundKind::Money(_) => 0,
+                    GroundKind::Item(it) => it.detail,
+                },
+                magics: match &d.kind {
+                    GroundKind::Money(_) => Vec::new(),
+                    GroundKind::Item(it) => it.magic.iter().map(|m| (m.attr_id, m.val)).collect(),
+                },
             }
         })
         .collect()
