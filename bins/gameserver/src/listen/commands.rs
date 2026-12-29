@@ -4,7 +4,7 @@ pub(super) fn clean_line(s: &str) -> String {
     s.replace('\r', "").replace('\n', " ")
 }
 
-pub(super) fn escape_dlg_text(s: &str) -> String {
+pub(crate) fn escape_dlg_text(s: &str) -> String {
     s.replace('\r', "").replace('\n', "\\n")
 }
 
@@ -13,7 +13,7 @@ pub(super) const SYNC_REGION_WIDTH: i32 = 512;
 pub(super) const SYNC_REGION_HEIGHT: i32 = 1024;
 
 /// Kiểm tra tọa độ (ax, ay) có nằm trong vùng 3x3 region quanh (bx, by) hay không (KRegion::m_nConnectRegion[8]).
-pub(super) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+pub(crate) fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
     (ax.div_euclid(SYNC_REGION_WIDTH) - bx.div_euclid(SYNC_REGION_WIDTH)).abs() <= 1
         && (ay.div_euclid(SYNC_REGION_HEIGHT) - by.div_euclid(SYNC_REGION_HEIGHT)).abs() <= 1
 }
@@ -225,6 +225,194 @@ pub(super) fn migrate_legacy_datau_tasks(role: &mut Role) {
     }
 }
 
+fn has_shenxingfu(stats: &CharacterStats) -> bool {
+    stats.bag.iter().any(|i| {
+        i.genre == crate::item::ITEM_GENRE_MAGIC && i.detail == 1 && i.particular == 1266
+    })
+}
+
+fn push_quest_lines_and_hash(world: &World, role: &mut Role, out: &mut String) {
+    let qlines = world.modules.status_lines(role);
+    role.last_quest_hash = crate::listen::fnv1a_64(&qlines);
+    out.push_str(&qlines);
+}
+
+/// Engine warp helper for module-triggered teleportation (`quest_tp`).
+/// Resolves destination under a short `accounts` lock, computes the playable mask and safe
+/// landing outside the lock, then re-validates all preconditions before committing the warp.
+pub(crate) fn run_quest_tp(
+    world: &World,
+    name: &str,
+    resolve: impl FnOnce(i32, &CharacterStats) -> Option<(i32, i32, i32, String)>,
+    is_forbidden_world: impl Fn(i32) -> bool,
+) -> String {
+    if world.modules.is_busy(name) {
+        return "msg Không thể dịch chuyển khi đang giao dịch!\nfail trading\n".to_string();
+    }
+    let pre_now = world.frames.load(Ordering::Relaxed);
+    if world
+        .quest_tp_last_tick
+        .lock()
+        .expect("quest_tp_last_tick")
+        .get(name)
+        .is_some_and(|&last| pre_now.saturating_sub(last) < QUEST_TP_COOLDOWN_TICKS)
+    {
+        return "msg Thần Hành Phù đang hồi, vui lòng chờ giây lát!\nfail cooldown\n".to_string();
+    }
+    // Phase 1: read role state and resolve destination under a short `accounts` lock.
+    let (dest_world, dest_x, dest_y, map_name) = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get(name).and_then(|a| a.role.as_ref()) else {
+            return "fail enter first\n".to_string();
+        };
+        if role.stats.is_dead() {
+            return "msg Không thể dùng Thần Hành Phù khi đang trọng thương!\nfail dead\n"
+                .to_string();
+        }
+        if !has_shenxingfu(&role.stats) {
+            return "msg Bạn cần có Thần Hành Phù trong hành trang để dịch chuyển!\nfail no_shenxingfu\n"
+                .to_string();
+        }
+        if role.stats.level < 5 {
+            return "msg Người chơi phải đạt đẳng cấp 5 trở lên mới có thể sử dụng Thần Hành Phù.\nfail low_level\n"
+                .to_string();
+        }
+        if role.stats.disabled_use_town_p
+            || role.stats.task_temps.get(&200).copied().unwrap_or(0) == 1
+            || is_forbidden_world(role.world)
+        {
+            return "msg Bản đồ hiện tại không thể sử dụng Thần Hành Phù.\nfail forbidden_map\n"
+                .to_string();
+        }
+        let Some((dw, dx, dy, label)) = resolve(role.world, &role.stats) else {
+            return "msg Nhiệm vụ này chưa có điểm dịch chuyển hợp lệ.\nfail no_target\n"
+                .to_string();
+        };
+        if is_forbidden_world(dw) || !world.loaded_worlds.contains_key(&dw) {
+            return "msg Bản đồ đích chưa mở hoặc thuộc khu vực đặc thù, không thể dịch chuyển.\nfail dest_unavailable\n"
+                .to_string();
+        }
+        (dw, dx, dy, label)
+    };
+
+    // Compute playable mask and safe landing OUTSIDE the global `accounts` lock.
+    let playable = world.playable_mask(dest_world);
+    let (wx, wy) = find_safe_quest_tp_landing(
+        &world.obstacles,
+        &world.real_regions,
+        &world.traps,
+        playable.as_deref(),
+        dest_world,
+        dest_x,
+        dest_y,
+        world.indoor_worlds.contains(&dest_world),
+    )
+    .or_else(|| {
+        world
+            .default_revive
+            .get(&dest_world)
+            .and_then(|&(rx, ry)| world.validate_revive_candidate(dest_world, rx, ry))
+            .map(|(_, rx, ry)| (rx, ry))
+    })
+    .unwrap_or_else(|| world.loaded_worlds[&dest_world]);
+
+    // Phase 2: re-validate preconditions and commit warp under a short `accounts` lock.
+    if world.modules.is_busy(name) {
+        return "msg Không thể dịch chuyển khi đang giao dịch!\nfail trading\n".to_string();
+    }
+    let now = world.frames.load(Ordering::Relaxed);
+    if world
+        .quest_tp_last_tick
+        .lock()
+        .expect("quest_tp_last_tick")
+        .get(name)
+        .is_some_and(|&last| now.saturating_sub(last) < QUEST_TP_COOLDOWN_TICKS)
+    {
+        return "msg Thần Hành Phù đang hồi, vui lòng chờ giây lát!\nfail cooldown\n".to_string();
+    }
+    let (out, prev_world) = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
+            return "fail enter first\n".to_string();
+        };
+        if role.stats.is_dead() {
+            return "msg Không thể dùng Thần Hành Phù khi đang trọng thương!\nfail dead\n"
+                .to_string();
+        }
+        if !has_shenxingfu(&role.stats) {
+            return "msg Bạn cần có Thần Hành Phù trong hành trang để dịch chuyển!\nfail no_shenxingfu\n"
+                .to_string();
+        }
+        if role.stats.level < 5 {
+            return "msg Người chơi phải đạt đẳng cấp 5 trở lên mới có thể sử dụng Thần Hành Phù.\nfail low_level\n"
+                .to_string();
+        }
+        if role.stats.disabled_use_town_p
+            || role.stats.task_temps.get(&200).copied().unwrap_or(0) == 1
+            || is_forbidden_world(role.world)
+        {
+            return "msg Bản đồ hiện tại không thể sử dụng Thần Hành Phù.\nfail forbidden_map\n"
+                .to_string();
+        }
+        if is_forbidden_world(dest_world) || !world.loaded_worlds.contains_key(&dest_world) {
+            return "msg Bản đồ đích chưa mở hoặc thuộc khu vực đặc thù, không thể dịch chuyển.\nfail dest_unavailable\n"
+                .to_string();
+        }
+        if role.stats.move_state == MoveState::Sit {
+            role.stats.move_state = MoveState::Stand;
+        }
+        let prev_world = role.world;
+        let prev_fight = role.stats.fight_state;
+        role.world = dest_world;
+        role.x = wx;
+        role.y = wy;
+        role.last_trap_id = 0;
+        role.open_box_at = None;
+        role.open_shop_at = None;
+        role.open_shop_id = 0;
+        role.open_ktc = false;
+        role.dialog = None;
+        if prev_world != dest_world {
+            let mut npcs = world.npcs.lock().expect("npcs");
+            for npc in npcs.iter_mut() {
+                if npc.aggro.as_deref() == Some(name) {
+                    npc.aggro = None;
+                }
+            }
+        }
+        let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        migrate_legacy_datau_tasks(role);
+        role.stat_dirty = false;
+        let (hx, hy) = (wx / 256, wy / 512);
+        let mut out = String::new();
+        out.push_str(&format!("warp {dest_world} {wx} {wy}\n"));
+        out.push_str(&role.stats.stat_line(&world.player_tables));
+        emit_datau_lines(role, false, &mut out);
+        push_quest_lines_and_hash(world, role, &mut out);
+        out.push_str(&format!(
+            "msg Đã dùng Thần Hành Phù dịch chuyển đến {map_name} ({hx}, {hy})!\n"
+        ));
+        out.push_str("ok quest_tp\n");
+        (out, prev_world)
+    };
+    world
+        .quest_tp_last_tick
+        .lock()
+        .expect("quest_tp_last_tick")
+        .insert(name.to_string(), now);
+    if prev_world != dest_world {
+        push_to_world_others(
+            world,
+            name,
+            prev_world,
+            &format!("pleave {}\n", crate::team::fnv1a(name)),
+        );
+        trigger_mission_on_leave_world(world, name, prev_world, now);
+    }
+    save_account_snapshot(world, name);
+    out
+}
+
 /// Tail of the reply to a move: the item that made room. The client puts it on the mouse.
 pub(super) fn exchanged(other: Option<u32>) -> String {
     other.map(|uid| format!(" {uid}")).unwrap_or_default()
@@ -415,6 +603,9 @@ fn emit_script_outcome_inner(
     for m in &outcome.messages {
         out.push_str(&format!("msg {}\n", clean_line(m)));
     }
+    for name in &outcome.brothers_added {
+        out.push_str(&format!("friend_entry brother {} - 1\n", crate::social::wire_token(name)));
+    }
     if !outcome.ladder_boards.is_empty() {
         let ids = outcome
             .ladder_boards
@@ -484,7 +675,9 @@ fn emit_script_outcome_inner(
     if script.to_ascii_lowercase().contains("seasonnpc") {
         emit_datau_lines(role, false, out);
     }
-    out.push_str(&modules.status_lines(role));
+    let qlines = modules.status_lines(role);
+    role.last_quest_hash = crate::listen::fnv1a_64(&qlines);
+    out.push_str(&qlines);
     if let Some((title, prompt, cb)) = &outcome.give_item_ui {
         role.dialog = Some(ActiveDialog::GiveItem {
             script: script.clone(),
@@ -2288,6 +2481,236 @@ pub(super) fn find_nearest_open_walkable(
     None
 }
 
+pub(super) fn is_fully_walkable_cell(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+) -> bool {
+    let rx = gx.div_euclid(16);
+    let ry = gy.div_euclid(32);
+    if let Some(regs) = real_regions.get(&world_id) {
+        if !regs.contains(&(rx, ry)) {
+            return false;
+        }
+    }
+    let cx = gx.rem_euclid(16) as usize;
+    let cy = gy.rem_euclid(32) as usize;
+    obstacles
+        .get(&(world_id, rx, ry))
+        .is_some_and(|g| !jx_data::is_blocked(g, cx * 32 + cy))
+}
+
+/// Builds a playable mask for `world_id` by flood-filling strictly `OBSTACLE_NULL` cells inside
+/// `real_regions`, seeded exclusively from revive points and live NPCs (never traps) so hollow
+/// building/cliff/water interiors and off-map voids are excluded.
+pub(super) fn build_playable_mask(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    is_indoor: bool,
+    revive_cells: &[(i32, i32)],
+    npc_cells: &[(i32, i32)],
+) -> Option<crate::listen::PlayableMask> {
+    let revive_set: HashSet<(i32, i32)> = revive_cells
+        .iter()
+        .copied()
+        .filter(|&(gx, gy)| is_fully_walkable_cell(obstacles, real_regions, world_id, gx, gy))
+        .collect();
+    let mut npc_counts: HashMap<(i32, i32), usize> = HashMap::new();
+    for &(gx, gy) in npc_cells {
+        if is_fully_walkable_cell(obstacles, real_regions, world_id, gx, gy) {
+            *npc_counts.entry((gx, gy)).or_insert(0) += 1;
+        }
+    }
+    if revive_set.is_empty() && npc_counts.is_empty() {
+        return None;
+    }
+
+    let mut visited = crate::listen::PlayableMask::default();
+    let mut comps: Vec<(bool, usize, Vec<(i32, i32)>)> = Vec::new();
+    let mut seeds: Vec<(i32, i32)> = revive_set
+        .iter()
+        .copied()
+        .chain(npc_counts.keys().copied())
+        .collect();
+    seeds.sort_unstable();
+    seeds.dedup();
+
+    for seed in seeds {
+        if !visited.insert(seed.0, seed.1) {
+            continue;
+        }
+        let mut queue = VecDeque::from([seed]);
+        let mut cells = Vec::new();
+        let mut has_revive = false;
+        let mut npc_count = 0usize;
+        while let Some((gx, gy)) = queue.pop_front() {
+            if revive_set.contains(&(gx, gy)) {
+                has_revive = true;
+            }
+            npc_count += npc_counts.get(&(gx, gy)).copied().unwrap_or(0);
+            cells.push((gx, gy));
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let nx = gx + dx;
+                let ny = gy + dy;
+                if is_fully_walkable_cell(obstacles, real_regions, world_id, nx, ny)
+                    && visited.insert(nx, ny)
+                {
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+        comps.push((has_revive, npc_count, cells));
+    }
+
+    let mut mask = crate::listen::PlayableMask::default();
+    for &(has_revive, npc_count, ref cells) in &comps {
+        if has_revive || (is_indoor && npc_count >= 1) || npc_count >= 3 {
+            for &(gx, gy) in cells {
+                mask.insert(gx, gy);
+            }
+        }
+    }
+    if mask.is_empty() {
+        if let Some((_, _, cells)) = comps
+            .iter()
+            .max_by_key(|&(_, npc_count, ref cells)| (npc_count, cells.len()))
+        {
+            for &(gx, gy) in cells {
+                mask.insert(gx, gy);
+            }
+        }
+    }
+    (!mask.is_empty()).then_some(mask)
+}
+
+pub(super) fn has_clear_walkable_margin(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+    margin: i32,
+) -> bool {
+    for dy in -margin..=margin {
+        for dx in -margin..=margin {
+            if !is_fully_walkable_cell(obstacles, real_regions, world_id, gx + dx, gy + dy) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn has_clear_playable_margin(
+    playable: &crate::listen::PlayableMask,
+    gx: i32,
+    gy: i32,
+    margin: i32,
+) -> bool {
+    for dy in -margin..=margin {
+        for dx in -margin..=margin {
+            if !playable.contains(gx + dx, gy + dy) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn has_trap_within(
+    traps: &impl Lookup<CellKey, u32>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+    margin: i32,
+) -> bool {
+    if margin < 0 {
+        return false;
+    }
+    for dy in -margin..=margin {
+        for dx in -margin..=margin {
+            if traps.get(&(world_id, gx + dx, gy + dy)).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Finds a safe teleport landing spot a small standoff distance away from `(x, y)`
+/// inside the guaranteed-playable mask so players never land inside hollow terrain pockets,
+/// off-map voids, flush against walls/cliffs, or on doorway traps.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn find_safe_quest_tp_landing(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    traps: &impl Lookup<CellKey, u32>,
+    playable: Option<&crate::listen::PlayableMask>,
+    world_id: i32,
+    x: i32,
+    y: i32,
+    is_indoor: bool,
+) -> Option<(i32, i32)> {
+    let gx = x.div_euclid(32);
+    let gy = y.div_euclid(32);
+    let min_open = if is_indoor { 16 } else { MIN_OUTDOOR_OPEN_CELLS };
+
+    let search_ring = |r_min: i32, r_max: i32, clear_margin: i32, trap_margin: i32, need_open: usize| {
+        for r in r_min..=r_max {
+            let mut best: Option<(i32, i32, i32)> = None;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dy.abs() != r {
+                        continue;
+                    }
+                    let cgx = gx + dx;
+                    let cgy = gy + dy;
+                    if has_trap_within(traps, world_id, cgx, cgy, trap_margin) {
+                        continue;
+                    }
+                    let cx = cgx * 32 + 16;
+                    let cy = cgy * 32 + 16;
+                    if let Some(mask) = playable {
+                        if !has_clear_playable_margin(mask, cgx, cgy, clear_margin) {
+                            continue;
+                        }
+                    } else {
+                        if !has_clear_walkable_margin(obstacles, real_regions, world_id, cgx, cgy, clear_margin) {
+                            continue;
+                        }
+                        if !is_open_walkable_pos(obstacles, world_id, cx, cy, need_open) {
+                            continue;
+                        }
+                    }
+                    let dist_sq = dx * dx + dy * dy;
+                    if best.is_none_or(|b| dist_sq < b.0) {
+                        best = Some((dist_sq, cx, cy));
+                    }
+                }
+            }
+            if let Some((_, cx, cy)) = best {
+                return Some((cx, cy));
+            }
+        }
+        None
+    };
+
+    search_ring(if is_indoor { 2 } else { 3 }, 28, 2, 1, min_open)
+        .or_else(|| search_ring(2, 36, 1, 0, min_open))
+        .or_else(|| search_ring(1, 64, 0, 0, min_open))
+        .or_else(|| {
+            if is_indoor {
+                search_ring(0, 32, 0, -1, 8)
+            } else {
+                None
+            }
+        })
+        .or_else(|| playable.and_then(|mask| mask.nearest_cell(gx, gy, traps, world_id)))
+}
+
 pub(super) fn resolve_starter_spawn(
     obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     loaded_worlds: &HashMap<i32, (i32, i32)>,
@@ -2640,6 +3063,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         };
@@ -4996,7 +5420,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .stats
                 .attack_interval_ms(&world.player_tables, skill_id)
                 .clamp(220, 1200) as u32;
-            let msg = if is_aura {
+            let mut emei_93_ally_heal: Option<(i32, i32, u64, (i32, i32, i32), crate::player::SkillDef)> = None;
+            let (msg, caster_camp, caster_pk, caster_team) = {
+                let camp = role.stats.cur_camp;
+                let pk = role.stats.pk_mode;
+                let team = role.team_id;
+                let m = if is_aura {
                 if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
                     role.active_aura = Some((skill_id, lv));
                     "Vòng sáng hỗ trợ đang bật!".to_string()
@@ -5045,7 +5474,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stat_dirty = true;
                 }
                 match skill_id {
-                    // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Băng Tâm Thiện Duyên, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
+                    // Heal / Restore HP (Băng Tâm Trái Ảnh 269, Từ Hàng Phổ Độ 93)
                     269 => {
                         let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
                         if let Some(d) = sdef {
@@ -5055,15 +5484,23 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                         format!("Thi triển Băng Tâm Trái Ảnh, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
                     }
-                    93 | 332 | 712 => {
+                    93 => {
+                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                        if let Some(d) = sdef {
+                            let now = world.frames.load(Ordering::Relaxed);
+                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
+                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
+                            emei_93_ally_heal = Some((lv, d.missle_dmg_range.max(1), now, heal, d.clone()));
+                        }
+                        format!("Thi triển Từ Hàng Phổ Độ, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
+                    }
+                    89 | 332 => {
+                        "Vui lòng bật kỹ năng này như vòng sáng hỗ trợ!".to_string()
+                    }
+                    712 => {
                         let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
                         role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
                         format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
-                    }
-                    89 => {
-                        let mp_gain = (role.stats.mana_max * (20 + lv).min(50)) / 100;
-                        role.stats.mana = (role.stats.mana + mp_gain).min(role.stats.mana_max);
-                        format!("Thi triển Mộng Điệp hồi phục +{mp_gain} Nội lực!")
                     }
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
@@ -5100,6 +5537,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
+                };
+                (m, camp, pk, team)
             };
             let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
             let out = format!(
@@ -5112,6 +5551,26 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let caster_hash = crate::team::fnv1a(&name);
             let cast_line = format!("pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
             push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
+            if let Some((hlv, hrange, hnow, heal, hdef)) = emei_93_ally_heal {
+                for (acct_name, acct_state) in accounts.iter_mut() {
+                    if acct_name == &name {
+                        continue;
+                    }
+                    let Some(ally) = acct_state.role.as_mut() else {
+                        continue;
+                    };
+                    if ally.world != cworld || ally.stats.life <= 0 {
+                        continue;
+                    }
+                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
+                        continue;
+                    }
+                    if crate::combat::in_missile_damage_cells((cx, cy), (ally.x, ally.y), hrange, false) {
+                        let acell = crate::replenish::cell_of(ally.world, ally.x, ally.y);
+                        ally.stats.life_replenish.cast(93, hlv, &hdef, heal, hnow, acell);
+                    }
+                }
+            }
             out
         }
         "aura" => {
@@ -6248,6 +6707,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         out.push_str(&format!("msg Nhặt được {amt} lượng bạc!\n"));
                         out.push_str(&role.stats.stat_line(&world.player_tables));
                         role.stat_dirty = false;
+                        push_quest_lines_and_hash(world, role, &mut out);
                         out.push_str(&format!("ok pickup {drop_id}\n"));
                         PickupStep::Done(out)
                     }
@@ -6276,6 +6736,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 Ok(_) => {
                                     out.push_str(&format!("msg Nhặt được trang bị [{iname}]!\n"));
                                     out.push_str(&role.stats.inv_lines());
+                                    push_quest_lines_and_hash(world, role, &mut out);
                                     out.push_str(&format!("ok pickup {drop_id}\n"));
                                     PickupStep::Done(out)
                                 }
@@ -6331,13 +6792,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
                             out.push_str(&role.stats.stat_line(&world.player_tables));
                             role.stat_dirty = false;
-                            out.push_str(&world.modules.status_lines(role));
+                            push_quest_lines_and_hash(world, role, &mut out);
                         } else {
                             let iname = item.name.clone();
                             match role.stats.add_to_bag(item) {
                                 Ok(_) => {
                                     out.push_str(&format!("msg Nhặt được [{iname}]!\n"));
                                     out.push_str(&role.stats.inv_lines());
+                                    push_quest_lines_and_hash(world, role, &mut out);
                                 }
                                 Err(item) => {
                                     let mut ground = world.ground_items.lock().expect("ground_items");
@@ -6538,6 +7000,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let mut out = String::new();
                 out.push_str(&role.stats.stat_line(&world.player_tables));
                 out.push_str(&format!("warp {rw} {rx} {ry}\n"));
+                push_quest_lines_and_hash(world, role, &mut out);
                 out.push_str("msg Bạn đã về thành dưỡng sức!\n");
                 out.push_str(&format!("ok revive {rw} {rx} {ry}\n"));
                 out
@@ -7246,6 +7709,24 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
                 .is_some_and(|r| !r.stats.social.invisible);
+            let req_full = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| {
+                    !crate::social::is_friend(&r.stats.social, &my_name)
+                        && r.stats.social.friends.len() >= crate::social::MAX_SOCIAL_ENTRIES
+                });
+            if req_full {
+                return format!("msg Danh sách hảo hữu của {req_name} đã đầy!\nfail friends_full\n");
+            }
+            let me_was_enemy = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::is_enemy(&r.stats.social, &req_name));
+            let req_was_enemy = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::is_enemy(&r.stats.social, &my_name));
             let add_me = accounts
                 .get_mut(&name)
                 .and_then(|a| a.role.as_mut())
@@ -7295,6 +7776,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if my_visible { 1 } else { 0 }
             );
             if let Some(req) = accounts.get_mut(&req_acct).and_then(|a| a.role.as_mut()) {
+                if req_was_enemy {
+                    req.pending_events
+                        .push(format!("enemy_removed {}", crate::social::wire_token(&my_name)));
+                }
                 req.pending_events.push(req_ev);
                 req.pending_msgs
                     .push(format!("Bạn đã {my_name} trở thành bằng hữu!"));
@@ -7304,7 +7789,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 crate::social::wire_token(&req_name),
                 if req_visible { 1 } else { 0 }
             );
-            format!("{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n")
+            let mut out = String::new();
+            if me_was_enemy {
+                out.push_str(&format!(
+                    "enemy_removed {}\n",
+                    crate::social::wire_token(&req_name)
+                ));
+            }
+            out.push_str(&format!(
+                "{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n"
+            ));
+            out
         }
         "friend_refuse" => {
             let Some(name) = account.clone() else {
@@ -7960,9 +8455,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     other.pending_events.push(line.clone());
                 }
             }
-            if channel == "near" {
+            if matches!(channel, "near" | "world") {
                 drop(accounts);
-                world.modules.on_near_chat(world, &name, &bot_text);
+                world.modules.on_chat(world, &name, channel, &bot_text);
             }
             format!("{line}\nok say\n")
         }
@@ -8603,12 +9098,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             Ok(t) => {
                                 role.stats.cash -= total_cost;
                                 role.stat_dirty = false;
-                                format!(
-                                    "msg Đã mua x{req_qty} [{}] (-{total_cost} lượng).\n{}{}ok buy {item_key}\n",
+                                let mut out = format!(
+                                    "msg Đã mua x{req_qty} [{}] (-{total_cost} lượng).\n{}{}",
                                     t.name,
                                     role.stats.stat_line(&world.player_tables),
                                     role.stats.inv_lines()
-                                )
+                                );
+                                push_quest_lines_and_hash(world, role, &mut out);
+                                out.push_str(&format!("ok buy {item_key}\n"));
+                                out
                             }
                             Err("bag_full") => {
                                 return "msg Hành trang đã đầy! Hãy dùng hoặc vứt bớt đồ trước khi mua.\nok buy fail\n".to_string();

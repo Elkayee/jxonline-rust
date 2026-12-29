@@ -26,6 +26,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -38,6 +39,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -283,6 +286,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -295,6 +299,8 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -629,6 +635,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
+        last_quest_hash: 0,
         team_id: 0,
         is_simbot: false,
     };
@@ -726,6 +733,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
+        last_quest_hash: 0,
         team_id: 0,
         is_simbot: false,
     };
@@ -1182,6 +1190,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -1195,6 +1204,8 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         player_tables,
         loaded_worlds: HashMap::new(),
         indoor_worlds: HashSet::new(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: HashMap::new(),
         default_revive: HashMap::new(),
         npcs: Mutex::new(Vec::new()),
@@ -4685,6 +4696,7 @@ fn social_friends_groups_blacklist_enemy_presence_relog_727() {
     // 4) PK death (`settle_death`) automatically records killer in victim's enemy list; `enemy_delete` removes.
     {
         let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
         crate::pk::settle_death(&world, &mut accounts, "acct_b", "acct_c", 500);
         let enemies = &accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies;
         assert_eq!(enemies, &vec!["Charlie".to_string()]);
@@ -5026,6 +5038,7 @@ end
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -5038,6 +5051,8 @@ end
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -5163,6 +5178,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -5175,6 +5191,8 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -5750,6 +5768,7 @@ end
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -5762,6 +5781,8 @@ end
         root: Mutex::new(root),
         loaded_worlds: HashMap::from([(53, (51_200, 102_400))]),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions,
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -6015,6 +6036,7 @@ end
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -6027,6 +6049,8 @@ end
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -6427,6 +6451,7 @@ end
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -6439,6 +6464,8 @@ end
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Default::default(),
@@ -6673,6 +6700,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -6685,6 +6713,8 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         root: Mutex::new(root),
         loaded_worlds: HashMap::from([(53, (1000, 1000))]),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         default_revive: Default::default(),
         npcs: Mutex::new({
@@ -6850,6 +6880,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         save_tx: None,
         tickets: Default::default(),
@@ -6862,6 +6893,8 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         root: Mutex::new(root),
         loaded_worlds: HashMap::from([(53, (1000, 1000))]),
         indoor_worlds: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         revive_positions: Default::default(),
         npc_script_params: Default::default(),
         default_revive: Default::default(),
@@ -7121,6 +7154,364 @@ fn duplicate_account_login_rejected_until_disconnect_640() {
     let reply2 = command("login dup_acct pw", &mut s2, 2, &world);
     assert_eq!(reply2, "ok\n");
     assert_eq!(s2.as_deref(), Some("dup_acct"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn quest_tp_requires_shenxingfu_and_warps_to_server_target() {
+    let Some(mut world) = world_with_role("qtp") else { return };
+    {
+        let root = world.root.lock().unwrap();
+        let slots = crate::world::load_worlds(&root);
+        let maps: Vec<LoadedMap> = slots
+            .iter()
+            .filter(|s| s.id == 53)
+            .filter_map(|s| crate::region::load_map(&root, s))
+            .collect();
+        let npcs = crate::combat::build_npcs(&root, &maps, &crate::combat::NpcTemplateTable::default());
+        world.map_names = crate::map_names::MapNames::of_jx(&root, &maps);
+        world.modules = Modules::of_jx_with(&root, &maps, &npcs);
+        for m in &maps {
+            world.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
+            world.real_regions.insert(m.id, m.real_regions.clone());
+            for (&(rx, ry), obs) in &m.obstacles {
+                world.obstacles.ready.insert((m.id, rx, ry), obs.clone());
+            }
+        }
+        *world.npcs.lock().unwrap() = npcs;
+    }
+    // Set up a ready sect quest on world 53.
+    let (target_world, _tx, _ty) = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("qtp").unwrap().role.as_mut().unwrap();
+        role.stats.level = 10;
+        role.stats.series = 0;
+        role.stats.faction.clear();
+        crate::module::quest_guide::quest_guide(&world.modules)
+            .expect("quest_guide")
+            .resolve_teleport_target(role.world, &role.stats, "Nhập môn phái (Cấp 10)")
+            .expect("expected resolved target for Nhập môn phái (Cấp 10)")
+    };
+    let mut sess = Some("qtp".to_string());
+
+    // 1. Fails without Thần Hành Phù.
+    let no_item = command("quest_tp Nhập môn phái (Cấp 10)", &mut sess, 1, &world);
+    assert!(no_item.contains("fail no_shenxingfu"), "{no_item}");
+
+    // Give Thần Hành Phù (6, 1, 1266).
+    let shf = world
+        .item_catalog
+        .make_lua_item(crate::item::ITEM_GENRE_MAGIC, 1, 1266, 1, 0, 999_001)
+        .expect("Thần Hành Phù (6, 1, 1266) must exist in item catalog");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("qtp").unwrap().role.as_mut().unwrap();
+        role.stats.add_to_bag(shf).unwrap();
+        role.stats.level = 4;
+    }
+
+    // 2. Fails below level 5.
+    let low_lv = command("quest_tp Nhập môn phái (Cấp 10)", &mut sess, 1, &world);
+    assert!(low_lv.contains("fail low_level"), "{low_lv}");
+
+    // 3. Fails on forbidden map (44 = Chiến trường Tống Kim).
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("qtp").unwrap().role.as_mut().unwrap();
+        role.stats.level = 10;
+        role.world = 44;
+    }
+    let forbid = command("quest_tp Nhập môn phái (Cấp 10)", &mut sess, 1, &world);
+    assert!(forbid.contains("fail forbidden_map"), "{forbid}");
+
+    // 3b. Fails while trading (even on the same map).
+    {
+        let mut trades = crate::module::trade::trades(&world);
+        trades.sessions.push(crate::module::trade::TradeSession {
+            id: 1,
+            requester: "qtp".into(),
+            target: "other".into(),
+            accepted: true,
+            offers: Default::default(),
+            locked: [false, false],
+            confirmed: [false, false],
+            created_tick: 0,
+        });
+    }
+    let trading = command("quest_tp Nhập môn phái (Cấp 10)", &mut sess, 1, &world);
+    assert!(trading.contains("fail trading"), "{trading}");
+    crate::module::trade::trades(&world).sessions.clear();
+
+    // 4. Succeeds on allowed map with level >= 5 and Thần Hành Phù, stands up from Sit,
+    //    broadcasts `pleave` on cross-world warp, and keeps the item.
+    world.frames.store(100, Ordering::Relaxed);
+    let (watch_tx, watch_rx) = std::sync::mpsc::channel::<String>();
+    add_role(&world, "watcher", "");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let watcher = accounts.get_mut("watcher").unwrap();
+        watcher.active_session = Some(99);
+        watcher.role.as_mut().unwrap().world = 193;
+        world.push_txs.lock().unwrap().insert(99, watch_tx);
+        let role = accounts.get_mut("qtp").unwrap().role.as_mut().unwrap();
+        role.world = 193;
+        role.stats.move_state = MoveState::Sit;
+    }
+    let ok = command("quest_tp Nhập môn phái (Cấp 10)", &mut sess, 1, &world);
+    assert!(
+        ok.contains("ok quest_tp\n") && ok.contains(&format!("warp {target_world} ")),
+        "{ok}"
+    );
+    assert_eq!(
+        world.accounts.lock().unwrap()["qtp"]
+            .role
+            .as_ref()
+            .unwrap()
+            .stats
+            .move_state,
+        MoveState::Stand,
+        "sitting player must stand up on quest_tp"
+    );
+    let expected_pleave = format!("pleave {}\n", crate::team::fnv1a("qtp"));
+    assert_eq!(
+        watch_rx.try_recv().ok().as_deref(),
+        Some(expected_pleave.as_str()),
+        "cross-world quest_tp must notify prev_world players with pleave"
+    );
+
+    // 5. Immediate repeat fails with server-side cooldown.
+    let cd = command("quest_tp Nhập môn phái (Cấp 10)|1", &mut sess, 1, &world);
+    assert!(cd.contains("fail cooldown"), "{cd}");
+
+    // 6. After cooldown elapses, optional `|<idx>` selects the second sect option.
+    world
+        .frames
+        .fetch_add(QUEST_TP_COOLDOWN_TICKS, Ordering::Relaxed);
+    let ok_choice1 = command("quest_tp Nhập môn phái (Cấp 10)|1", &mut sess, 1, &world);
+    assert!(
+        ok_choice1.contains("ok quest_tp\n") && ok_choice1.contains("warp "),
+        "{ok_choice1}"
+    );
+    let warp_line_0 = ok.lines().find(|l| l.starts_with("warp ")).unwrap_or("");
+    let warp_line_1 = ok_choice1.lines().find(|l| l.starts_with("warp ")).unwrap_or("");
+    assert_ne!(warp_line_0, warp_line_1, "choice 0 and choice 1 should target different sect NPCs");
+    let still_has_shf = world.accounts.lock().unwrap()["qtp"]
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .bag
+        .iter()
+        .any(|i| i.genre == crate::item::ITEM_GENRE_MAGIC && i.detail == 1 && i.particular == 1266);
+    assert!(still_has_shf, "Thần Hành Phù must not be consumed");
+}
+
+#[test]
+fn find_safe_quest_tp_landing_rejects_hollow_enclosed_terrain_pocket() {
+    let wid = 999;
+    let mut grid = Box::new([jx_data::OBSTACLE_NORMAL; 512]);
+    let mut grid2 = Box::new([jx_data::OBSTACLE_NORMAL; 512]);
+    let mut real_regs = HashSet::new();
+    real_regs.insert((0, 0));
+    real_regs.insert((1, 0));
+    // Hollow enclosed building/cliff pocket in region (0, 0): gx in 1..=11, gy in 2..=22 (>200 zero cells, NO NPCs).
+    for gx in 1..=11 {
+        for gy in 2..=22 {
+            grid[(gx as usize) * 32 + gy as usize] = jx_data::OBSTACLE_NULL;
+        }
+    }
+    // Playable road in region (1, 0): gx in 18..=30, gy in 2..=22 (>200 zero cells, 3 NPCs).
+    for gx in 18..=30 {
+        for gy in 2..=22 {
+            grid2[((gx - 16) as usize) * 32 + gy as usize] = jx_data::OBSTACLE_NULL;
+        }
+    }
+    let mut obstacles = HashMap::new();
+    obstacles.insert((wid, 0, 0), grid);
+    obstacles.insert((wid, 1, 0), grid2);
+    let mut real_regions = HashMap::new();
+    real_regions.insert(wid, real_regs);
+    let traps = HashMap::new();
+    let npc_cells = [(24, 12), (25, 12), (26, 12)];
+
+    let mask = build_playable_mask(&obstacles, &real_regions, wid, false, &[], &npc_cells)
+        .expect("playable mask");
+    assert!(mask.contains(24, 12), "road must be playable");
+    assert!(!mask.contains(8, 12), "hollow pocket must be excluded");
+
+    // Doorway cell (14, 12): hollow pocket is 3 cells west (closer!), road is 4 cells east.
+    let (lx, ly) = find_safe_quest_tp_landing(
+        &obstacles,
+        &real_regions,
+        &traps,
+        Some(&mask),
+        wid,
+        14 * 32 + 16,
+        12 * 32 + 16,
+        false,
+    )
+    .expect("safe landing");
+    let lgx = lx.div_euclid(32);
+    let lgy = ly.div_euclid(32);
+    assert!(lgx >= 18, "expected landing on playable road east of wall, got ({lgx}, {lgy})");
+    assert!(mask.contains(lgx, lgy), "landing must belong to playable mask");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn quest_tp_safe_landing_clears_walls_at_wudang_fumu_and_jiguan_cave() {
+    let Some(mut world) = world_with_role("qtp_safe") else { return };
+    {
+        let root = world.root.lock().unwrap();
+        let slots = crate::world::load_worlds(&root);
+        let maps: Vec<LoadedMap> = slots
+            .iter()
+            .filter(|s| matches!(s.id, 81 | 90))
+            .filter_map(|s| crate::region::load_map(&root, s))
+            .collect();
+        let npcs = crate::combat::build_npcs(&root, &maps, &crate::combat::NpcTemplateTable::default());
+        (world.revive_positions, world.default_revive) = load_revive_positions(&root);
+        *world.npcs.lock().unwrap() = npcs;
+        for m in &maps {
+            world.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
+            world.real_regions.insert(m.id, m.real_regions.clone());
+            for (&(rx, ry), obs) in &m.obstacles {
+                world.obstacles.ready.insert((m.id, rx, ry), obs.clone());
+            }
+            world
+                .traps
+                .ready
+                .extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        }
+    }
+
+    let cases = [
+        (
+            81,
+            202 * 256 + 128,
+            193 * 512 + 256,
+            "Võ Đang Sơn -> Phụ Mẫu Điện",
+            true, // expect lgx > 1620 (courtyard)
+            "maps/trung_nguyen_nam_khu/vo_dang_phai/vo_dang_phai",
+        ),
+        (
+            90,
+            202 * 256 + 128,
+            199 * 512 + 256,
+            "Phục Ngưu Sơn Đông -> Kê Quán động",
+            false, // expect lgx < 1620 (playable path)
+            "maps/trung_nguyen_nam_khu/phuc_nguu_son/phuc_nguu_son_dong",
+        ),
+    ];
+    let client_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+    for (wid, dx, dy, label, expect_east, cli_rel) in cases {
+        let mask = world.playable_mask(wid).expect("playable mask");
+        let (lx, ly) = find_safe_quest_tp_landing(
+            &world.obstacles,
+            &world.real_regions,
+            &world.traps,
+            Some(mask.as_ref()),
+            wid,
+            dx,
+            dy,
+            world.indoor_worlds.contains(&wid),
+        )
+        .unwrap_or_else(|| panic!("{label}: expected safe landing"));
+        let lgx = lx.div_euclid(32);
+        let lgy = ly.div_euclid(32);
+        let dgx = dx.div_euclid(32);
+        let dgy = dy.div_euclid(32);
+        let dist = ((lgx - dgx) as f64).hypot((lgy - dgy) as f64);
+        for my in -2..=2 {
+            for mx in -2..=2 {
+                assert!(
+                    mask.contains(lgx + mx, lgy + my),
+                    "{label}: cell ({}, {}) in 5x5 around landing ({lgx}, {lgy}) not in playable mask",
+                    lgx + mx,
+                    lgy + my
+                );
+            }
+        }
+        assert!(
+            world.traps.get(&(wid, lgx, lgy)).is_none(),
+            "{label}: landing cell ({lgx}, {lgy}) sits on a trap"
+        );
+        assert!(
+            dist <= 16.0,
+            "{label}: landing cell ({lgx}, {lgy}) too far from doorway ({dgx}, {dgy}): dist={dist:.1}"
+        );
+        if expect_east {
+            assert!(lgx > dgx, "{label}: expected east courtyard (>{dgx}), got {lgx}");
+        } else {
+            assert!(lgx < dgx, "{label}: expected west path (<{dgx}), got {lgx}");
+        }
+        let cli_dir = client_data.join(cli_rel);
+        if cli_dir.is_dir() {
+            for my in -1..=1 {
+                for mx in -1..=1 {
+                    let gx = lgx + mx;
+                    let gy = lgy + my;
+                    let rx = gx.div_euclid(16);
+                    let ry = gy.div_euclid(32);
+                    let cx = gx.rem_euclid(16) as usize;
+                    let cy = gy.rem_euclid(32) as usize;
+                    let p = cli_dir.join(format!("v_{ry:03}/{rx:03}_region_c.dat"));
+                    if p.is_file() {
+                        let bytes = std::fs::read(&p).expect("read region_c");
+                        let grid = jx_data::obstacles_of(&bytes).expect("obstacles_of");
+                        assert!(
+                            !jx_data::is_blocked(&grid, cx * 32 + cy),
+                            "{label}: client Region_C blocked at ({gx}, {gy}) near landing ({lgx}, {lgy})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn tick_world_pushes_realtime_quest_update_on_level_and_task_change() {
+    let Some(world) = world_with_role("rtq") else { return };
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    {
+        world.push_txs.lock().unwrap().insert(42, tx);
+        let mut accounts = world.accounts.lock().unwrap();
+        let acc = accounts.get_mut("rtq").unwrap();
+        acc.active_session = Some(42);
+        let role = acc.role.as_mut().unwrap();
+        role.stats.level = 1;
+        role.stats.faction.clear();
+        role.last_quest_hash = 0;
+    }
+
+    // Advance world frames to a multiple of 5 so the realtime push runs.
+    let mut fx = NpcFx::default();
+    world.frames.store(4, Ordering::Relaxed);
+    let _ = game_tick(&world, &mut fx);
+    let first = rx.try_recv().expect("expected initial realtime quest push");
+    assert!(first.contains("quests_end\n"), "{first}");
+
+    // Unchanged state must NOT resend on the next 5-tick check.
+    world.frames.store(9, Ordering::Relaxed);
+    let _ = game_tick(&world, &mut fx);
+    assert!(
+        rx.try_recv().is_err(),
+        "unchanged quest state must not push duplicates"
+    );
+
+    // Leveling up mutates quest status -> must push immediately on next 5-tick check.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("rtq").unwrap().role.as_mut().unwrap();
+        role.stats.level = 10;
+    }
+    world.frames.store(14, Ordering::Relaxed);
+    let _ = game_tick(&world, &mut fx);
+    let second = rx.try_recv().expect("expected realtime push after level change");
+    assert!(second.contains("quests_end\n"), "{second}");
+    assert_ne!(first, second);
 }
 
 #[test]

@@ -21,8 +21,13 @@ fn emei_disciple_questions_drop_and_reward_114() {
     for (virtual_path, name) in [(&npc04, "emnpc04"), (&enemy, "emenemy01")] {
         let source = root.read_text(virtual_path).unwrap();
         let content = if name == "emnpc04" {
-            assert_eq!(source.matches("elseif (Uworld == 60) then").count(), 1);
-            source.replace("elseif (Uworld == 60) then", "elseif (Uworld36 == 60) then")
+            if source.contains("elseif (Uworld36 == 60) then") {
+                assert!(!source.contains("elseif (Uworld == 60) then"));
+                source
+            } else {
+                assert_eq!(source.matches("elseif (Uworld == 60) then").count(), 1);
+                source.replace("elseif (Uworld == 60) then", "elseif (Uworld36 == 60) then")
+            }
         } else {
             // Chỉ cố định số ngẫu nhiên trong bản sao thử nghiệm.
             format!("{source}\nfunction test_roll(n)\n random = function() return n end\n OnDeath()\nend\n")

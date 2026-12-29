@@ -100,6 +100,8 @@ pub(crate) struct Role {
     pub dir: u8,
     /// Last pushed `status_flags` (bit 0 = poison, bit 1 = slow, bit 2 = stun).
     pub last_pushed_sflags: u8,
+    /// FNV-1a 64-bit hash of the last quest guide payload pushed to the client.
+    pub last_quest_hash: u64,
     /// Party id from `World.teams` (0 = no party). Set only by `team::apply`.
     pub team_id: u32,
     /// True for addon-managed simbot roles (never saved to `goddess` or `bishop`).
@@ -366,6 +368,15 @@ pub(crate) fn push_to_world_others_locked(
     }
 }
 
+pub(crate) fn fnv1a_64(s: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 pub(crate) fn dir8_from_delta(dx: f32, dy_screen: f32) -> u8 {
     let angle = (-dx).atan2(dy_screen).rem_euclid(std::f32::consts::TAU);
     (((angle / std::f32::consts::TAU) * 8.0).round() as usize % 8) as u8
@@ -426,7 +437,7 @@ impl Role {
     }
 }
 
-fn item_to_data(it: &ItemInstance) -> ItemData {
+pub(crate) fn item_to_data(it: &ItemInstance) -> ItemData {
     ItemData {
         uid: it.uid,
         name: it.name.clone(),
@@ -874,6 +885,7 @@ impl Role {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         }
@@ -908,8 +920,81 @@ use world_data::*;
 #[cfg(feature = "simbot")]
 pub(crate) use world_data::sync_zone_fight_state;
 
+/// Bitset of guaranteed-playable cells for a map (connected to revive points / live NPCs
+/// inside real loaded regions, excluding hollow building/cliff/water interiors and off-map voids).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlayableMask {
+    /// `(rx, ry) -> 512-bit mask (16 × 32 cells, index = cx * 32 + cy)`.
+    regions: HashMap<(i32, i32), [u64; 8]>,
+}
+
+impl PlayableMask {
+    #[inline]
+    fn locate_bit(gx: i32, gy: i32) -> ((i32, i32), usize, u64) {
+        let rx = gx.div_euclid(16);
+        let ry = gy.div_euclid(32);
+        let cx = gx.rem_euclid(16) as usize;
+        let cy = gy.rem_euclid(32) as usize;
+        let idx = cx * 32 + cy;
+        ((rx, ry), idx / 64, 1u64 << (idx % 64))
+    }
+
+    pub(crate) fn contains(&self, gx: i32, gy: i32) -> bool {
+        let (reg, word, bit) = Self::locate_bit(gx, gy);
+        self.regions
+            .get(&reg)
+            .is_some_and(|words| (words[word] & bit) != 0)
+    }
+
+    pub(crate) fn insert(&mut self, gx: i32, gy: i32) -> bool {
+        let (reg, word, bit) = Self::locate_bit(gx, gy);
+        let words = self.regions.entry(reg).or_insert([0u64; 8]);
+        let was_set = (words[word] & bit) != 0;
+        words[word] |= bit;
+        !was_set
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.regions
+            .values()
+            .all(|words| words.iter().all(|&w| w == 0))
+    }
+
+    pub(crate) fn nearest_cell(
+        &self,
+        gx: i32,
+        gy: i32,
+        traps: &impl Lookup<CellKey, u32>,
+        world_id: i32,
+    ) -> Option<(i32, i32)> {
+        let mut best: Option<((bool, i64), i32, i32)> = None;
+        for (&(rx, ry), words) in &self.regions {
+            for (wi, &mut_word) in words.iter().enumerate() {
+                let mut w = mut_word;
+                while w != 0 {
+                    let tz = w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    let idx = wi * 64 + tz;
+                    let cx = (idx / 32) as i32;
+                    let cy = (idx % 32) as i32;
+                    let cgx = rx * 16 + cx;
+                    let cgy = ry * 32 + cy;
+                    let dx = (cgx - gx) as i64;
+                    let dy = (cgy - gy) as i64;
+                    let key = (traps.get(&(world_id, cgx, cgy)).is_some(), dx * dx + dy * dy);
+                    if best.is_none_or(|b| key < b.0) {
+                        best = Some((key, cgx * 32 + 16, cgy * 32 + 16));
+                    }
+                }
+            }
+        }
+        best.map(|(_, cx, cy)| (cx, cy))
+    }
+}
+
 pub(crate) const WORLD_CHAT_FPS: u64 = 18;
 pub(crate) const DEFAULT_WORLD_CHAT_COOLDOWN_SECS: u64 = 60;
+pub(crate) const QUEST_TP_COOLDOWN_TICKS: u64 = 18;
 
 pub(crate) fn world_chat_cooldown_ticks() -> u64 {
     std::env::var("JX_WORLD_CHAT_COOLDOWN_SECS")
@@ -955,6 +1040,7 @@ pub(crate) struct World {
     /// Last frame (18 FPS) each account/bot sent a world-channel message (`SendMsgInterval=60000`).
     /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
     pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
+    pub(crate) quest_tp_last_tick: Mutex<HashMap<String, u64>>,
     goddess: Option<Arc<GoddessClient>>,
     pub(crate) modules: Modules,
     save_tx: Option<mpsc::Sender<SaveJob>>,
@@ -971,8 +1057,8 @@ pub(crate) struct World {
     pub(crate) default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
-    map_objs: Vec<MapObjInstance>,
-    /// The maps that open when a player needs them. The online server has none.
+    pub(crate) map_objs: Vec<MapObjInstance>,
+    /// Maps opened when needed.
     pub(crate) late_maps: Option<Arc<LateMaps>>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
     pub(crate) npc_templates: NpcTemplateTable,
@@ -983,6 +1069,10 @@ pub(crate) struct World {
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
     pub(crate) obstacles: ByMap<CellKey, jx_data::Obstacles>,
+    /// world -> region coordinates that loaded a real `Region_S.dat` / `Region_C.dat` file
+    pub(crate) real_regions: HashMap<i32, HashSet<(i32, i32)>>,
+    /// Lazy cache of per-world playable masks (never held while locking `npcs`).
+    pub(crate) playable_cache: Mutex<HashMap<i32, Option<Arc<PlayableMask>>>>,
     /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
@@ -1026,6 +1116,45 @@ pub(crate) struct World {
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
     map_names: MapNames,
 }
+
+impl World {
+    pub(super) fn playable_mask(&self, world_id: i32) -> Option<Arc<PlayableMask>> {
+        if let Some(cached) = self.playable_cache.lock().expect("playable_cache").get(&world_id) {
+            return cached.clone();
+        }
+        let npc_cells: Vec<(i32, i32)> = {
+            let npcs = self.npcs.lock().expect("npcs");
+            npcs.iter()
+                .filter(|n| n.world == world_id)
+                .map(|n| (n.x.div_euclid(32), n.y.div_euclid(32)))
+                .collect()
+        };
+        let mut revive_cells = Vec::new();
+        if let Some(&(rx, ry)) = self.default_revive.get(&world_id) {
+            revive_cells.push((rx.div_euclid(32), ry.div_euclid(32)));
+        }
+        for (&(w, _), &(rx, ry)) in &self.revive_positions {
+            if w == world_id {
+                revive_cells.push((rx.div_euclid(32), ry.div_euclid(32)));
+            }
+        }
+        let mask = commands::build_playable_mask(
+            &self.obstacles,
+            &self.real_regions,
+            world_id,
+            self.indoor_worlds.contains(&world_id),
+            &revive_cells,
+            &npc_cells,
+        )
+        .map(Arc::new);
+        self.playable_cache
+            .lock()
+            .expect("playable_cache")
+            .insert(world_id, mask.clone());
+        mask
+    }
+}
+
 
 /// Attacks of monsters that are under way between two ticks.
 #[derive(Default)]
@@ -1206,6 +1335,8 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
     world.modules.after_deaths(world, &mut accounts);
     crate::pk::tick(&mut accounts, now);
     let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
+    let mut quest_pushes: Vec<(String, String)> = Vec::new();
+    let check_quests = now % 5 == 0;
     for (acct_name, acc) in accounts.iter_mut() {
         if let Some(role) = acc.role.as_mut() {
             let flags = role_status_flags(role, now);
@@ -1213,6 +1344,14 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                 role.last_pushed_sflags = flags;
                 let h = crate::team::fnv1a(acct_name);
                 sflag_pushes.push((role.world, format!("pstatus {h} {flags}\n")));
+            }
+            if check_quests && !role.is_simbot && acc.active_session.is_some() {
+                let payload = world.modules.status_lines(role);
+                let qh = fnv1a_64(&payload);
+                if qh != role.last_quest_hash {
+                    role.last_quest_hash = qh;
+                    quest_pushes.push((acct_name.clone(), payload));
+                }
             }
         }
     }
@@ -1222,6 +1361,9 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
     }
     for (sw, sline) in sflag_pushes {
         push_to_world_others(world, "", sw, &sline);
+    }
+    for (acct_name, payload) in quest_pushes {
+        push_to_account(world, &acct_name, &payload);
     }
     for ev in &poison_deaths {
         finalize_background_npc_death(world, now, ev);
@@ -1423,6 +1565,7 @@ fn build_world(
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess,
         modules,
         save_tx,
@@ -1442,6 +1585,11 @@ fn build_world(
             late_maps.as_ref(),
             LateMaps::obstacles,
         ),
+        real_regions: maps
+            .iter()
+            .map(|m| (m.id, m.real_regions.clone()))
+            .collect(),
+        playable_cache: Mutex::new(HashMap::new()),
         traps: ByMap::new(traps, late_maps.as_ref(), LateMaps::trap),
         trap_scripts,
         map_rules,

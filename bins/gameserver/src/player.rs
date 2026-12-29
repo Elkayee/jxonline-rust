@@ -794,30 +794,22 @@ impl SkillDef {
             }
         }
         if let Some(&(v1, _, _)) = attrs.get("skill_eventskilllevel") {
-            if v1 != 0 {
-                out.event_skill_level = v1;
-            }
+            out.event_skill_level = v1;
         }
         if let Some(&(v1, _, v3)) = attrs.get("skill_collideevent") {
-            out.collide_event = v1 != 0;
-            if v3 > 0 {
-                out.collide_skill_id = v3 as u16;
-            }
+            out.collide_event = v1 > 0;
+            out.collide_skill_id = v3.max(0) as u16;
         }
         if let Some(&(v1, v2, v3)) = attrs.get("skill_flyevent") {
-            out.fly_event = v1 != 0;
+            out.fly_event = v1 > 0;
             if v2 > 0 {
                 out.fly_event_time = v2;
             }
-            if v3 > 0 {
-                out.fly_skill_id = v3 as u16;
-            }
+            out.fly_skill_id = v3.max(0) as u16;
         }
         if let Some(&(v1, _, v3)) = attrs.get("skill_vanishedevent") {
-            out.vanished_event = v1 != 0;
-            if v3 > 0 {
-                out.vanished_skill_id = v3 as u16;
-            }
+            out.vanished_event = v1 > 0;
+            out.vanished_skill_id = v3.max(0) as u16;
         }
         out
     }
@@ -8597,6 +8589,50 @@ mod tests {
             assert_eq!(cd.missles_form, 6);
             assert_eq!(cd.child_skill_num, 4);
         }
+    }
+
+    #[test]
+    fn add_magic_attribute_event_overrides_match_jx_linux_y_783() {
+        let dir = std::env::temp_dir().join(format!("jx-783-ev-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("script/skill")).unwrap();
+        std::fs::write(
+            dir.join("script/skill/ev783.lua"),
+            r#"
+function GetSkillLevelData(name, data, level)
+    if name == "skill_eventskilllevel" then return "0,0,0" end
+    if name == "skill_collideevent" then return "0,0,0" end
+    if name == "skill_flyevent" then return "-1,5,0" end
+    if name == "skill_vanishedevent" then return "1,0,389" end
+    return "0,0,0"
+end
+"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("settings")).unwrap();
+        std::fs::write(
+            dir.join("settings/skills.txt"),
+            "SkillName\tProperty\tSkillId\tLvlSetScript\tLvlSetting1\tLvlSetting2\tLvlSetting3\tLvlSetting4\tEventSkillLevel\tCollideEvent\tCollidSkillId\tFlyEvent\tFlySkillId\tVanishedEvent\tVanishedSkillId\n\
+             Test783\tTest\t999\t\\script\\skill\\ev783.lua\tskill_eventskilllevel\tskill_collideevent\tskill_flyevent\tskill_vanishedevent\t12\t1\t111\t1\t222\t0\t0\n",
+        )
+        .unwrap();
+        let root = DataRoot::open(&dir).unwrap();
+        let tables = PlayerTables::load(&root);
+        let s = tables.skill_def(999).expect("skill 999");
+        assert_eq!(s.event_skill_level, 12);
+        assert!(s.collide_event && s.collide_skill_id == 111);
+        assert!(s.fly_event && s.fly_skill_id == 222);
+        assert!(!s.vanished_event && s.vanished_skill_id == 0);
+
+        let r = s.resolved_at_level(&root, 10);
+        assert_eq!(r.event_skill_level, 0, "v1=0 must overwrite stale event_skill_level");
+        assert!(!r.collide_event, "v1=0 must disable collide_event");
+        assert_eq!(r.collide_skill_id, 0, "v3=0 must clear stale collide_skill_id");
+        assert!(!r.fly_event, "v1=-1 must disable fly_event (0 < v1)");
+        assert_eq!(r.fly_event_time, 5);
+        assert_eq!(r.fly_skill_id, 0, "v3=0 must clear stale fly_skill_id");
+        assert!(r.vanished_event);
+        assert_eq!(r.vanished_skill_id, 389);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
