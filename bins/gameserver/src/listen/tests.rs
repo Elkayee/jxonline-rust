@@ -2492,19 +2492,18 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
         drop(accounts);
         assert_eq!(run("addskill 715"), "fail not_learned\n");
     }
-    // Keep another school's menu and grants intact; then replay its 120 dialog after
-    // switching to Tian Ren to exercise the server guard as well as the hidden options.
+    // All 10 sects now stop at SHXT 90 (including cuiyan); replay a pre-faction 120 dialog
+    // after switching to Tian Ren to exercise the server guard as well as the hidden options.
     {
         let mut accounts = world.accounts.lock().unwrap();
         accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "cuiyan".into();
     }
-    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
-    assert!(run("choose 0").contains("Kỹ năng 120"));
-    assert!(run("choose 2").contains("skill 713 1"));
+    assert!(!run(&use_card).contains("120"));
+    assert!(!run("choose 0").contains("120"));
     for max_choice in [2, 3] {
         {
             let mut accounts = world.accounts.lock().unwrap();
-            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "cuiyan".into();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "".into();
         }
         run(&use_card);
         run("choose 0");

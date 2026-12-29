@@ -19,7 +19,7 @@ const SECT_SKILLS: [(&[u16], Option<u16>); 10] = [
     (&[339, 342, 302, 351], None),
     (&[353, 355, 390], None),
     (&[328, 380, 332], None), // Nga My: SHXT không có kỹ năng 120.
-    (&[336, 337], Some(713)),
+    (&[336, 337], None), // Thúy Yên: SHXT không có kỹ năng 120.
     (&[357, 359], None),
     (&[361, 362, 391], None), // Thiên Nhẫn: SHXT không có kỹ năng 120.
     (&[365, 368], None), // Võ Đang: SHXT không có kỹ năng 120 (716).
