@@ -750,7 +750,8 @@ impl Life {
         let mix = |id: u32| (id ^ me.bot.bot_id).wrapping_mul(2_654_435_761);
         self.herd
             .on_map(map, scene.npcs)
-            .filter(|(_, n)| n.elite < 2 && i32::from(n.level) <= level + 10)
+            .filter(|(_, n)| (n.elite < 2 || !self.quests.hunt_scripts(me.bot.bot_id).is_empty()) && i32::from(n.level) <= level + 10)
+            .filter(|(_, n)| self.quests.hunt_scripts(me.bot.bot_id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(me.bot.bot_id)))
             .min_by_key(|(_, n)| ((i32::from(n.level) - level).abs() / 5, mix(n.id)))
             .map(|(_, n)| (map, n.x, n.y))
     }
@@ -815,7 +816,8 @@ impl Life {
         let mind = self.minds.entry(id).or_default();
         let prey = mind.prey.take().filter(|p| {
             let same = scene.npcs.get(p.index).filter(|n| n.id == p.id && n.world == me.role.world);
-            same.is_some_and(|n| is_alive(n) && may_attack(scene, me, n) && within_party_area(scene, me, n)) && !self.no_way.contains_key(&(id, Target::Npc(p.id)))
+            same.is_some_and(|n| is_alive(n) && may_attack(scene, me, n) && within_party_area(scene, me, n)
+                && (self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))) && !self.no_way.contains_key(&(id, Target::Npc(p.id)))
         });
         let preferred = if me.role.team_id != 0 { self.choose_prey(scene, me) } else { None };
         let shared = preferred.filter(|p| scene.npcs[p.index].aggro.as_deref().is_some_and(|o| {
@@ -870,7 +872,8 @@ impl Life {
         self.herd
             .on_map(map, scene.npcs)
             // Alone, a player leaves Hoàng Kim bosses.
-            .filter(|(_, n)| (n.elite < 2 || party_priority(n) < 2) && may_attack(scene, me, n) && within_party_area(scene, me, n))
+            .filter(|(_, n)| (n.elite < 2 || party_priority(n) < 2 || !self.quests.hunt_scripts(id).is_empty()) && may_attack(scene, me, n) && within_party_area(scene, me, n))
+            .filter(|(_, n)| self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))
             .filter(|(_, n)| party_priority(n) < 2 || self.herd.claims.get(&n.id).is_none_or(|c| c.0 == id || c.1 <= scene.now))
             .map(|(i, n)| (score(n), i, n))
             .filter(|(_, _, n)| !self.no_way.contains_key(&(id, Target::Npc(n.id))))

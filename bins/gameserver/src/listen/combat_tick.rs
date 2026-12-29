@@ -1482,7 +1482,7 @@ fn spawn_skill_missiles_inner(
             move_kind: sdef.missle_move_kind,
             relative_pos_type: if sdef.missle_relative_pos_type != 0 {
                 sdef.missle_relative_pos_type
-            } else if sdef.missles_form == 7 {
+            } else if sdef.missles_form == 7 && sdef.missle_move_kind == 3 {
                 // `AtFirer` orbit missile tracks launcher live position (`KMissle::GetRelativePos`, `0x0808c030`).
                 2
             } else {

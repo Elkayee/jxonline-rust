@@ -103,6 +103,8 @@ pub enum PeopleItem {
     AddFriend,
     /// SHXT slot 2 (`giao dịch`).
     Trade,
+    /// Browse a nearby simbot stall.
+    Stall,
     /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
     Invite,
     Follow,
@@ -113,10 +115,11 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
+        Self::Stall,
         Self::Invite,
         Self::Follow,
         Self::Blacklist,
@@ -128,6 +131,7 @@ impl PeopleItem {
             PeopleItem::Chat => "Mật ngữ",
             PeopleItem::AddFriend => "Kết bạn",
             PeopleItem::Trade => "Giao dịch",
+            PeopleItem::Stall => "Xem sạp bot",
             PeopleItem::Invite => "Mời vào nhóm",
             PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
@@ -141,7 +145,7 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Follow => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
@@ -156,6 +160,7 @@ impl PeopleItem {
             PeopleItem::Chat => (!name.is_empty()).then(|| PeopleAction::Whisper(name.to_string())),
             PeopleItem::AddFriend => friend_invite_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
+            PeopleItem::Stall => Some(PeopleAction::SendCommand(format!("simbot_stall {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
             PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
@@ -635,6 +640,7 @@ mod tests {
                 PeopleItem::Chat,
                 PeopleItem::AddFriend,
                 PeopleItem::Trade,
+                PeopleItem::Stall,
                 PeopleItem::Invite,
                 PeopleItem::Follow,
                 PeopleItem::Blacklist,
@@ -657,6 +663,11 @@ mod tests {
             PeopleItem::Trade.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("trade 7".into()))
         );
+        assert_eq!(
+            PeopleItem::Stall.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("simbot_stall 7".into()))
+        );
+        assert_eq!(PeopleItem::Stall.label(), "Xem sạp bot");
         assert_eq!(PeopleItem::Follow.action(7, "Tieu Phong"), Some(PeopleAction::Follow(7)));
         assert_eq!(PeopleItem::Follow.label(), "Đi theo");
         assert_eq!(
