@@ -148,19 +148,55 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
     let mut missing: Vec<&'static str> = Vec::new();
     let mut invalid: Vec<&'static str> = Vec::new();
 
-    match obj.get("radius") {
-        None => missing.push("radius"),
-        Some(v) => match v.as_f64() {
-            Some(r) if r.is_finite() && (r as f32) >= MIN_RADIUS && (r as f32) <= MAX_RADIUS => {
-                cfg.radius = r as f32;
-            }
-            Some(r) if r.is_finite() => {
-                cfg.radius = (r as f32).clamp(MIN_RADIUS, MAX_RADIUS);
-                invalid.push("radius");
-            }
-            _ => invalid.push("radius"),
+    let parse_bool = |key: &'static str, out: &mut bool, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_bool() {
+                Some(b) => *out = b,
+                None => invalid.push(key),
+            },
+        }
+    };
+    let parse_f32_range = |key: &'static str, min: f32, max: f32, out: &mut f32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_f64() {
+                Some(r) if r.is_finite() && (r as f32) >= min && (r as f32) <= max => *out = r as f32,
+                Some(r) if r.is_finite() => {
+                    *out = (r as f32).clamp(min, max);
+                    invalid.push(key);
+                }
+                _ => invalid.push(key),
+            },
+        }
+    };
+    let parse_u16 = |key: &'static str, out: &mut u16, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_u64() {
+                Some(n) if n <= u16::MAX as u64 => *out = n as u16,
+                _ => invalid.push(key),
+            },
+        }
+    };
+
+    parse_f32_range("radius", MIN_RADIUS, MAX_RADIUS, &mut cfg.radius, &mut missing, &mut invalid);
+    parse_bool("kill_npc", &mut cfg.kill_npc, &mut missing, &mut invalid);
+    parse_bool("fight_near", &mut cfg.fight_near, &mut missing, &mut invalid);
+    parse_f32_range("fight_near_dist", 0.0, 1500.0, &mut cfg.fight_near_dist, &mut missing, &mut invalid);
+    parse_f32_range("keep_distance", 0.0, 1000.0, &mut cfg.keep_distance, &mut missing, &mut invalid);
+    parse_bool("follow_target", &mut cfg.follow_target, &mut missing, &mut invalid);
+    parse_bool("anchor_radius_enabled", &mut cfg.anchor_radius_enabled, &mut missing, &mut invalid);
+    parse_bool("over_target", &mut cfg.over_target, &mut missing, &mut invalid);
+    match obj.get("combat_skills") {
+        None => missing.push("combat_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 5]>(v.clone()) {
+            Ok(skills) => cfg.combat_skills = skills,
+            Err(_) => invalid.push("combat_skills"),
         },
     }
+    parse_u16("opener_skill", &mut cfg.opener_skill, &mut missing, &mut invalid);
+    parse_u16("boss_skill", &mut cfg.boss_skill, &mut missing, &mut invalid);
 
     match obj.get("hp_pct") {
         None => missing.push("hp_pct"),
@@ -392,6 +428,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: false,
             auto_portal: true,
+            ..AutoConfig::default()
         };
         let cfg_b = AutoConfig {
             radius: 450.0,
@@ -401,6 +438,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: true,
             auto_portal: false,
+            ..AutoConfig::default()
         };
 
         // Two characters on the same account with accented vs unaccented Vietnamese names must never collide.
@@ -472,6 +510,7 @@ mod tests {
             pickup: PickupFilter::Off,
             return_to_anchor: false,
             auto_portal: false,
+            ..AutoConfig::default()
         };
         let preset_cfg = AutoConfig {
             radius: 1100.0,
@@ -481,6 +520,7 @@ mod tests {
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: true,
             auto_portal: true,
+            ..AutoConfig::default()
         };
 
         save_character(&dir, "huy", "NgaMi", &old_cfg).unwrap();
