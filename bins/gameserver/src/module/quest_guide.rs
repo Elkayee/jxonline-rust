@@ -289,12 +289,12 @@ const SECT_LINES: &[SectQuestLine] = &[
         task_id: 3,
         hq_world: 59,
         tiers: &[
-            SectQuestTier { level: 10, script: r"\script\luong_ho_khu\thien_vuong_bang\tien_dien\npc\twnpc02\twnpc02.lua", npc_vn: "Thiên Vương Tả Sứ", hint: "Gặp Thiên Vương Tả Sứ tại Tiền Điện nhận nhiệm vụ cấp 10." },
+            SectQuestTier { level: 10, script: r"\script\luong_ho_khu\thien_vuong_bang\tien_dien\npc\twnpc02\twnpc02.lua", npc_vn: "Vương Tá", hint: "Gặp Vương Tá tại Tiền Điện nhận nhiệm vụ cấp 10." },
             SectQuestTier { level: 20, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc03\twnpc03.lua", npc_vn: "Hữu Sứ Dương Hồ", hint: "Gặp Hữu Sứ Dương Hồ tại Thiên Vương Đảo nhận nhiệm vụ cấp 20." },
-            SectQuestTier { level: 30, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc04\twnpc04.lua", npc_vn: "Đường Chủ Thiên Vương", hint: "Gặp Đường Chủ tại Thiên Vương Đảo nhận nhiệm vụ cấp 30." },
-            SectQuestTier { level: 40, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_dai_dien\npc\twnpc05\twnpc05.lua", npc_vn: "Thiên Vương Đại Điện", hint: "Vào Thiên Vương Đại Điện nhận nhiệm vụ cấp 40." },
-            SectQuestTier { level: 50, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc09\twnpc09.lua", npc_vn: "Cổ Bách", hint: "Gặp Cổ Bách tại Thiên Vương Đảo nhận nhiệm vụ cấp 50." },
-            SectQuestTier { level: 60, script: r"\script\luong_ho_khu\thien_vuong_bang\tam_cung\npc\twnpc10\twnpc10.lua", npc_vn: "Bang Chủ Dương Anh", hint: "Vào Tẩm Cung gặp Bang Chủ Dương Anh nhận nhiệm vụ Xuất sư cấp 60." },
+            SectQuestTier { level: 30, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc04\twnpc04.lua", npc_vn: "Cổ Bách", hint: "Gặp Cổ Bách tại Thiên Vương Đảo nhận nhiệm vụ cấp 30." },
+            SectQuestTier { level: 40, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_dai_dien\npc\twnpc05\twnpc05.lua", npc_vn: "Lộ Vân Viễn", hint: "Gặp Lộ Vân Viễn tại Thiên Vương Đại Điện nhận nhiệm vụ cấp 40." },
+            SectQuestTier { level: 50, script: r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc09\twnpc09.lua", npc_vn: "Hạ Thành", hint: "Gặp Hạ Thành tại Thiên Vương Đảo nhận nhiệm vụ cấp 50." },
+            SectQuestTier { level: 60, script: r"\script\luong_ho_khu\thien_vuong_bang\tam_cung\npc\twnpc10\twnpc10.lua", npc_vn: "Bang Chủ Dương Anh", hint: "Vào Tẩm Cung gặp Bang Chủ Dương Anh nhận nhiệm vụ Xuất sư từ cấp 50." },
         ],
     },
     SectQuestLine {
@@ -503,7 +503,15 @@ impl QuestGuideIndex {
         trap_scripts: &HashMap<u32, String>,
         map_names: MapNames,
     ) -> Self {
-        let world_names: HashMap<i32, String> = map_names.pairs().into_iter().collect();
+        let mut world_names: HashMap<i32, String> = map_names.pairs().into_iter().collect();
+        for (id, name) in [
+            (65, "Thiên Vương đảo sơn động"), (66, "Đáy Động Đình hồ tầng 1"),
+            (67, "Đáy Động Đình hồ tầng 2"), (68, "Thanh Loa đảo"),
+            (69, "Thanh Loa đảo sơn động"), (70, "Vũ Lăng sơn"),
+            (71, "Bạch Thủy động"), (73, "Phục Lưu động"), (74, "Miêu Lĩnh"), (77, "Yến Tử động"),
+        ] {
+            world_names.entry(id).or_insert_with(|| name.to_string());
+        }
         let mut world_spawns = HashMap::new();
         let mut indoor_worlds = HashSet::new();
         for m in maps {
@@ -652,7 +660,7 @@ impl QuestGuideIndex {
         }
 
         let datau_tables = DatauTables::load(root);
-        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&map_names.pairs());
+        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&world_names.iter().map(|(&id, name)| (id, name.clone())).collect::<Vec<_>>());
         Self {
             by_script,
             all_by_script,
@@ -1514,28 +1522,30 @@ impl QuestGuideIndex {
         stats: &CharacterStats,
     ) -> (String, String) {
         let step = stats.tasks.get(&3).copied().unwrap_or(0) - tier_lv * 256;
-        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0) >= 1;
+        let count = |id: &str| id.parse::<u16>().map(|id| stats.quest_item_count(id)).unwrap_or(0);
+        let has = |id: &str| count(id) > 0;
         let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
 
         match tier_lv {
-            10 if has("91") => back("nộp Kê Huyết Thạch"),
+            10 if count("91") >= 3 => back("nộp Kê Huyết Thạch"),
             10 => (
                 self.target_or_fallback(cur_world, 
                     "Thiên Vương Đảo Sơn Động",
                     r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_dao_son_dong\npc\twenemy01\twenemy01.lua",
                     "Thiên Vương Đảo Sơn Động",
                 ),
-                "Vào sơn động trên Thiên Vương Đảo đánh quái tìm Kê Huyết Thạch (0/1).".into(),
+                format!("Vào sơn động trên Thiên Vương Đảo đánh quái tìm Kê Huyết Thạch ({}/3).", count("91")),
             ),
             20 if has("92") => back("báo tin và nộp vật phẩm nhiệm vụ"),
-            20 => (
-                self.target_or_fallback(cur_world, 
-                    "Bạch Thủy Động",
-                    r"\script\luong_ho_khu\vu_lang_son\bach_thuy_dong_me_cung\npc\twenemy02_1\twenemy02_1.lua",
-                    "Bạch Thủy Động (Vũ Lăng Sơn)",
-                ),
-                "Đến Bạch Thủy Động (Vũ Lăng Sơn) đánh quái lấy vật phẩm nhiệm vụ (0/1).".into(),
-            ),
+            20 => {
+                let bits = stats.task_temps.get(&10).copied().unwrap_or(0);
+                let next = (1..=3).find(|n| bits & (1 << (n - 1)) == 0).unwrap_or(1);
+                let script = format!(r"\script\luong_ho_khu\vu_lang_son\bach_thuy_dong_me_cung\npc\twenemy02_{next}\twenemy02_{next}.lua");
+                (
+                    self.target_or_fallback(cur_world, "Bạch Thủy Động", &script, "Bạch Thủy Động (Vũ Lăng Sơn)"),
+                    format!("Đánh 3 boss Bạch Thủy Động ({}/3).", (bits & 7).count_ones()),
+                )
+            }
             30 if has("145") => back("giao Thiên Vương Lệnh"),
             30 => (
                 self.target_or_fallback(cur_world, 
@@ -1547,6 +1557,12 @@ impl QuestGuideIndex {
                     .into(),
             ),
             40 if has("93") && has("94") => back("giao vảy thằn lằn lửa và rùa Lục Mão"),
+            40 if step < 50 => (
+                self.npc_or_fallback(cur_world,
+                    r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_duoc_diem_lao_ban_doi_thoai.lua",
+                    "Ngô Thần Y", 53, "Ngô Thần Y — Ba Lăng Huyện"),
+                "Gặp Ngô Thần Y hỏi chuyện vảy thằn lằn và rùa Lục Mão.".into(),
+            ),
             40 if !has("93") => (
                 self.target_or_fallback(cur_world, 
                     "Phục Lưu Động (Thằn lằn lửa)",
@@ -1556,46 +1572,27 @@ impl QuestGuideIndex {
                 "Vào Phục Lưu Động (Vũ Lăng Sơn) đánh thằn lằn lửa lấy vảy (0/1).".into(),
             ),
             40 if has("150") => (
-                self.npc_or_fallback(
-                    cur_world,
-                    r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc08\twnpc08.lua",
-                    "Điếu Ngư Ông",
-                    59,
-                    "Điếu Ngư Ông — Thiên Vương Đảo",
-                ),
-                "Đem giun đất giao cho Điếu Ngư Ông tại Thiên Vương Đảo đổi rùa Lục Mão.".into(),
+                self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc08\twnpc08.lua", "Điếu Ngư Ông", 59, "Điếu Ngư Ông — Thiên Vương Đảo"),
+                "Giao giun đất đổi rùa Lục Mão.".into(),
             ),
             40 if has("149") => (
-                self.npc_or_fallback(
-                    cur_world,
-                    r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc07\twnpc07.lua",
-                    "Thủy Sinh",
-                    59,
-                    "Thủy Sinh — Thiên Vương Đảo",
-                ),
-                "Đem trứng giao cho Thủy Sinh tại Thiên Vương Đảo đổi giun đất.".into(),
+                self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc07\twnpc07.lua", "Thủy Sinh", 59, "Thủy Sinh — Thiên Vương Đảo"),
+                "Giao trứng đổi giun đất.".into(),
             ),
             40 if has("148") => (
-                self.npc_or_fallback(
-                    cur_world,
-                    r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc06\twnpc06.lua",
-                    "Hà Tẩu",
-                    59,
-                    "Hà Tẩu — Thiên Vương Đảo",
-                ),
-                "Đem hạt sen giao cho Hà Tẩu tại Thiên Vương Đảo đổi trứng.".into(),
+                self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc06\twnpc06.lua", "Hà Tẩu", 59, "Hà Tẩu — Thiên Vương Đảo"),
+                "Giao hạt sen đổi trứng.".into(),
             ),
-            40 => (
-                self.npc_or_fallback(
-                    cur_world,
-                    r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua",
-                    "Tiệm Tạp Hóa Ba Lăng Huyện",
-                    53,
-                    "Tiệm Tạp Hóa — Ba Lăng Huyện",
-                ),
-                "Hỏi tiệm thuốc rồi mua hạt sen tại Tiệm Tạp Hóa Ba Lăng Huyện để đổi rùa Lục Mão."
-                    .into(),
-            ),
+            40 => {
+                let stage = stats.tasks.get(&14).copied().unwrap_or(0);
+                let (script, name, desc) = match stage {
+                    0 | 9 | 10 => (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc08\twnpc08.lua", "Điếu Ngư Ông", "Hỏi Điếu Ngư Ông cách đổi rùa Lục Mão."),
+                    1 | 7 => (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc07\twnpc07.lua", "Thủy Sinh", "Gặp Thủy Sinh đổi trứng lấy giun đất."),
+                    3 => (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc06\twnpc06.lua", "Hà Tẩu", "Gặp Hà Tẩu đổi hạt sen lấy trứng."),
+                    _ => (r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua", "Tiệm Tạp Hóa", "Hỏi tiệm thuốc rồi mua hạt sen ở Ba Lăng Huyện."),
+                };
+                (self.npc_or_fallback(cur_world, script, name, 59, name), desc.into())
+            }
             50 if has("95") => back("giao Đá Ngũ Sắc"),
             50 => (
                 self.target_or_fallback(cur_world, 
@@ -1623,12 +1620,10 @@ impl QuestGuideIndex {
                 "Đã có chìa khóa! Mở rương báu phía bắc hồ trên Thanh Loa Đảo.".into(),
             ),
             _ => (
-                self.target_or_fallback(cur_world, 
-                    "Thanh Loa Đảo",
-                    r"\script\luong_ho_khu\thien_vuong_bang\thanh_loa_dao\npc\twenemy06_1\twenemy06_1.lua",
-                    "Thanh Loa Đảo",
-                ),
-                "Lên Thanh Loa Đảo đánh quái tìm chìa khóa mở rương báu (0/1).".into(),
+                self.npc_or_fallback(cur_world,
+                    r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\thien_vuong_bang_ma_dau_bang_chung_doi_thoai.lua",
+                    "Bến thuyền Thanh Loa Đảo", 59, "Bến thuyền — Thiên Vương Đảo"),
+                "Lên thuyền tới Thanh Loa Đảo, đánh quái tìm chìa khóa mở rương.".into(),
             ),
         }
     }
@@ -3172,6 +3167,129 @@ impl QuestGuideIndex {
         }
     }
 
+    fn push_tianwang_side_quests(&self, cur_world: i32, stats: &CharacterStats, entries: &mut Vec<QuestEntry>) {
+        let task = |id| stats.tasks.get(&id).copied().unwrap_or(0);
+        let at = |script, name, world, fallback| self.npc_or_fallback(cur_world, script, name, world, fallback);
+        let master = || {
+            at(
+                r"\script\luong_ho_khu\thien_vuong_bang\tam_cung\npc\twnpc10\twnpc10.lua",
+                "Dương Anh",
+                62,
+                "Dương Anh — Tẩm Cung",
+            )
+        };
+        let ton = || {
+            at(
+                r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc01\twnpc01.lua",
+                "Tôn Đạo Lĩnh",
+                59,
+                "Tôn Đạo Lĩnh — Thiên Vương Đảo",
+            )
+        };
+        let wine = || {
+            at(
+                r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tuu_diem_lao_ban_doi_thoai.lua",
+                "Chủ quán rượu",
+                53,
+                "Chủ quán rượu — Ba Lăng Huyện",
+            )
+        };
+        let he = || {
+            at(
+                r"\script\tay_nam_nam_khu\thuy_yen_mon\bach_hoa_dinh\npc\lo_nhan_ha_mo_tuyet.lua",
+                "Hà Mộ Tuyết",
+                155,
+                "Hà Mộ Tuyết — Bách Hoa Sảnh",
+            )
+        };
+        let yang = || {
+            at(
+                r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc03\twnpc03.lua",
+                "Dương Hồ",
+                59,
+                "Dương Hồ — Thiên Vương Đảo",
+            )
+        };
+        let zhang = || {
+            at(
+                r"\script\giang_nam_khu\lam_an\lam_an\npc\lo_nhan_truong_tieu_tuyen.lua",
+                "Trương Tiểu Tuyền",
+                176,
+                "Trương Tiểu Tuyền — Lâm An",
+            )
+        };
+        let qiu = || {
+            at(
+                r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_khau_anh.lua",
+                "Khâu Anh",
+                131,
+                "Khâu Anh — Côn Lôn Sơn",
+            )
+        };
+        let mut push = |status, title: &str, location: String, desc: &str| {
+            entries.push(QuestEntry { status, title: title.into(), location, desc: desc.into() });
+        };
+        let registered = task(38) & 255;
+        match registered {
+            20 => push("active", "Ký danh đệ tử Thiên Vương", wine(), "Gặp chủ quán rượu Ba Lăng Huyện."),
+            40 => push(
+                "active",
+                "Ký danh đệ tử Thiên Vương",
+                self.world_label(70),
+                "Hái ba vị thuốc ở Vũ Lăng Sơn rồi giao chủ quán rượu.",
+            ),
+            60 => {
+                let desc = if stats.timer_task_id == 1 {
+                    format!(
+                        "Chờ đủ một giờ rồi hỏi chủ quán rượu. Còn {} giây.",
+                        (stats.timer_rest_frames as u64).div_ceil(18)
+                    )
+                } else {
+                    "Hỏi chủ quán rượu để kiểm tra thời gian ký danh.".into()
+                };
+                push("active", "Ký danh đệ tử Thiên Vương", wine(), &desc);
+            }
+            80 => {
+                let loc = if stats.quest_item_count(90) > 0 { ton() } else { wine() };
+                push("active", "Ký danh đệ tử Thiên Vương", loc, "Nhận Bồng Lai Xuân ở Ba Lăng rồi giao Tôn Đạo Lĩnh.");
+            }
+            _ => {}
+        }
+        let sect = task(3);
+        if stats.camp == 4 && stats.last_faction == 1 {
+            if sect == 70 * 256 && stats.level >= 60 {
+                push(
+                    "ready",
+                    "Trùng phản Thiên Vương",
+                    master(),
+                    "Gặp Dương Anh xin trở lại môn phái, cần 50.000 lượng.",
+                );
+            } else if sect == 70 * 256 + 20 {
+                push("active", "Trùng phản Thiên Vương", master(), "Giao 50.000 lượng cho Dương Anh.");
+            }
+        }
+        let title = "Nhiệm vụ Thiên Vương cấp 90";
+        match task(121) {
+            0..=9 if stats.level >= 90 && (sect == 70 * 256 || registered == 127) => {
+                if stats.faction == "tianwang" {
+                    push("locked", title, master(), "Xin hạ sơn trước khi nhận nhiệm vụ.");
+                } else if registered != 127 {
+                    push("locked", title, ton(), "Cần ký danh đệ tử Thiên Vương trước.");
+                } else if stats.repute() < 240 {
+                    push("locked", title, zhang(), "Cần danh vọng cấp 5 (240 điểm).");
+                } else {
+                    push("ready", title, zhang(), "Gặp Trương Tiểu Tuyền nhận nhiệm vụ.");
+                }
+            }
+            10 => push("active", title, he(), "Giao kéo cho Hà Mộ Tuyết nhận búi tóc."),
+            20 => push("active", title, yang(), "Gặp Dương Hồ giao búi tóc."),
+            30 => push("active", title, he(), "Gặp Hà Mộ Tuyết nhận khăn thêu."),
+            40 => push("active", title, qiu(), "Giao khăn thêu cho Khâu Anh."),
+            50 => push("active", title, yang(), "Gặp Dương Hồ nhận thưởng."),
+            _ => {}
+        }
+    }
+
     pub fn build_entries(&self, cur_world: i32, stats: &CharacterStats) -> Vec<QuestEntry> {
         let mut entries = Vec::new();
 
@@ -3901,7 +4019,7 @@ impl QuestGuideIndex {
                 };
                 let in_progress = val > tier_lv * 256;
                 // `lo_nhan_xuan_huong_ba_ba.lua` and `wdnpc02.lua` give the graduation quest at level 50.
-                let need_lv = if matches!(line.id, "cuiyan" | "wudang") { tier_lv.min(50) } else { tier_lv };
+                let need_lv = if matches!(line.id, "cuiyan" | "wudang" | "tianwang") { tier_lv.min(50) } else { tier_lv };
                 if let Some(tier) = line.tiers.iter().find(|t| t.level == tier_lv) {
                     let key = norm_script(tier.script);
                     let return_loc = self
@@ -3940,6 +4058,7 @@ impl QuestGuideIndex {
 
         self.push_cuiyan_side_quests(cur_world, stats, &mut entries);
         self.push_wudang_side_quests(cur_world, stats, &mut entries);
+        self.push_tianwang_side_quests(cur_world, stats, &mut entries);
 
         entries
     }
@@ -4157,7 +4276,7 @@ pub fn is_shenxingfu_forbidden_world(world_id: i32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::combat::{build_npcs, NpcTemplateTable};
     use crate::player::PlayerTables;
@@ -4185,7 +4304,7 @@ mod tests {
     }
     use crate::world::load_worlds;
 
-    fn build_index_for_worlds(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
+    pub(crate) fn build_index_for_worlds(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let root = DataRoot::open(path).ok()?;
         let tables = PlayerTables::load(&root);
