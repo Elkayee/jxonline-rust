@@ -1910,4 +1910,18 @@ Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng b�
 | Khóa `skill_attackradiu` trong `skills.txt` (`105`, `119`) | `KSkill::ParseString2MagicAttrib` (`0x08102a70`) | Tra bảng `g_mapMagicName` bằng so khớp chính xác chuỗi; binary gốc chỉ có `"skill_attackradius"`, **không** có `"skill_attackradiu"`. Do đó giữ nguyên server bỏ qua `"skill_attackradiu"` (dùng `AttackRadius` tĩnh `300`/`240`) để khớp 100% `jx_linux_y`. |
 | Không có fallback hồi máu giả trong `cast` (`#306`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Bỏ nhánh hardcode skill hậu SHXT `712` và nhánh fallback hồi `10%` sinh lực + đầy thể lực trong `commands.rs` khi buff không có thuộc tính Lua hoặc bị từ chối ghi đè cấp thấp hơn. |
 
+---
+
+## Phần 35 - Đường buff chủ động và thi triển lên đồng đội `cast <skill_id> @<player_id>` (`#306`, `#320`, `#335`, `#338`)
+
+Đối chiếu trực tiếp `re/dump/src/KSkill.c` và `re/dump/src/KNpcSet.c` từ `re/dump/jx_linux_y`:
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & triển khai Rust |
+|---|---|---|
+| Kiểm tra mục tiêu, quan hệ, tầm, vũ khí/ngựa | `KSkill::CanCastSkill` (`0x08101010`), `KNpcSet::GetRelation` (`0x080b63d0`) | Khi có mục tiêu thực thể (`nParam1 == -1`, `cast <skill_id> @<player_id>`): tra `pk::relation` (`Self`/`Ally`/`Enemy`/`None`) qua `SkillDef::check_target`, chặn `is_aura`/chết/khác map, kiểm tra tầm `GetDistance <= GetAttackRadius()` khi `checks_cast_range(true)`, và từ chối trước khi trừ tài nguyên hay ghi timer hồi chiêu. |
+| Buff đơn mục tiêu (`SkillStyle == 2`: `124`, `178`, `273`, `130`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Không phóng đạn và **không** lan theo vùng: `nParam1 != -1` ép `nParam2 = nLauncher` (chỉ bản thân); `nParam1 == -1` chỉ áp `SetStateSkillEffect` lên duy nhất mục tiêu `nParam2` (`relation_self` hoặc `relation_ally`). Không ghi đè bonus khi buff cấp thấp hơn bị từ chối. |
+| Buff/hồi máu dạng đạn vùng (`SkillStyle == 0`: `15`, `93`, `171`, `173`) | `KSkill::CastMissles` (`0x081039e0`: `SKILL_MF_AtTarget` / `SKILL_MF_Circle`), `KMissle::ProcessCollision` (`0x0808c950`), `KMissle::ProcessDamage` (`0x0808c720`) | `15` (`MisslesForm=3`, đạn `76`, `DmgRange=10` ô) luôn lấy tâm ở người đánh; `93` (đạn `5`, `DmgRange=5` ô), `171` (đạn `19`, `DmgRange=3` ô), `173` (đạn `20`, `DmgRange=3` ô) có `MisslesForm=6` (`SKILL_MF_AtTarget`) nên lấy tâm ở mục tiêu `@<player_id>` (hoặc người đánh nếu không chỉ định) và áp dụng theo hình tròn ô `in_missile_damage_cells` cho đồng minh (`pk::relation == Ally`). |
+| Thuộc tính sát thương vũ khí & băng sát ngoại công | `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`), `KNpcAttribModify::AddColdDamageV` (`0x080ae930`) | `16`/`273` dùng `param3 = 6` (mọi vũ khí & tay không), `124` dùng `param3 = 2` (chỉ bổng), `178` dùng `param3 = 1` (chỉ đao); đổi vũ khí trong lúc đang có buff tự động tính lại qua `recalc_equip_bonuses`. |
+
+
 
