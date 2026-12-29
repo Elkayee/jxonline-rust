@@ -933,6 +933,9 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 if r.is_simbot || r.team_id == 0 {
                     return None;
                 }
+                if r.stats.disabled_team || !r.stats.allow_create_team {
+                    return None;
+                }
                 if !orders_for_owner(acct).follow {
                     return None;
                 }
@@ -947,11 +950,12 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                     return None;
                 }
                 let r = a.role.as_ref()?;
-                if r.team_id == 0 {
+                if r.team_id == 0 || r.stats.is_dead() {
                     return None;
                 }
                 let &(lw, lx, ly) = leaders.get(&r.team_id)?;
-                if r.world != lw {
+                let dist = crate::combat::scene_dist(r.x, r.y, lx, ly);
+                if r.world != lw || dist > 1500.0 {
                     Some((k.clone(), r.world, lw, lx + 64, ly))
                 } else {
                     None
@@ -959,9 +963,6 @@ pub fn sync_custom_companions_to_leader(world: &World) {
             })
             .collect()
     };
-    if moves.is_empty() {
-        return;
-    }
     for (key, old_world, new_world, nx, ny) in moves {
         let hash = crate::team::fnv1a(&key);
         {
@@ -973,7 +974,29 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
             }
         }
-        crate::listen::push_to_world_others(world, &key, old_world, &format!("pleave {hash}\n"));
+        if old_world != new_world {
+            crate::listen::push_to_world_others(world, &key, old_world, &format!("pleave {hash}\n"));
+        }
+    }
+    // Full heal and repair equipped gear when a living companion is in town (fight_state == 0).
+    let mut accounts = world.accounts.lock().expect("accounts");
+    for (k, a) in accounts.iter_mut() {
+        let Some(id) = parse_bot_id(k) else { continue };
+        if !custom_ids.contains(&id) {
+            continue;
+        }
+        let Some(bot) = a.role.as_mut() else { continue };
+        if bot.team_id == 0 || bot.stats.is_dead() || bot.stats.fight_state != 0 {
+            continue;
+        }
+        bot.stats.life = bot.stats.life_max;
+        bot.stats.mana = bot.stats.mana_max;
+        bot.stats.stamina = bot.stats.stamina_max;
+        for item in bot.stats.equipped.iter_mut().flatten() {
+            if item.max_durability > 0 && item.durability >= 0 && item.durability < item.max_durability {
+                item.durability = item.max_durability;
+            }
+        }
     }
 }
 
@@ -1348,5 +1371,118 @@ mod tests {
         assert!(attack.contains("companion_order follow attack"), "{attack}");
         assert!(orders_for_owner("player_ord").attack);
         assert!(cmd_order(&world, "player_ord", &["bogus"]).starts_with("fail "));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn sync_follows_cross_map_far_distance_respects_restrictions_and_heals_in_town() {
+        let world = test_world();
+        let starter_data = jx_role::starter_role_data("player1", "Leader", 0, 0, world.spawn_world);
+        let mut leader = Role::from_role_data(
+            &starter_data,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        leader.stats.camp = 1;
+        leader.stats.cur_camp = 1;
+        leader.stats.faction = "wudang".into();
+        leader.stats.lead_level = 50;
+        world.accounts.lock().unwrap().insert(
+            "player1".into(),
+            Account { password: String::new(), role: Some(leader), active_session: Some(1) },
+        );
+        let out = cmd_recruit(&world, "player1", &["wudang", "60"]);
+        assert!(out.contains("ok simbot_recruit 1"), "{out}");
+        let key = format!("{BOT_ACCOUNT_PREFIX}1");
+
+        // 1. Cross-map follow.
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.world = 78;
+            leader.x = 50_000;
+            leader.y = 100_000;
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert_eq!(bot.world, 78);
+            assert!(crate::combat::scene_dist(bot.x, bot.y, 50_000, 100_000) <= 280.0);
+        }
+
+        // 2. Same-map > 1500px teleport.
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.x = 52_000;
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert!(crate::combat::scene_dist(bot.x, bot.y, 52_000, 100_000) <= 280.0);
+        }
+
+        // 3. Respects disabled_team / !allow_create_team on leader's map.
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.world = 99;
+            leader.stats.disabled_team = true;
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert_eq!(bot.world, 78, "bot must wait outside team-disabled map");
+        }
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.stats.disabled_team = false;
+            leader.stats.allow_create_team = true;
+        }
+
+        // 4. Dead bot stays in town until recalled (does not teleport to leader).
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get_mut(&key).unwrap().role.as_mut().unwrap();
+            bot.stats.life = 0;
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert_eq!(bot.world, 78, "dead bot must not teleport");
+        }
+
+        // 5. Full heal & durability repair in town (fight_state == 0).
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get_mut(&key).unwrap().role.as_mut().unwrap();
+            bot.stats.life = 10;
+            bot.stats.mana = 5;
+            bot.stats.stamina = 1;
+            bot.stats.fight_state = 0;
+            if let Some(it) = bot.stats.equipped.iter_mut().flatten().find(|i| i.max_durability > 0) {
+                it.durability = 1;
+            }
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert_eq!(bot.stats.life, bot.stats.life_max);
+            assert_eq!(bot.stats.mana, bot.stats.mana_max);
+            assert_eq!(bot.stats.stamina, bot.stats.stamina_max);
+            for it in bot.stats.equipped.iter().flatten() {
+                if it.max_durability > 0 {
+                    assert_eq!(it.durability, it.max_durability);
+                }
+            }
+        }
     }
 }

@@ -728,6 +728,9 @@ impl Life {
                 }
             }
         }
+        if me.bot.archetype == "custom" {
+            return Act::Pass;
+        }
         let gear = gear::gear_key(s, skill);
         if mind.gear_seen != gear {
             mind.gear_seen = gear;
@@ -828,6 +831,9 @@ impl Life {
     }
 
     fn pick_up(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.bot.archetype == "custom" {
+            return Act::Pass;
+        }
         let (map, x, y) = me.at();
         let near = scene
             .ground
@@ -909,8 +915,11 @@ impl Life {
             else if me.role.team_id != 0 && owner.is_some_and(|o| scene.teams.get(o) == Some(&me.role.team_id)) { 1 }
             else { 2 }
         };
+        let is_custom = me.bot.archetype == "custom";
         self.herd
             .on_map(map, scene.npcs)
+            // Companion bots only attack monsters engaged with their team (never neutral).
+            .filter(|(_, n)| !is_custom || party_priority(n) < 2)
             // Alone, a player leaves Hoàng Kim bosses.
             .filter(|(_, n)| (n.elite < 2 || party_priority(n) < 2 || !self.quests.hunt_scripts(id).is_empty()) && may_attack(scene, me, n) && within_party_area(scene, me, n))
             .filter(|(_, n)| self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))
