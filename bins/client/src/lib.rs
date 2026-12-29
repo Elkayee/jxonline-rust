@@ -15,6 +15,7 @@ mod nearby_ui;
 mod cursor;
 mod dialog_ui;
 mod esc_menu;
+mod follow;
 mod team_ui;
 mod tong_ui;
 mod files;
@@ -185,6 +186,7 @@ impl JumpMotion {
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
 pub(crate) struct Player {
+    follow: follow::Follow,
     pub(crate) pos: Vec2,
     pub(crate) target: Option<Vec2>,
     path: VecDeque<Vec2>,
@@ -233,6 +235,7 @@ pub(crate) struct Player {
 impl Player {
     pub(crate) fn test_at(pos: Vec2) -> Self {
         Self {
+            follow: follow::Follow::default(),
             pos,
             target: None,
             path: VecDeque::new(),
@@ -2371,6 +2374,7 @@ fn enter_game(
             Transform::from_xyz(cam_x, cam_y, world::depth(y as f32 / 2.0) + 0.0001),
             Visibility::Visible,
             Player {
+                follow: follow::Follow::default(),
                 pos: Vec2::new(x as f32, y as f32),
                 target: std::env::var_os("JX_MOVE_TEST").map(|_| Vec2::new(x as f32 + 320.0, y as f32 + 240.0)),
                 path: VecDeque::new(),
@@ -2487,7 +2491,8 @@ fn handle_warp(
     let (cam_x, cam_y) = snap_world_xy(x as f32, y as f32);
     if let Ok((mut p, mut pt)) = q.player.single_mut() {
         let prev_pos = p.pos;
-        let old_goal = p.path_goal;
+        let was_following = p.follow.cancel();
+        let old_goal = if was_following { None } else { p.path_goal };
         p.pos = new_pos;
         p.target = None;
         p.path.clear();
@@ -3084,8 +3089,48 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
+    // Manual world actions take control back from follow mode.
+    let manual = (!ui_pointer.pointer_over_ui
+        && (mouse.just_pressed(MouseButton::Left) || mouse.just_pressed(MouseButton::Right)))
+        || actions.cast_skill.is_some()
+        || actions.trigger_jump
+        || actions.toggle_sit
+        || nav.minimap_state.pending_move_target.is_some()
+        || nav.minimap_state.pending_move_coord.is_some()
+        || (keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::ArrowDown)
+            || keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::ArrowRight)
+            || keys.just_pressed(KeyCode::Space)
+        || (!nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard()
+            && (hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)
+                || keys.just_pressed(KeyCode::KeyW) || keys.just_pressed(KeyCode::KeyA)
+                || keys.just_pressed(KeyCode::KeyS) || keys.just_pressed(KeyCode::KeyD))));
+    if manual && p.follow.cancel() {
+        p.target = None;
+        p.path.clear();
+        p.path_goal = None;
+        p.last_click_cell = None;
+        nav.path_grid.cancel_path_task();
+    }
+    if let Some(id) = nav.team.follow_request.take() {
+        if nav.remote.positions.contains_key(&id) && !nav.remote.dead.contains(&id) {
+            p.follow.start(id);
+            p.attack_target = None;
+            p.pvp_target = None;
+            p.talk_target = None;
+            p.pickup_target = None;
+            p.obj_target = None;
+            p.target = None;
+            p.path.clear();
+            p.path_goal = None;
+            p.last_click_cell = None;
+            p.sitting = false;
+            nav.path_grid.cancel_path_task();
+        }
+    }
+
     if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open || nav.shop.open || nav.dialog.open {
         f.hold_walking = false;
+        p.follow.cancel();
         p.moving = false;
         p.sitting = false;
         p.target = None;
@@ -4436,6 +4481,34 @@ fn walk(
                 if ok {
                     delta = step_along_target(&mut p, cur_speed, dt);
                 }
+            }
+        } else if let Some(id) = p.follow.target() {
+            let target_pos = nav.remote.positions.get(&id).copied();
+            let dead = nav.remote.dead.contains(&id);
+            let pos = p.pos;
+            if let Some(goal) = p.follow.goal(pos, target_pos, dead) {
+                if nav.path_grid.map.scene_line_clear(pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(goal - pos, cur_speed, dt);
+                } else {
+                    let cell = pathfind::scene_to_cell(goal);
+                    if p.hold_replan_cd <= 0.0
+                        && ((p.target.is_none() && p.path.is_empty()) || p.last_click_cell != Some(cell))
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(cell);
+                        p.path_retries = 0;
+                        plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
+                    }
+                    delta = step_along_target(&mut p, cur_speed, dt);
+                }
+            } else {
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
             }
         } else if p.target.is_some() {
             delta = step_along_target(&mut p, cur_speed, dt);
