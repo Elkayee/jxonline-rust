@@ -1406,6 +1406,7 @@ mod auto;
 mod buffs;
 mod cuiyan;
 mod emei;
+mod five_sects;
 mod kunlun_curses;
 mod kunlun_zones;
 mod late_maps;
