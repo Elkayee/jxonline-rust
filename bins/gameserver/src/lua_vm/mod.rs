@@ -438,6 +438,8 @@ pub struct ScriptOutcome {
     pub player_events: Vec<(i32, String)>,
     /// `(title, prompt, callback)` for `GiveItemUI`.
     pub give_item_ui: Option<(String, String, String)>,
+    /// `(callback, min, max, title)` for `AskClientForNumber` (`0x08138c50`).
+    pub ask_number: Option<(String, i32, i32, String)>,
     /// Mini-map object sync markers `(obj_id, world, x, y, label)`.
     pub minimap_objs: Vec<(i32, i32, i32, i32, String)>,
     /// Optional integer return value from calling a Lua function (e.g. `PickUp` returning `0`).

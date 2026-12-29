@@ -178,6 +178,7 @@ fn execute_magic_script_item(
             outcome,
             role,
             &world.player_tables,
+            &world.root,
             &world.modules,
             &world.item_catalog,
             &world.next_uid,
@@ -501,11 +502,13 @@ pub(super) fn emit_datau_lines(role: &Role, open_ui: bool, out: &mut String) {
     out.push_str(&format!("datau {streak} {course} {links} {loops} {cancels} {ready}\n"));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_script_outcome(
     script: String,
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
+    root: &Mutex<DataRoot>,
     modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
@@ -516,6 +519,7 @@ pub(super) fn emit_script_outcome(
         outcome,
         role,
         tables,
+        root,
         modules,
         item_catalog,
         next_uid,
@@ -653,6 +657,7 @@ fn emit_script_outcome_inner(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
+    root: &Mutex<DataRoot>,
     modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
@@ -696,6 +701,21 @@ fn emit_script_outcome_inner(
     }
     if inv_changed {
         out.push_str(&role.stats.inv_lines());
+    }
+    if outcome.skills_changed {
+        if let Some((aura_sid, old_lv)) = role.active_aura {
+            let new_lv = role.stats.effective_skill_level(aura_sid, tables);
+            if new_lv <= 0 {
+                role.active_aura = None;
+                role.stats.aura_bonuses.retain(|(id, _)| *id != aura_sid);
+                role.stats.skill_states.retain(|st| st.skill_id != aura_sid);
+                role.stats.recalc_equip_bonuses(tables);
+                out.push_str("aura 0\n");
+            } else if new_lv != old_lv {
+                role.active_aura = Some((aura_sid, new_lv));
+            }
+        }
+        let _ = role.stats.refresh_passives(tables, || root.lock().expect("root"));
     }
     out.push_str(&role.stats.stat_line(tables));
     role.stat_dirty = false;
@@ -748,6 +768,19 @@ fn emit_script_outcome_inner(
             clean_line(title),
             clean_line(prompt),
             clean_line(cb)
+        ));
+    } else if let Some((cb, min, max, title)) = &outcome.ask_number {
+        role.dialog = Some(ActiveDialog::AskNumber {
+            script: script.clone(),
+            callback: cb.clone(),
+            min: *min,
+            max: *max,
+        });
+        out.push_str(&format!(
+            "ask_number {}|{}|{}\n",
+            min,
+            max,
+            clean_line(title)
         ));
     } else {
         match outcome.dialog {
@@ -848,6 +881,7 @@ pub(super) fn apply_other_script_players_locked(
             u.outcome,
             role,
             &world.player_tables,
+            &world.root,
             &world.modules,
             &world.item_catalog,
             &world.next_uid,
@@ -1525,6 +1559,7 @@ pub(super) fn run_mission_player_hook(
                 out.clone(),
                 role,
                 &world.player_tables,
+                &world.root,
                 &world.modules,
                 &world.item_catalog,
                 &world.next_uid,
@@ -3372,6 +3407,7 @@ fn run_enter_script(world: &World, acct_name: &str) {
             outcome,
             role,
             &world.player_tables,
+            &world.root,
             &world.modules,
             &world.item_catalog,
             &world.next_uid,
@@ -5180,6 +5216,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
+                    &world.root,
                     &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
@@ -5246,6 +5283,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
+                    &world.root,
                     &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
@@ -5281,7 +5319,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
-                    None | Some(ActiveDialog::GiveItem { .. }) => {
+                    None | Some(ActiveDialog::GiveItem { .. }) | Some(ActiveDialog::AskNumber { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
                     }
                     Some(ActiveDialog::Module(dialog)) => {
@@ -5357,6 +5395,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
+                    &world.root,
                     &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
@@ -7928,6 +7967,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
+                    &world.root,
                     &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
@@ -7954,6 +7994,67 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.dialog = None;
             }
             "dlg_close\nok dlg_give_cancel\n".to_string()
+        }
+        "asknum" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(val) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
+                return "fail asknum <value>\n".to_string();
+            };
+            let (script, callback) = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let Some(ActiveDialog::AskNumber { script, callback, min, max }) = role.dialog.take() else {
+                    return "fail no_ask_number\n".to_string();
+                };
+                if val < min || val > max {
+                    role.dialog = Some(ActiveDialog::AskNumber { script, callback, min, max });
+                    return "fail out_of_range\n".to_string();
+                }
+                (script, callback)
+            };
+            let (outcome, snap) = match run_role_script_arg(world, &name, &script, &callback, i64::from(val)) {
+                Ok(r) => r,
+                Err(e) => return format!("fail lua {}\n", clean_line(&e)),
+            };
+            let (out, other_deliveries) = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let prev_world = role.world;
+                let prev_fight = role.stats.fight_state;
+                role.world = snap.world;
+                role.x = snap.x;
+                role.y = snap.y;
+                role.stats = snap.stats;
+                let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+                let mut out = String::new();
+                emit_script_outcome(
+                    script.clone(),
+                    outcome,
+                    role,
+                    &world.player_tables,
+                    &world.root,
+                    &world.modules,
+                    &world.item_catalog,
+                    &world.next_uid,
+                    &mut out,
+                );
+                out.push_str("ok asknum\n");
+                if prev_world != role.world {
+                    world.modules.on_map_change(world, &mut accounts, &name);
+                }
+                let deliveries =
+                    apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+                (out, deliveries)
+            };
+            deliver_other_script_players(world, other_deliveries);
+            save_account_snapshot(world, &name);
+            out
         }
         "chat_filter" => {
             let Some(name) = account.clone() else {

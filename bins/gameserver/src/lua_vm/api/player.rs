@@ -692,26 +692,32 @@ lua_cb!(cb_add_magic_point, |ctx, lib, l| {
 });
 
 lua_cb!(cb_rollback_skill, |ctx, lib, l| {
-    // Mirrors `KSkillList::ClearSkillLevel(true)` (`KSkillList.cpp:574`):
-    // reset non-physical skill levels to 0 while keeping every learned skill entry
-    // so the player can re-allocate points without re-learning from the sect master.
+    // Mirrors `LuaRollBackSkills` (`0x0812bff0`) -> `KSkillList::ClearSkillLevel` (`0x080fdbc0`):
+    // resets learned skills to level 0 EXCEPT `IsWeaponSkill()` (`vptr[0x14]`) and
+    // `IsExpSkill()` (`vptr[0x9]`, e.g. 9x skills), preserving learned entries & 9x exp.
+    let tables = ctx.tables;
     let Some(slot) = ctx.cur_slot_mut(l) else {
         (lib.pushinteger)(l, 0);
         return 1;
     };
-    let refunded = slot.view.stats.reset_skill_levels();
+    let refunded = slot.view.stats.reset_skill_levels(tables);
     slot.outcome.skills_changed = true;
     (lib.pushinteger)(l, refunded as i64);
     1
 });
 
 lua_cb!(cb_clear_magic_point, |ctx, _lib, l| {
+    let tables = ctx.tables;
     let Some(slot) = ctx.cur_slot_mut(l) else {
         return 0;
     };
     let mut refunded: i32 = 0;
     for s in &mut slot.view.stats.skills {
-        if !matches!(s.id, 1 | 2 | 53 | 210 | 400) {
+        let skip = matches!(s.id, 1 | 2 | 53 | 210 | 400)
+            || tables
+                .skill_def(s.id)
+                .is_some_and(|d| d.weapon_skill || d.is_exp_skill);
+        if !skip {
             refunded = refunded.saturating_add(s.level.max(0));
             s.level = 0;
         }

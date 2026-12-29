@@ -407,8 +407,35 @@ lua_cb!(cb_consume_item, |ctx, lib, l| {
     1
 });
 
-lua_cb!(cb_ask_client_for_number, |ctx, _lib, l| {
+// `LuaAskClientForNumber(szCallback, nMin, nMax, szTitle)` (`0x08138c50`):
+// requires 4 arguments; stores callback + bounds in `outcome.ask_number` for `asknum <val>`
+// and also sends an F3 hint message for clients without a dedicated numeric-input dialog.
+lua_cb!(cb_ask_client_for_number, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    let cb = if top >= 1 {
+        read_str(lib, l, 1).unwrap_or_default().trim().to_string()
+    } else {
+        String::new()
+    };
+    let min = if top >= 2 {
+        (lib.tonumberx)(l, 2, ptr::null_mut()) as i32
+    } else {
+        0
+    };
+    let max = if top >= 3 {
+        (lib.tonumberx)(l, 3, ptr::null_mut()) as i32
+    } else {
+        0
+    };
+    let title = if top >= 4 {
+        read_str(lib, l, 4).unwrap_or_default()
+    } else {
+        String::new()
+    };
     if let Some(slot) = ctx.cur_slot_mut(l) {
+        if top >= 4 && !cb.is_empty() {
+            slot.outcome.ask_number = Some((cb, min, max, title));
+        }
         slot.outcome
             .messages
             .push("Hãy mở bảng Nhân Vật (phím F3) để trực tiếp cộng điểm tiềm năng.".to_string());
