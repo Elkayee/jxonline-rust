@@ -162,8 +162,13 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KTeam::AddMember(int)` | `0x080e5030` | 103 | ✅ Có | Tổ đội (`team/mod.rs`, `team/glue.rs`) |
-| `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ❌ Chưa có | Hệ thống bang hội chưa triển khai |
-| `KPlayerTong::Create(...)` | `0x080e9060` | 548 | ❌ Chưa có | Tạo bang hội chưa triển khai |
+| `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ✅ Có | `tong::tong_name_id` (`bins/gameserver/src/tong.rs`) |
+| `KPlayerTong::Create(...)` | `0x080e9060` | 548 | ✅ Có | `TongManager::create_tong` (`bins/gameserver/src/tong.rs`) |
+| `KPlayerTong::CheckCreateCondition(int, char*)` | `0x080e7e50` | 286 | ✅ Có | `tong::check_create_condition` (mã lỗi 2/3/4/5/6/9/10/11/15 + `tongset.ini`: `Level=50`, `LeadLeval=20`) |
+| `KPlayerTong::CheckAddCondition(int)` | `0x080e7db0` | 155 | ✅ Có | `tong::check_add_condition` (chiêu mộ, cùng map, chưa bang, `camp==4`, không giao dịch/tổ đội) |
+| `KPlayerTong::CheckLeavePower(...)` | `0x080e7f70` | 141 | ✅ Có | `tong::check_leave_power` (chặn Bang chủ rời bang trước khi truyền vị) |
+| `KPlayerTong::CheckInstatePower(...)` | `0x080e8d30` | 247 | ✅ Có | `tong::check_instate_power` (chỉ Bang chủ phong chức `Director`/`Manager`/`Member`) |
+| `KPlayerTong::CheckChangeMasterPower(...)` | `0x080e6f60` | 171 | ✅ Có | `tong::check_change_master_power` (chỉ Bang chủ truyền vị cho thành viên khác) |
 | `KTaskTimerList::Save(KPlayer*, int)` | `0x081127a0` | 172 | ❌ Chưa có | Lưu task timer nhiệm vụ chưa triển khai |
 | `KTaskValues::Save(KPlayer*)` | `0x08208730` | 520 | ❌ Chưa có | Lưu biến `KTaskValues` theo chuẩn gốc (hiện lưu task trong `player.rs`/`lua_vm.rs`) |
 

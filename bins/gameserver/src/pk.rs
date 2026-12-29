@@ -164,6 +164,13 @@ pub fn relation(a: &Role, b: &Role, b_acct: &str) -> Relation {
     if a.team_id != 0 && a.team_id == b.team_id {
         return Relation::Ally;
     }
+    if !a.stats.tong_name.is_empty()
+        && a.stats.tong_name == b.stats.tong_name
+        && ca != CAMP_FREE
+        && cb != CAMP_FREE
+    {
+        return Relation::Ally;
+    }
     match camp_relation(ca, cb) {
         Relation::Enemy if !fighting || a.stats.pk_mode == 0 || b.stats.pk_mode == 0 => Relation::None,
         r => r,
@@ -182,6 +189,12 @@ pub fn can_attack(a: &Role, b: &Role, b_acct: &str) -> Result<(), &'static str> 
         "Bạn đang ở chế độ Luyện công, không thể tấn công người chơi khác!"
     } else if a.team_id != 0 && a.team_id == b.team_id {
         "Không thể tấn công đồng đội!"
+    } else if !a.stats.tong_name.is_empty()
+        && a.stats.tong_name == b.stats.tong_name
+        && ca != CAMP_FREE
+        && cb != CAMP_FREE
+    {
+        "Không thể tấn công thành viên cùng bang!"
     } else if ca == cb && ca != CAMP_FREE {
         "Hai người cùng màu không thể tấn công nhau!"
     } else if a.stats.pk_mode == 1 && b.stats.pk_mode == 0 {
