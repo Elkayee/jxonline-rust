@@ -28,7 +28,7 @@ mod killer_quest_tests;
 mod kunlun_data_tests;
 #[cfg(test)]
 mod mission_lua_tests;
-mod item;
+use jx_item as item;
 mod late_maps;
 mod listen;
 pub mod local;
