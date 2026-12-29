@@ -220,7 +220,7 @@ lua_cb!(cb_set_logout_rv, |ctx, lib, l| {
 lua_cb!(cb_set_death_script, |ctx, lib, l| {
     let script = arg_string(lib, l, 1);
     if let Some(slot) = ctx.cur_slot_mut(l) {
-        slot.view.stats.death_script = script.replace('/', "\\");
+        slot.view.stats.death_script = jx_data::ten_file::to_new(&script).replace('/', "\\");
     }
     0
 });
@@ -245,6 +245,20 @@ lua_cb!(cb_set_create_team, |ctx, lib, l| {
     let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     if let Some(slot) = ctx.cur_slot_mut(l) {
         slot.view.stats.allow_create_team = flag != 0;
+    }
+    0
+});
+
+// `LuaSetPlayerChatForbiddenFlag` (`0x0813a3f0`, Lua `SetChatFlag`):
+// Sets (`flag != 0`) or clears (`flag == 0`) bit `0x1` at `KPlayer + 0x20394` (`chat_forbidden`),
+// checked by `KServerCore::PayForSpeech` (`0x0804e920`). No-op if called with 0 arguments.
+lua_cb!(cb_set_chat_flag, |ctx, lib, l| {
+    if (lib.gettop)(l) < 1 {
+        return 0;
+    }
+    let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.chat_forbidden = flag != 0;
     }
     0
 });
