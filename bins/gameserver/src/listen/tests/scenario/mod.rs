@@ -1409,6 +1409,7 @@ mod emei;
 mod late_maps;
 mod pack_scripts;
 mod pvp;
+mod shaolin;
 #[cfg(feature = "simbot")]
 mod simbot;
 mod tianren;
