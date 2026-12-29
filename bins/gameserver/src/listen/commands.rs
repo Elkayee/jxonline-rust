@@ -6622,7 +6622,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             format!("{}ok inv\n", role.stats.inv_lines())
         }
-        "team_invite" | "team_reply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
+        "team_invite" | "team_reply" | "team_open" | "team_close" | "team_apply" | "team_reply_apply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
         | "team_nearby" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();

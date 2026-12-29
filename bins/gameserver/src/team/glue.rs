@@ -89,6 +89,7 @@ fn snapshot_lines(people: &People, tables: &PlayerTables, team: &Team) -> (Signa
             ));
         }
     }
+    lines.push(format!("team_open_state {}", u8::from(team.open)));
     lines.push("team_end".to_string());
     (sig, lines)
 }
@@ -242,6 +243,28 @@ pub fn handle(
             };
             let accept = parts.next() == Some("1");
             teams.reply(name, &leader, accept, &|a| people.facts(tables, a))
+        }
+        "team_open" | "team_close" => {
+            teams.set_open(name, verb == "team_open", &|a| people.facts(tables, a))
+        }
+        "team_apply" => {
+            let leader = match target_of(people, parts) {
+                Ok(t) => t,
+                Err(reply) => return reply,
+            };
+            let t = people.role(&leader).map(|r| (r.world, r.x, r.y)).unwrap_or_default();
+            if !around(my_pos, t) {
+                return fail("team_too_far", "Người chơi đó ở quá xa.");
+            }
+            teams.apply(name, &leader, &|a| people.facts(tables, a))
+        }
+        "team_reply_apply" => {
+            let applicant = match target_of(people, parts) {
+                Ok(t) => t,
+                Err(reply) => return reply,
+            };
+            let accept = parts.next() == Some("1");
+            teams.reply_apply(name, &applicant, accept, &|a| people.facts(tables, a))
         }
         "team_leave" => Ok(teams.leave(name, &|a| people.facts(tables, a))),
         "team_dismiss" => teams.dismiss(name),

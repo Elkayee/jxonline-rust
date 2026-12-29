@@ -107,6 +107,8 @@ pub enum PeopleItem {
     Stall,
     /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
     Invite,
+    /// Apply to join an open party (`team_apply <leader_id>`).
+    ApplyTeam,
     Follow,
     /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
     Blacklist,
@@ -115,12 +117,13 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
         Self::Stall,
         Self::Invite,
+        Self::ApplyTeam,
         Self::Follow,
         Self::Blacklist,
         Self::Revenge,
@@ -133,6 +136,7 @@ impl PeopleItem {
             PeopleItem::Trade => "Giao dịch",
             PeopleItem::Stall => "Xem sạp bot",
             PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::ApplyTeam => "Xin vào nhóm",
             PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
@@ -145,7 +149,7 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::Follow => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::ApplyTeam | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
@@ -162,6 +166,7 @@ impl PeopleItem {
             PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
             PeopleItem::Stall => Some(PeopleAction::SendCommand(format!("simbot_stall {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
+            PeopleItem::ApplyTeam => Some(PeopleAction::SendCommand(format!("team_apply {target}"))),
             PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
@@ -176,6 +181,10 @@ pub struct TeamState {
     pub id: u32,
     /// Member cap of the leader (leader not counted).
     pub cap: i32,
+    /// Whether the leader opened recruitment (`KTeam::m_nState`).
+    pub open: bool,
+    /// Pending join applications shown to the leader: `(player_id, display_name)`.
+    pub applications: Vec<(u32, String)>,
     /// Leader first.
     pub members: Vec<TeamMember>,
     building: Option<(u32, i32, Vec<TeamMember>)>,
@@ -222,6 +231,16 @@ impl TeamState {
                 let name = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
                 self.invite = Some((num(1) as u32, name.replace('_', " ")));
             }
+            Some("team_apply_req") => {
+                let id = num(1) as u32;
+                let name = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default().replace('_', " ");
+                if !self.applications.iter().any(|(pid, _)| *pid == id) {
+                    self.applications.push((id, name));
+                }
+            }
+            Some("team_open_state") => {
+                self.open = num(1) == 1;
+            }
             Some("team_begin") => self.building = Some((num(1) as u32, num(2) as i32, Vec::new())),
             Some("team_member") => {
                 if let Some((_, _, list)) = self.building.as_mut() {
@@ -248,6 +267,8 @@ impl TeamState {
             Some("team_none") => {
                 self.id = 0;
                 self.cap = 0;
+                self.open = false;
+                self.applications.clear();
                 self.members.clear();
                 self.hp.clear();
                 self.building = None;
@@ -642,6 +663,7 @@ mod tests {
                 PeopleItem::Trade,
                 PeopleItem::Stall,
                 PeopleItem::Invite,
+                PeopleItem::ApplyTeam,
                 PeopleItem::Follow,
                 PeopleItem::Blacklist,
                 PeopleItem::Revenge,
