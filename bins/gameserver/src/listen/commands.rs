@@ -603,6 +603,9 @@ fn emit_script_outcome_inner(
     for m in &outcome.messages {
         out.push_str(&format!("msg {}\n", clean_line(m)));
     }
+    for name in &outcome.brothers_added {
+        out.push_str(&format!("friend_entry brother {} - 1\n", crate::social::wire_token(name)));
+    }
     if !outcome.ladder_boards.is_empty() {
         let ids = outcome
             .ladder_boards

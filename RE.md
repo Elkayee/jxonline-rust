@@ -1873,3 +1873,11 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 | `CallPlayerFunction` | `LuaCallPlayerFunction` | `0x0813c420` | Tạm chuyển `PlayerIndex`, gọi hàm/tên hàm với đối số biến thiên, khôi phục `PlayerIndex` và giữ nguyên mọi giá trị trả về. |
 
 **Phạm vi SHXT & đường dẫn script:** Thư mục `data/server/script/missions/battle/` (maps `970-974`, `TRIP_MODE_SERVER`) là Tống Kim liên server ngoài phạm vi SHXT (`GetTripMode()` luôn trả `0`). Hệ thống Tống Kim Sơ/Trung/Cao (báo danh `323`/`324`/`325` → chiến trường `326-386`) nằm tại `data/server/script/battles/` (`battlemain.lua`, `battlejoin.lua`, `battlehead.lua`, `butcher/`, `marshal/`, `seizeflag/`, `seizegrain/`, `singlefight/`).
+
+---
+
+## Phần 32 - Lua kết nghĩa và cừu địch (`SwearBrother`, `MakeEnemy`, `#728`)
+
+Theo kết quả đối chiếu gốc từ `re/dump/jx_linux_y` đã ghi trong issue #728, `LuaSwearBrother` (`0x08142690`) kiểm tra tổ đội và quan hệ phu thê trước khi gọi `KPlayerChat::MakeBrother` (`0x081e0580`). Lua `MakeEnemy` (`0x081153e0`) là stub trả `0` và không thay đổi danh sách; hàm C++ `KPlayerChat::MakeEnemy` (`0x081de8e0`) vẫn được dùng riêng khi xử lý chết trong PK.
+
+Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng bộ danh sách (`friend_entry brother <name> - 1`) cho người chơi và từ chối cả nhóm nếu có cặp phu thê.
