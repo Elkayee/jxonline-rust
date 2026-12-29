@@ -1923,6 +1923,18 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 36 - Auto phục hồi, tự về thành và quay lại bãi (`#676`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 1: `Phục hồi`) của VLOFFLINE và `jx_linux_y`:
+
+- **Ngưỡng & thời gian chờ riêng (`Life*`, `Mana*`):** hỗ trợ đồng thời ngưỡng điểm (`life_val`/`mana_val`), ngưỡng phần trăm (`hp_pct`/`mp_pct`) và thời gian chờ độc lập (`life_cd_ms`/`mana_cd_ms`).
+- **Phối hợp 3 ô thuốc (`ComboLife`):** uống tuần tự 3 ô phím tắt (`combo_life_slots`, mặc định `[1, 3, 2]`) với khoảng cách `combo_life_gap_ms`, tự bỏ qua ô trống và dừng khi đạt `combo_life_stop_pct`.
+- **Giải độc (`OtherAntiPoisonCK`):** dùng ô phím tắt chứa thuốc giải độc khi bị trúng độc (cooldown `1.0s`).
+- **Điều kiện Thổ Địa Phù (`TP*`):** tách riêng từng công tắc trong `check_town_portal`: nguy kịch `HP <= 18%` hết thuốc, `TPLifeLessCK`, `TPManaLessCK`, `TPNotMedicineBloodCK`, `TPNotMedicineManaCK`, `TPHightMoneyCK` (đơn vị vạn = `10_000` lượng), `TPDamageEquipCK` (độ bền thấp nhất của trang bị sửa được), `TPNotEquipmentChecker` (ô trống hành trang `<= tp_bag_free_min`).
+- **Quay lại bãi (`OtherReturnFromPortalCK` / lệnh `return_portal`):** server thêm lệnh người chơi `return_portal` bám đúng `KPlayer::BackToTownPortal` (`0x080c22d0`) / `LuaReturnFromTownPortal` (`0x8128ab0`): tiêu thụ `role.stats.portal_pos` còn hạn (`remaining_frames > 0`), đưa người chơi về lại tọa độ cũ và đặt `fight_state = 1`. Khi `return_from_portal` bật, Auto giữ `state.enabled = true`, chờ đủ `return_from_portal_secs`, gửi `return_portal` và khôi phục tâm bãi cũ.
+
+---
+
 ## Phần 37 - Auto chiến đấu: phạm vi, chọn mục tiêu và thứ tự chiêu (`#677`)
 
 Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 3: `Chiến đấu`) của VLOFFLINE:
@@ -1931,6 +1943,33 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Bỏ qua mục tiêu bận (`OverTargetCK`):** khi bật, bỏ qua quái có `is_contested == true` (đã có người chơi khác đang đánh).
 - **Thứ tự chiêu (`VTCombat`):** tối đa 5 chiêu xoay vòng (`combat_skills: [u16; 5]`), cộng `opener_skill` (đánh 1 lần khi gặp mục tiêu mới) và `boss_skill` (ưu tiên khi `is_boss`). Mỗi chiêu đều giữ kiểm tra vũ khí và cưỡi ngựa; UI chỉ liệt kê kỹ năng chiến đấu đã học và `req_level <= 90` (phạm vi SHXT).
 - **Xử lý quái kẹt (`QuaiKet`):** khi máu quái không đổi đủ `4.0s` và `> 10%`, phát `AutoAction::ClearTarget` + `AutoAction::MoveAway` (lùi `120px` ngược hướng quái) rồi đưa vào blacklist `12s`; quái còn `<= 10%` máu thì tiếp tục đánh.
+
+---
+
+## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
+
+- Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.
+- Mỗi cạnh (`MapEdge`) biểu diễn hành động thật của người chơi: `Trap { x, y }`, `XaPhu { npc_name, option_idx }`, hoặc `Portal`, kèm `cost_silver` và `hop_weight`.
+- `WorldGraph::find_route(from, to, max_silver)` dùng Dijkstra tối ưu `(total_weight, total_silver)` và không bao giờ vượt quá ngân sách bạc `max_silver`.
+- `TripTracker` theo dõi tiến trình chuyến đi: bị chặn đủ `3` lần (`MAX_BLOCKED_ATTEMPTS`) thì dừng với `TripStatus::FailedBlocked`; người chơi tự di chuyển thì hủy chuyến (`TripStatus::Cancelled`).
+
+---
+
+## Phần 44 - Auto Dã Tẩu: vòng nhận/trả và nhiệm vụ mua vật phẩm (`jx-auto::datau`, `#684`)
+
+- Đặt bộ lập kế hoạch Dã Tẩu thuần Rust trong `crates/jx-auto/src/datau.rs` (dùng lại cho Simbot `#665`).
+- Giới hạn `DATAU_DAILY_LIMIT = 40` lần/ngày và yêu cầu `DATAU_REQUIRED_FREE_CELLS = 5` ô trống khi trả hoặc chọn thưởng.
+- Thứ tự ưu tiên 6 loại thưởng (`DaTauRewardKind`): `Exp`, `Item`, `Ore`, `Money`, `ReputeOrLuck`, `Random`.
+- Nhiệm vụ mua vật phẩm (`BuyItem`) kiểm tra cả ngân sách `budget_van` (`10_000` lượng/vạn) và bạc hiện có; mặc định `auto_cancel = false` (không tự hủy làm mất chuỗi), chuyển sang `FallbackToTrain` khi không làm được.
+
+---
+
+## Phần 45 - Auto Dã Tẩu: tìm/xem vật phẩm, địa đồ chí, EXP, mảnh SHXT (`#685`)
+
+- **Tìm & xem vật phẩm (`FindItem`, `ViewItem`):** dùng đồ có sẵn trong hành trang (`TurnInBagItem`), không bao giờ nộp đồ khớp bộ lọc giữ lại hoặc đồ Hoàng Kim khi `allow_turnin_protected == false`; nếu thiếu nhưng cửa hàng có bán trong ngân sách thì mua (`BuyQuestItem`).
+- **Địa đồ chí (`MapShard`):** chuyển sang `FarmMapForShard { map_id }`.
+- **Tăng EXP & mảnh Sơn Hà Xã Tắc (`GainExp`, `ShxtPiece`):** luyện cấp tại bãi riêng `bai_spot` (`BaiMap`, `BaiX`, `BaiY`) nếu có chọn, ngược lại dùng bãi luyện hiện tại.
+- **Mục tiêu thủ công (`ManualObjective`: danh vọng, phúc duyên, PK, Tống Kim):** báo cho người chơi và quay về bãi luyện cấp (`FallbackToTrain`).
 
 
 
