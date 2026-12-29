@@ -664,7 +664,8 @@ impl SimbotHost {
             }).collect();
             let teams = accounts.iter().filter_map(|(k, a)| Some((k.clone(), a.role.as_ref()?.team_id))).filter(|t| t.1 != 0).collect();
             let pk_targets = if self.config.pk_ai_enabled { pk_ai::targets(&accounts) } else { HashMap::new() };
-            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground, pk_targets: &pk_targets };
+            let squad_orders = companion::squad_orders_map(&accounts);
+            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground, pk_targets: &pk_targets, squad_orders: &squad_orders };
             self.life.start_tick(&scene);
             self.life.quests.start_tick(self.snapshot.bots.iter().filter(|b| b.quests.active.is_some()).count());
             for (rank, bot) in self.snapshot.bots.iter_mut().enumerate() {
@@ -1938,12 +1939,12 @@ mod tests {
         let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
         {
             let scene = Scene { world: &world, now: 0, cfg: &host.config, bands: &[], teams: &teams,
-                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new() };
+                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new() };
             assert_ne!(life.party(&scene, &mut me), Act::Pass, "follow leader outside 280 px");
         }
         positions.insert("leader".into(), (map, x + 10, y));
         let scene = Scene { world: &world, now: 1, cfg: &host.config, bands: &[], teams: &teams,
-            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new() };
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new() };
         life.start_tick(&scene);
         assert_eq!(life.party(&scene, &mut me), Act::Pass);
         assert_eq!(life.choose_prey(&scene, &me).map(|p| p.id), Some(802));
@@ -1982,7 +1983,7 @@ mod tests {
         let targets = HashMap::from([("simbot:1".into(), "leader".into())]);
         let teams = HashMap::from([("simbot:1".into(), 7)]);
         let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
-            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[], pk_targets: &HashMap::new() };
+            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new() };
         let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
         let act = Life::default().party(&scene, &mut me);
         assert_eq!(act, Act::Cmd(format!("aura {skill}")));

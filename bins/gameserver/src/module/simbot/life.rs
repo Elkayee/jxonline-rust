@@ -73,6 +73,8 @@ pub struct Scene<'a> {
     pub npcs: &'a [NpcInstance],
     pub ground: &'a [GroundItem],
     pub pk_targets: &'a HashMap<String, super::pk_ai::PkTarget>,
+    /// Precomputed `team_id -> SquadOrders` (avoids re-locking `world.accounts` inside `decide`).
+    pub squad_orders: &'a HashMap<u32, super::companion::SquadOrders>,
 }
 
 /// The bot that decides now.
@@ -336,7 +338,7 @@ impl Life {
         };
         let is_custom = me.bot.archetype == "custom";
         let orders = if is_custom {
-            super::companion::orders_for_team(scene.world, me.role.team_id)
+            scene.squad_orders.get(&me.role.team_id).copied().unwrap_or_default()
         } else {
             super::companion::SquadOrders::default()
         };
@@ -854,7 +856,12 @@ impl Life {
     fn hunt(&mut self, scene: &Scene, me: &mut Me) -> Act {
         if me.bot.archetype == "custom"
             && me.role.team_id != 0
-            && !super::companion::orders_for_team(scene.world, me.role.team_id).attack
+            && !scene
+                .squad_orders
+                .get(&me.role.team_id)
+                .copied()
+                .unwrap_or_default()
+                .attack
         {
             return Act::Pass;
         }
