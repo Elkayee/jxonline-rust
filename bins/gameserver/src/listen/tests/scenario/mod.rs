@@ -168,9 +168,11 @@ impl ScenarioWorld {
                 obstacles.insert((world_id, rx + dx, ry + dy), Box::new([0u8; 512]));
             }
         }
+        let map_info_files = crate::battle::load_map_info_files(&root);
+        let mut root = root;
+        let mission_mgr = crate::mission::MissionManager::load(&mut root);
         let world = World {
             accounts: Default::default(),
-            admin_card_accounts: Default::default(),
             spawn_world: world_id,
             spawn_x: 1000,
             spawn_y: 1000,
@@ -179,14 +181,14 @@ impl ScenarioWorld {
             push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
-            ladder: Default::default(),
             save_tx: None,
             tickets: Default::default(),
             online_count: Default::default(),
             bishop_tx: None,
             player_tables: tables,
             item_catalog: catalog,
-            quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+            map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+            modules: crate::module::Modules::of_jx(&root),
             root: Mutex::new(root),
             loaded_worlds: Default::default(),
             indoor_worlds: Default::default(),
@@ -194,15 +196,20 @@ impl ScenarioWorld {
             default_revive: Default::default(),
             npcs: Default::default(),
             map_objs: Default::default(),
+            late_maps: None,
             gold_templates: Default::default(),
             npc_templates: Default::default(),
             repair_params: Default::default(),
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
-            obstacles,
-            trades: Default::default(),
+            obstacles: obstacles.into(),
             teams: Default::default(),
-            missions: Default::default(),
+            missions: Mutex::new(mission_mgr),
+            battles: Default::default(),
+            map_info_files,
+            dynamic_traps: Default::default(),
+            dynamic_trap_scripts: Default::default(),
+            cleared_trap_worlds: Default::default(),
             npc_script_params: Default::default(),
             projectiles: Default::default(),
             missiles: Default::default(),
@@ -210,12 +217,12 @@ impl ScenarioWorld {
             pending_casts: Default::default(),
             laid_traps: Default::default(),
             pending_dismiss_mates: Default::default(),
+            social: Default::default(),
             traps: Default::default(),
             trap_scripts: Default::default(),
+            map_rules: crate::map_rules::MapRules::of_jx(),
             safe_zones: Default::default(),
             toggle_gate_tids: Default::default(),
-            #[cfg(feature = "simbot")]
-            simbot: Default::default(),
         };
         Some(Self {
             world,
@@ -695,7 +702,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
             obs.insert((53, rx, ry), Box::new([0u8; 16 * 32]));
         }
     }
-    sc.world.obstacles.extend(obs.clone());
+    sc.world.obstacles.ready.extend(obs.clone());
     let safe = HashMap::new();
     let leaders = HashMap::new();
     let next_uid = AtomicU32::new(1);
@@ -905,7 +912,496 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
     report.assert_all_passed();
 }
 
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_whisper_channel_filter_and_set_chat_flag_726() {
+    let Some(mut sim) = ScenarioWorld::from_server_data(53) else { return };
+    sim.spawn_player(PlayerCfg::new("acct_a", "Alice"));
+    sim.spawn_player(PlayerCfg::new("acct_b", "Bob"));
+    sim.spawn_player(PlayerCfg::new("acct_c", "Charlie"));
+
+    let mut report = ScenarioReport::new("Kênh mật ngữ, lọc kênh (bit 4) và cờ cấm chat SetChatFlag (#726)");
+
+    // Step 1: Two players whisper each other; 3rd player on same map does not see it.
+    let out_ab = sim.exec("acct_a", "say whisper Bob Chao Bob tu Alice");
+    let (bob_ev, charlie_ev) = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let b = std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events);
+        let c = std::mem::take(&mut accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().pending_events);
+        (b, c)
+    };
+    let out_ba = sim.exec("acct_b", "say whisper Alice Chao lai Alice");
+    let (alice_ev, charlie_ev2) = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let a = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        let c = std::mem::take(&mut accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().pending_events);
+        (a, c)
+    };
+    let step1_ok = out_ab.contains("chat whisper ->Bob Chao Bob tu Alice")
+        && bob_ev == vec!["chat whisper Alice Chao Bob tu Alice"]
+        && charlie_ev.is_empty()
+        && out_ba.contains("chat whisper ->Alice Chao lai Alice")
+        && alice_ev == vec!["chat whisper Bob Chao lai Alice"]
+        && charlie_ev2.is_empty();
+    report.record(
+        "Mật ngữ 2 chiều giữa Alice & Bob (Charlie cùng map không thấy)",
+        "Bob/Alice nhận đúng tin mật, Charlie nhận 0 tin",
+        format!("bob={bob_ev:?}, alice={alice_ev:?}, charlie_total={}", charlie_ev.len() + charlie_ev2.len()),
+        step1_ok,
+        format!("{out_ab}{out_ba}"),
+    );
+
+    // Step 2: Cooldown (20 ticks), self-whisper, offline target, and 255-byte limit.
+    let out_cd = sim.exec("acct_a", "say whisper Bob Gui lien tuc");
+    sim.tick(20);
+    let out_self = sim.exec("acct_a", "say whisper Alice Tu nhan");
+    let out_off = sim.exec("acct_a", "say whisper KhongTonTai Alo");
+    let out_long = sim.exec("acct_a", &format!("say whisper Bob {}", "x".repeat(256)));
+    let step2_ok = out_cd.contains("fail chat_cooldown")
+        && out_self.contains("fail whisper_self")
+        && out_off.contains("fail target_offline")
+        && out_long.contains("fail msg_too_long");
+    report.record(
+        "Kiểm tra cooldown 20 tick, tự mật ngữ, mục tiêu offline, quá 255 byte",
+        "Trả đủ mã lỗi chat_cooldown / whisper_self / target_offline / msg_too_long",
+        format!(
+            "cd={}, self={}, off={}, long={}",
+            out_cd.contains("fail chat_cooldown"),
+            out_self.contains("fail whisper_self"),
+            out_off.contains("fail target_offline"),
+            out_long.contains("fail msg_too_long"),
+        ),
+        step2_ok,
+        format!("{out_cd}{out_self}{out_off}{out_long}"),
+    );
+
+    // Step 3: `chat_filter whisper 0` blocks incoming whisper; `1` restores it.
+    let f_off = sim.exec("acct_b", "chat_filter whisper 0");
+    let out_muted = sim.exec("acct_a", "say whisper Bob Tin khi tat kenh");
+    let bob_muted_ev = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let f_on = sim.exec("acct_b", "chat_filter whisper 1");
+    sim.tick(20);
+    let out_unmuted = sim.exec("acct_a", "say whisper Bob Tin sau khi mo lai");
+    let bob_unmuted_ev = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let step3_ok = f_off.contains("ok chat_filter whisper 0")
+        && out_muted.contains("ok say")
+        && bob_muted_ev.is_empty()
+        && f_on.contains("ok chat_filter whisper 1")
+        && out_unmuted.contains("ok say")
+        && bob_unmuted_ev == vec!["chat whisper Alice Tin sau khi mo lai"];
+    report.record(
+        "Bộ lọc kênh mật (`chat_filter whisper 0|1`, bit 4)",
+        "Tắt kênh mật -> 0 tin tới Bob; bật lại -> nhận đủ tin",
+        format!("muted_ev={bob_muted_ev:?}, unmuted_ev={bob_unmuted_ev:?}"),
+        step3_ok,
+        format!("{f_off}{f_on}"),
+    );
+
+    // Step 4: `SetChatFlag(1)` via Lua VM + save/reload round-trip blocks all channels; `SetChatFlag(0)` unblocks.
+    let tmp = std::env::temp_dir().join(format!("jx_scen_chatflag_726_{}", std::process::id()));
+    let script_rel = "script/test_chat_flag_726.lua";
+    let script_abs = tmp.join(script_rel);
+    std::fs::create_dir_all(script_abs.parent().unwrap()).unwrap();
+    std::fs::write(&script_abs, "function ban() SetChatFlag(1) end\nfunction unban() SetChatFlag(0) end\n").unwrap();
+    let tmp_root = DataRoot::open(&tmp).unwrap();
+    let loaded = HashMap::from([(53, (1000, 1000))]);
+
+    // Run Lua `SetChatFlag(1)` on Alice, then round-trip through RoleData (relog simulation).
+    let saved_flag = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap();
+        let mut view = ScriptPlayerView {
+            name: role.name.clone(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+            team: Default::default(),
+        };
+        crate::lua_vm::run_script(&tmp_root, &sim.world.player_tables, &loaded, script_rel, "ban", &mut view).unwrap();
+        role.stats = view.stats;
+        let saved = role.to_role_data("acct_a");
+        let flag = saved.chat_forbidden;
+        let reloaded = Role::from_role_data(
+            &saved,
+            &sim.world.player_tables,
+            &sim.world.item_catalog,
+            &sim.world.obstacles,
+            (sim.world_id, 1000, 1000),
+        );
+        accounts.get_mut("acct_a").unwrap().role = Some(reloaded);
+        flag
+    };
+    sim.tick(20);
+    let banned_whisper = sim.exec("acct_a", "say whisper Bob Bi cam");
+    let banned_near = sim.exec("acct_a", "say near Bi cam");
+    let banned_world = sim.exec("acct_a", "say world Bi cam");
+
+    // Run Lua `SetChatFlag(0)` on Alice -> chatting works again.
+    {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap();
+        let mut view = ScriptPlayerView {
+            name: role.name.clone(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+            team: Default::default(),
+        };
+        crate::lua_vm::run_script(&tmp_root, &sim.world.player_tables, &loaded, script_rel, "unban", &mut view).unwrap();
+        role.stats = view.stats;
+    }
+    let unbanned_whisper = sim.exec("acct_a", "say whisper Bob Duoc mo cam");
+    let bob_after_unban = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let step4_ok = saved_flag
+        && banned_whisper.contains("fail chat_forbidden")
+        && banned_near.contains("fail chat_forbidden")
+        && banned_world.contains("fail chat_forbidden")
+        && unbanned_whisper.contains("ok say")
+        && bob_after_unban == vec!["chat whisper Alice Duoc mo cam"];
+    report.record(
+        "Lua `SetChatFlag(1)` lưu bền qua relog chặn chat; `SetChatFlag(0)` mở lại",
+        "saved_flag=true, whisper/near/world trả fail chat_forbidden; sau SetChatFlag(0) gửi lại thành công",
+        format!(
+            "saved_flag={saved_flag}, banned=(w:{},n:{},all:{}), after_unban={bob_after_unban:?}",
+            banned_whisper.contains("fail chat_forbidden"),
+            banned_near.contains("fail chat_forbidden"),
+            banned_world.contains("fail chat_forbidden"),
+        ),
+        step4_ok,
+        format!("{banned_whisper}{banned_near}{banned_world}{unbanned_whisper}"),
+    );
+
+    report.assert_all_passed();
+}
+
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_friend_social_system_727() {
+    let Some(mut sim) = ScenarioWorld::from_server_data(53) else { return };
+    sim.spawn_player(PlayerCfg::new("acct_a", "Alice"));
+    sim.spawn_player(PlayerCfg::new("acct_b", "Bob"));
+    sim.spawn_player(PlayerCfg::new("acct_c", "Charlie"));
+    // Spawn 11 targets to test the 10-slot pending invite ring (`0x080c4450`).
+    let extra: [(&'static str, &'static str); 11] = [
+        ("t1", "P1"), ("t2", "P2"), ("t3", "P3"), ("t4", "P4"),
+        ("t5", "P5"), ("t6", "P6"), ("t7", "P7"), ("t8", "P8"),
+        ("t9", "P9"), ("t10", "P10"), ("t11", "P11"),
+    ];
+    for (a, n) in extra {
+        sim.spawn_player(PlayerCfg::new(a, n));
+    }
+
+    let mut report = ScenarioReport::new("Hệ thống Hảo hữu, Nhóm bạn, Cừu nhân, Sổ bìa đen & Lưu bền (#727)");
+
+    // Step 1: Invite -> Refuse, then Invite -> Accept (mutual), then Delete (mutual).
+    let inv1 = sim.exec("acct_a", "friend_invite Bob");
+    let ref1 = sim.exec("acct_b", "friend_refuse Alice");
+    let a_ref_ev = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let inv2 = sim.exec("acct_a", "friend_invite Bob");
+    let acc2 = sim.exec("acct_b", "friend_accept Alice");
+    let both_friends = {
+        let accounts = sim.world.accounts.lock().unwrap();
+        crate::social::is_friend(&accounts["acct_a"].role.as_ref().unwrap().stats.social, "Bob")
+            && crate::social::is_friend(&accounts["acct_b"].role.as_ref().unwrap().stats.social, "Alice")
+    };
+    let step1_ok = inv1.contains("ok friend_invite")
+        && ref1.contains("ok friend_refuse")
+        && a_ref_ev.iter().any(|e| e == "friend_refused Bob")
+        && inv2.contains("ok friend_invite")
+        && acc2.contains("ok friend_accept")
+        && both_friends;
+    report.record(
+        "Mời kết bạn -> Từ chối / Đồng ý hai chiều",
+        "Từ chối báo friend_refused; đồng ý thêm bạn cả 2 phía",
+        format!("refused_ev={a_ref_ev:?}, both_friends={both_friends}"),
+        step1_ok,
+        format!("{ref1}{acc2}"),
+    );
+
+    // Step 2: 10-slot pending invite ring buffer + custom group CRUD & move.
+    for (_, n) in extra {
+        let _ = sim.exec("acct_a", &format!("friend_invite {n}"));
+    }
+    let p1_acc = sim.exec("t1", "friend_accept Alice");
+    let p11_acc = sim.exec("t11", "friend_accept Alice");
+    let g_add = sim.exec("acct_a", "friend_group_add HuynhDe");
+    let g_move = sim.exec("acct_a", "friend_move Bob HuynhDe");
+    let g_ren = sim.exec("acct_a", "friend_group_rename HuynhDe ChiCot");
+    let bob_grp_after_ren = {
+        let accounts = sim.world.accounts.lock().unwrap();
+        accounts["acct_a"].role.as_ref().unwrap().stats.social.friends
+            .iter().find(|f| f.name == "Bob").map(|f| f.group.clone())
+    };
+    let g_del = sim.exec("acct_a", "friend_group_delete ChiCot");
+    let bob_grp_after_del = {
+        let accounts = sim.world.accounts.lock().unwrap();
+        accounts["acct_a"].role.as_ref().unwrap().stats.social.friends
+            .iter().find(|f| f.name == "Bob").map(|f| f.group.clone())
+    };
+    let step2_ok = p1_acc.contains("fail no_invite")
+        && p11_acc.contains("ok friend_accept")
+        && g_add.contains("ok friend_group_add")
+        && g_move.contains("ok friend_move")
+        && g_ren.contains("ok friend_group_rename")
+        && bob_grp_after_ren.as_deref() == Some("ChiCot")
+        && g_del.contains("ok friend_group_delete")
+        && bob_grp_after_del.as_deref() == Some(jx_role::DEFAULT_FRIEND_GROUP);
+    report.record(
+        "Hàng đợi 10 lời mời chờ + tạo/đổi tên/xóa nhóm & chuyển bạn",
+        "Lời mời thứ 11 đẩy P1 (fail no_invite), P11 thành công; nhóm ChiCot xóa thì Bob về Hảo hữu",
+        format!(
+            "p1_evicted={}, p11_ok={}, grp_ren={bob_grp_after_ren:?}, grp_del={bob_grp_after_del:?}",
+            p1_acc.contains("fail no_invite"),
+            p11_acc.contains("ok friend_accept"),
+        ),
+        step2_ok,
+        format!("{p1_acc}{p11_acc}"),
+    );
+
+    // Step 3: Blacklist blocks whisper & friend_invite; removing restores.
+    let bl_add = sim.exec("acct_b", "blacklist_add Charlie");
+    let bl_inv = sim.exec("acct_c", "friend_invite Bob");
+    let bl_wh = sim.exec("acct_c", "say whisper Bob Alo");
+    let bl_rem = sim.exec("acct_b", "blacklist_remove Charlie");
+    let after_rem_inv = sim.exec("acct_c", "friend_invite Bob");
+    let step3_ok = bl_add.contains("ok blacklist_add")
+        && bl_inv.contains("fail blacklisted")
+        && bl_wh.contains("fail blacklisted")
+        && bl_rem.contains("ok blacklist_remove")
+        && after_rem_inv.contains("ok friend_invite");
+    report.record(
+        "Sổ bìa đen chặn mật ngữ & lời mời kết bạn, gỡ chặn khôi phục",
+        "Chặn cả friend_invite & say whisper (fail blacklisted); gỡ chặn mời lại được",
+        format!(
+            "inv_blocked={}, whisper_blocked={}, after_unblock_ok={}",
+            bl_inv.contains("fail blacklisted"),
+            bl_wh.contains("fail blacklisted"),
+            after_rem_inv.contains("ok friend_invite"),
+        ),
+        step3_ok,
+        format!("{bl_inv}{bl_wh}{after_rem_inv}"),
+    );
+
+    // Step 4: PK death -> automatic enemy (`MakeEnemy`), then `enemy_delete`.
+    let enemy_added = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        crate::pk::settle_death(&sim.world, &mut accounts, "acct_b", "acct_c", 200);
+        crate::social::is_enemy(&accounts["acct_b"].role.as_ref().unwrap().stats.social, "Charlie")
+    };
+    let e_del = sim.exec("acct_b", "enemy_delete Charlie");
+    let enemy_after_del = {
+        let accounts = sim.world.accounts.lock().unwrap();
+        crate::social::is_enemy(&accounts["acct_b"].role.as_ref().unwrap().stats.social, "Charlie")
+    };
+    let step4_ok = enemy_added && e_del.contains("ok enemy_delete") && !enemy_after_del;
+    report.record(
+        "Bị giết PK tự động thêm cừu nhân (`PkPunish` -> `MakeEnemy`) & xóa cừu nhân",
+        "Charlie vào cừu nhân của Bob sau settle_death, xóa xong còn rỗng",
+        format!("added={enemy_added}, after_del={enemy_after_del}"),
+        step4_ok,
+        e_del,
+    );
+
+    // Step 5: Presence online/offline, invisible mode, friend_delete, and RoleData persistence.
+    {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events.clear();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.social.brothers.push("TieuDe".into());
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.social.enemies.push("AcNhan".into());
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.social.blacklist.push("Spammer".into());
+    }
+    let inv_on = sim.exec("acct_b", "friend_invisible 1");
+    let ev_off = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let sync_alice = sim.exec("acct_a", "friend_list");
+    let bob_marked_offline = sync_alice.contains("friend_entry friend Bob Hảo_hữu 0");
+    let saved_bob = {
+        let accounts = sim.world.accounts.lock().unwrap();
+        accounts["acct_b"].role.as_ref().unwrap().to_role_data("acct_b")
+    };
+    let reloaded_bob = Role::from_role_data(
+        &saved_bob,
+        &sim.world.player_tables,
+        &sim.world.item_catalog,
+        &sim.world.obstacles,
+        (sim.world_id, 1000, 1000),
+    );
+    let persisted_ok = reloaded_bob.stats.social.friends.iter().any(|f| f.name == "Alice")
+        && reloaded_bob.stats.social.brothers == vec!["TieuDe"]
+        && reloaded_bob.stats.social.enemies == vec!["AcNhan"]
+        && reloaded_bob.stats.social.blacklist == vec!["Spammer"]
+        && reloaded_bob.stats.social.invisible;
+    let inv_off = sim.exec("acct_b", "friend_invisible 0");
+    let ev_on = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let del_res = sim.exec("acct_a", "friend_delete Bob");
+    let both_cleared = {
+        let accounts = sim.world.accounts.lock().unwrap();
+        !crate::social::is_friend(&accounts["acct_a"].role.as_ref().unwrap().stats.social, "Bob")
+            && !crate::social::is_friend(&accounts["acct_b"].role.as_ref().unwrap().stats.social, "Alice")
+    };
+    let step5_ok = inv_on.contains("ok friend_invisible 1")
+        && ev_off.iter().any(|e| e == "friend_offline Bob")
+        && bob_marked_offline
+        && persisted_ok
+        && inv_off.contains("ok friend_invisible 0")
+        && ev_on.iter().any(|e| e == "friend_online Bob")
+        && del_res.contains("ok friend_delete")
+        && both_cleared;
+    report.record(
+        "Thông báo online/offline, ẩn thân, lưu bền RoleData & xóa bạn hai chiều",
+        "Ẩn thân -> offline; hiện lại -> online; RoleData giữ đủ 4 danh sách; xóa bạn gỡ cả 2 phía",
+        format!(
+            "off_ev={}, list_offline={bob_marked_offline}, persisted={persisted_ok}, on_ev={}, both_cleared={both_cleared}",
+            ev_off.iter().any(|e| e == "friend_offline Bob"),
+            ev_on.iter().any(|e| e == "friend_online Bob"),
+        ),
+        step5_ok,
+        del_res,
+    );
+
+    report.assert_all_passed();
+}
+
+/// Headless scenario test for `#754`:
+/// - Whisper to existing offline character queues and returns authentic SHXT `0x53b854` notice + echo.
+/// - Whisper to non-existent character returns authentic SHXT `0x53b80c` notice + `fail target_offline` without burning cooldown.
+/// - Blacklisted sender cannot queue offline whisper (`fail blacklisted`).
+/// - Recipient receives queued offline whispers in FIFO order right after `friend_sync_*` upon relog,
+///   and does not receive duplicates on a second relog.
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
+    let Some(mut sim) = ScenarioWorld::from_server_data(53) else { return };
+    sim.spawn_player(PlayerCfg::new("acct_a", "Alice"));
+    sim.spawn_player(PlayerCfg::new("acct_b", "Bob"));
+    sim.spawn_player(PlayerCfg::new("acct_c", "Charlie"));
+
+    let mut report = ScenarioReport::new("Mật ngữ offline SHXT (#754)");
+
+    // Bob blacklists Charlie, then logs off.
+    let bl_out = sim.exec("acct_b", "blacklist_add Charlie");
+    let bob_sid = sim
+        .world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("acct_b")
+        .and_then(|a| a.active_session)
+        .unwrap_or(2);
+    disconnect_session(&sim.world, Some("acct_b"), bob_sid);
+
+    // Step 1: Alice whispers offline Bob twice (20 ticks apart).
+    let w1 = sim.exec("acct_a", "say whisper Bob Hen gap toi nay");
+    sim.tick(20);
+    let w2 = sim.exec("acct_a", "say whisper Bob Nho mang thuoc");
+    let step1_ok = bl_out.contains("ok blacklist_add")
+        && w1.contains("chat whisper ->Bob Hen gap toi nay")
+        && w1.contains("Bob hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.")
+        && w1.contains("ok say")
+        && w2.contains("chat whisper ->Bob Nho mang thuoc")
+        && w2.contains("ok say");
+    report.record(
+        "Gửi mật ngữ cho nhân vật tồn tại đang offline (0x53b854)",
+        "Echo vàng cho người gửi + thông báo gốc 0x53b854 + ok say",
+        format!("w1_ok={}, w2_ok={}", w1.contains("ok say"), w2.contains("ok say")),
+        step1_ok,
+        format!("{w1}{w2}"),
+    );
+
+    // Step 2: Whisper to non-existent character fails (`0x53b80c`) and does NOT burn cooldown.
+    sim.tick(20);
+    let ghost = sim.exec("acct_a", "say whisper KhongTonTai Alo");
+    let after_ghost = sim.exec("acct_a", "say whisper Bob Tin thu ba");
+    let step2_ok = ghost.contains("Xin thông cảm, KhongTonTai không ở trong VLTK, tin tức không thể chuyển đến!")
+        && ghost.contains("fail target_offline")
+        && after_ghost.contains("ok say");
+    report.record(
+        "Mật ngữ tới nhân vật không tồn tại (0x53b80c) không đốt cooldown",
+        "Trả fail target_offline + chuỗi 0x53b80c; tin kế tiếp gửi được ngay",
+        format!("ghost_fail={}, next_ok={}", ghost.contains("fail target_offline"), after_ghost.contains("ok say")),
+        step2_ok,
+        format!("{ghost}{after_ghost}"),
+    );
+
+    // Step 3: Blacklisted Charlie cannot send offline whisper to Bob.
+    let bl_wh = sim.exec("acct_c", "say whisper Bob Spam offline");
+    report.record(
+        "Sổ bìa đen chặn cả mật ngữ offline",
+        "Charlie gửi cho Bob đang offline bị chặn với fail blacklisted",
+        format!("blocked={}", bl_wh.contains("fail blacklisted")),
+        bl_wh.contains("fail blacklisted"),
+        bl_wh,
+    );
+
+    // Step 4: Bob logs back in via `enter_role` -> receives all 3 queued whispers in FIFO order after `friend_sync_end`.
+    let enter1 = super::super::commands::enter_role(&sim.world, "acct_b", "Bob", 99);
+    let ev1 = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let sync_end_idx = ev1.iter().position(|e| e == "friend_sync_end");
+    let whisper_lines: Vec<&String> = ev1.iter().filter(|e| e.starts_with("chat whisper ")).collect();
+    let first_whisper_idx = ev1.iter().position(|e| e.starts_with("chat whisper "));
+    let ordered_after_sync = sync_end_idx.is_some()
+        && first_whisper_idx.is_some()
+        && first_whisper_idx > sync_end_idx;
+
+    // Relogging a second time must NOT duplicate already-delivered whispers.
+    disconnect_session(&sim.world, Some("acct_b"), 99);
+    let _enter2 = super::super::commands::enter_role(&sim.world, "acct_b", "Bob", 100);
+    let ev2 = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let dup_whispers = ev2.iter().filter(|e| e.starts_with("chat whisper ")).count();
+
+    let step4_ok = enter1.starts_with("ok Bob ")
+        && ordered_after_sync
+        && whisper_lines
+            == vec![
+                "chat whisper Alice Hen gap toi nay",
+                "chat whisper Alice Nho mang thuoc",
+                "chat whisper Alice Tin thu ba",
+            ]
+        && dup_whispers == 0;
+    report.record(
+        "Đăng nhập lại nhận đủ tin offline theo thứ tự sau friend_sync, không lặp khi relog",
+        "Nhận 3 tin FIFO sau friend_sync_end; lần relog tiếp theo nhận 0 tin trùng",
+        format!("after_sync={ordered_after_sync}, got={whisper_lines:?}, relog_dups={dup_whispers}"),
+        step4_ok,
+        enter1,
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+mod auto;
 mod cuiyan;
+mod late_maps;
+mod pack_scripts;
 mod pvp;
 #[cfg(feature = "simbot")]
 mod simbot;

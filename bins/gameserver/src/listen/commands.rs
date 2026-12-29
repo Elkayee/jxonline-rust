@@ -171,7 +171,7 @@ fn execute_magic_script_item(
             outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             &mut out,
@@ -186,7 +186,7 @@ fn execute_magic_script_item(
         }
         out.push_str(ok_line);
         if prev_world != role.world {
-            crate::trade::close_for_player_locked(world, &mut accounts, name, "map_change");
+            world.modules.on_map_change(world, &mut accounts, name);
         }
         let other_deliveries =
             apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
@@ -259,7 +259,7 @@ pub(super) fn emit_script_outcome(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
-    quest_guide: &QuestGuideIndex,
+    modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
     out: &mut String,
@@ -269,7 +269,7 @@ pub(super) fn emit_script_outcome(
         outcome,
         role,
         tables,
-        quest_guide,
+        modules,
         item_catalog,
         next_uid,
         true,
@@ -277,31 +277,22 @@ pub(super) fn emit_script_outcome(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_script_outcome_inner(
-    script: String,
-    outcome: ScriptOutcome,
+/// Puts the items that a script gave into the bag. `out` gets a message for each one without a place.
+/// True when the bag changed.
+pub(super) fn give_script_items(
+    outcome: &ScriptOutcome,
     role: &mut Role,
-    tables: &PlayerTables,
-    quest_guide: &QuestGuideIndex,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
-    close_dialog_if_none: bool,
     out: &mut String,
-) {
-    for m in &outcome.messages {
-        out.push_str(&format!("msg {}\n", clean_line(m)));
+) -> bool {
+    let mut inv_changed = outcome.bag_changed;
+    for it in &mut role.stats.bag {
+        if it.uid >= crate::lua_vm::SCRIPT_TEMP_UID_BASE {
+            it.uid = next_uid.fetch_add(1, Ordering::Relaxed);
+            inv_changed = true;
+        }
     }
-    if !outcome.ladder_boards.is_empty() {
-        let ids = outcome
-            .ladder_boards
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        out.push_str(&format!("ladder_open {ids}\n"));
-    }
-    let mut inv_changed = false;
     for &gold_id in &outcome.gold_items {
         if gold_id <= 0 {
             continue;
@@ -406,6 +397,34 @@ fn emit_script_outcome_inner(
             ));
         }
     }
+    inv_changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_script_outcome_inner(
+    script: String,
+    outcome: ScriptOutcome,
+    role: &mut Role,
+    tables: &PlayerTables,
+    modules: &crate::module::Modules,
+    item_catalog: &ItemCatalog,
+    next_uid: &AtomicU32,
+    close_dialog_if_none: bool,
+    out: &mut String,
+) {
+    for m in &outcome.messages {
+        out.push_str(&format!("msg {}\n", clean_line(m)));
+    }
+    if !outcome.ladder_boards.is_empty() {
+        let ids = outcome
+            .ladder_boards
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!("ladder_open {ids}\n"));
+    }
+    let mut inv_changed = give_script_items(&outcome, role, item_catalog, next_uid, out);
     for &(uid, dur) in &outcome.durability_updates {
         if let Some(it) = role.stats.bag.iter_mut().find(|it| it.uid == uid as u32) {
             it.durability = dur;
@@ -465,7 +484,7 @@ fn emit_script_outcome_inner(
     if script.to_ascii_lowercase().contains("seasonnpc") {
         emit_datau_lines(role, false, out);
     }
-    out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
+    out.push_str(&modules.status_lines(role));
     if let Some((title, prompt, cb)) = &outcome.give_item_ui {
         role.dialog = Some(ActiveDialog::GiveItem {
             script: script.clone(),
@@ -576,7 +595,7 @@ pub(super) fn apply_other_script_players_locked(
             u.outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             false,
@@ -586,7 +605,7 @@ pub(super) fn apply_other_script_players_locked(
             push.push_str(&role.stats.inv_lines());
         }
         if prev_world != role.world {
-            crate::trade::close_for_player_locked(world, accounts, &u.acct, "map_change");
+            world.modules.on_map_change(world, accounts, &u.acct);
         }
         deliveries.push((u.acct, push, leave_team));
     }
@@ -757,7 +776,38 @@ pub(super) fn run_role_script_arg_at(
             }
         }
     }
+    let has_mission_hook = multi.caller.mission_ops.iter().any(|op| {
+        matches!(
+            op,
+            crate::lua_vm::MissionOp::Join { .. }
+                | crate::lua_vm::MissionOp::DelPlayer { .. }
+                | crate::lua_vm::MissionOp::Open { .. }
+                | crate::lua_vm::MissionOp::Run { .. }
+                | crate::lua_vm::MissionOp::Close { .. }
+        )
+    });
+    if has_mission_hook {
+        // Flush the caller's pre-hook mutations (e.g. `BT_SetData(PL_BATTLECAMP, camp)`)
+        // before running `JoinMission` / `OnLeave` / `RunMission` / `EndMission`, then
+        // refresh `pv` from the post-hook role so callers don't clobber hook side effects.
+        let mut accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+            role.world = pv.world;
+            role.x = pv.x;
+            role.y = pv.y;
+            role.stats = pv.stats.clone();
+        }
+    }
     apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
+    if has_mission_hook {
+        let accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get(acct_name).and_then(|a| a.role.as_ref()) {
+            pv.world = role.world;
+            pv.x = role.x;
+            pv.y = role.y;
+            pv.stats = role.stats.clone();
+        }
+    }
     let mut others = Vec::with_capacity(multi.others.len());
     for (pid, (view, out)) in multi.others {
         if let Some(other_acct) = pid_to_acct.get(&pid) {
@@ -913,6 +963,14 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         let world_mission_strings = mgr.world_strings.clone();
         (missions, world_mission_values, world_mission_strings)
     };
+    let (battle_worlds, glb_values) = {
+        let bm = world.battles.lock().expect("battles");
+        (bm.worlds.clone(), bm.glb_values.clone())
+    };
+    let npc_positions: HashMap<u32, (i32, i32, i32)> = {
+        let npcs = world.npcs.lock().expect("npcs");
+        npcs.iter().map(|n| (n.id, (n.x, n.y, n.world))).collect()
+    };
     crate::lua_vm::LuaWorldSnapshot {
         player_count,
         server_name,
@@ -921,6 +979,43 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         world_mission_values,
         world_mission_strings,
         revive_positions: world.revive_positions.clone(),
+        battle_worlds,
+        glb_values,
+        map_info_files: world.map_info_files.clone(),
+        npc_positions,
+    }
+}
+
+/// Runs a player's `SetDeathScript` (`OnDeath(Launcher)`) after PvP death, passing
+/// `Launcher = fnv1a(killer_acct)` so `NpcIdx2PIdx(Launcher)` resolves to the killer.
+pub(super) fn run_player_death_script(world: &World, victim_acct: &str, killer_acct: &str, now: u64) {
+    let script = {
+        let accounts = world.accounts.lock().expect("accounts");
+        accounts
+            .get(victim_acct)
+            .and_then(|a| a.role.as_ref())
+            .map(|r| r.stats.death_script.clone())
+            .unwrap_or_default()
+    };
+    if script.is_empty() {
+        return;
+    }
+    let launcher = crate::team::fnv1a(killer_acct) as i64;
+    if let Ok((_outcome, snap)) =
+        run_role_script_arg_at(world, victim_acct, &script, "OnDeath", launcher, now)
+    {
+        let other_deliveries = {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(role) = accounts.get_mut(victim_acct).and_then(|a| a.role.as_mut()) {
+                role.stats = snap.stats;
+                role.world = snap.world;
+                role.x = snap.x;
+                role.y = snap.y;
+                role.stat_dirty = true;
+            }
+            apply_other_script_players_locked(world, &mut accounts, &script, snap.others)
+        };
+        deliver_other_script_players(world, other_deliveries);
     }
 }
 
@@ -952,22 +1047,89 @@ pub(super) fn run_mission_script_hook(
         y: 0,
         stats: CharacterStats::new_wood(&world.player_tables),
     };
+    let (pid_to_acct, other_views) = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let teams = world.teams.lock().expect("teams");
+        let mut pid_to_acct = HashMap::new();
+        let mut other_views = HashMap::new();
+        for (other_acct, acc) in accounts.iter() {
+            if acc.active_session.is_none() {
+                continue;
+            }
+            let Some(other_role) = acc.role.as_ref() else {
+                continue;
+            };
+            let pid = crate::team::fnv1a(other_acct);
+            if pid == 0 {
+                continue;
+            }
+            let team = teams
+                .team_of(other_acct)
+                .map(|t| crate::lua_vm::ScriptTeamView {
+                    id: t.id,
+                    is_leader: t.leader == *other_acct,
+                    members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
+                })
+                .unwrap_or_default();
+            pid_to_acct.insert(pid, other_acct.clone());
+            other_views.insert(
+                pid,
+                ScriptPlayerView {
+                    name: other_role.name.clone(),
+                    team,
+                    world: other_role.world,
+                    x: other_role.x,
+                    y: other_role.y,
+                    stats: other_role.stats.clone(),
+                },
+            );
+        }
+        (pid_to_acct, other_views)
+    };
     let world_snap = build_lua_world_snapshot(world, "");
-    let outcome = {
+    let multi = {
         let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
         let root = world.root.lock().expect("root");
-        crate::lua_vm::run_script_with_arg(
+        crate::lua_vm::run_script_in_subworld_multi(
             &root,
             &world.player_tables,
             &world.loaded_worlds,
             script,
             func,
+            world_id,
+            &[],
             0,
             &mut pv,
+            other_views,
         )
     };
-    if let Ok(out) = outcome {
-        apply_mission_and_npc_ops_depth(world, "", &out, now, depth + 1);
+    match multi {
+        Ok(multi) => {
+            let mut others = Vec::with_capacity(multi.others.len());
+            for (pid, (view, out)) in multi.others {
+                if let Some(other_acct) = pid_to_acct.get(&pid) {
+                    others.push(OtherPlayerScriptUpdate {
+                        acct: other_acct.clone(),
+                        world: view.world,
+                        x: view.x,
+                        y: view.y,
+                        stats: view.stats,
+                        outcome: out,
+                    });
+                }
+            }
+            if !others.is_empty() {
+                let deliveries = {
+                    let mut accounts = world.accounts.lock().expect("accounts");
+                    apply_other_script_players_locked(world, &mut accounts, script, others)
+                };
+                deliver_other_script_players(world, deliveries);
+            }
+            apply_mission_and_npc_ops_depth(world, "", &multi.caller, now, depth + 1);
+        }
+        Err(err) => {
+            eprintln!("[mission hook] {script}::{func} (world={world_id}) failed: {err}");
+        }
     }
 }
 
@@ -1096,26 +1258,28 @@ pub(super) fn run_mission_player_hook(
             role.x = pv.x;
             role.y = pv.y;
             role.stats = pv.stats;
-            let _ = sync_world_transition_fight_state(
-                &world.safe_zones,
-                prev_world,
-                prev_fight,
-                role,
-            );
+            if !out.fight_state_set {
+                let _ = sync_world_transition_fight_state(
+                    &world.safe_zones,
+                    prev_world,
+                    prev_fight,
+                    role,
+                );
+            }
             let mut push = String::new();
             emit_script_outcome_inner(
                 script.to_string(),
                 out.clone(),
                 role,
                 &world.player_tables,
-                &world.quest_guide,
+                &world.modules,
                 &world.item_catalog,
                 &world.next_uid,
                 false,
                 &mut push,
             );
             let left_world = if prev_world != role.world {
-                crate::trade::close_for_player_locked(world, &mut accounts, target_acct, "map_change");
+                world.modules.on_map_change(world, &mut accounts, target_acct);
                 Some(prev_world)
             } else {
                 None
@@ -1143,6 +1307,111 @@ pub(super) fn apply_mission_and_npc_ops_depth(
 ) {
     if !outcome.broadcasts.is_empty() {
         broadcast_script_ops(world, &outcome.broadcasts);
+    }
+
+    // Apply `KBattle` and `GlbValue` mutations BEFORE deferred mission hooks
+    // (`InitMission`, `RunMission`, `JoinMission`) so hooks immediately see
+    // values set by `battlemain.lua` (`GAME_LEVEL`, `GAME_MAPID`, `GAME_KEY`, etc.).
+    if !outcome.battle_ops.is_empty() {
+        let mut bm = world.battles.lock().expect("battles");
+        for op in &outcome.battle_ops {
+            match op {
+                crate::lua_vm::BattleOp::SetType2Task { world_id, data_type, task_id } => {
+                    bm.world_mut(*world_id).set_type2task(*data_type, *task_id);
+                }
+                crate::lua_vm::BattleOp::SetGameData { world_id, data_type, val } => {
+                    bm.world_mut(*world_id).set_game_data(*data_type, *val);
+                }
+                crate::lua_vm::BattleOp::SetTypeBonus { world_id, data_type, camp, bonus } => {
+                    bm.world_mut(*world_id).set_type_bonus(*data_type, *camp, *bonus);
+                }
+                crate::lua_vm::BattleOp::SetBattleName { world_id, name } => {
+                    bm.world_mut(*world_id).set_battle_name(name);
+                }
+                crate::lua_vm::BattleOp::SetMissionName { world_id, name } => {
+                    bm.world_mut(*world_id).mission_name = name.clone();
+                }
+                crate::lua_vm::BattleOp::SetMissionDesc { world_id, desc } => {
+                    bm.world_mut(*world_id).mission_desc = desc.clone();
+                }
+                crate::lua_vm::BattleOp::SetRestTime { world_id, sec } => {
+                    bm.world_mut(*world_id).rest_time = *sec;
+                }
+                crate::lua_vm::BattleOp::SetView { world_id, data_type } => {
+                    bm.world_mut(*world_id).set_view(*data_type);
+                }
+                crate::lua_vm::BattleOp::SortLadder { world_id, entry } => {
+                    bm.world_mut(*world_id).sort_ladder(entry.clone());
+                }
+                crate::lua_vm::BattleOp::LeaveBattle { world_id, name } => {
+                    bm.world_mut(*world_id).remove_from_ladder(name);
+                }
+                crate::lua_vm::BattleOp::UpdateMemberCount { world_id, camp1, camp2 } => {
+                    bm.world_mut(*world_id).member_counts = [camp1 + camp2, *camp1, *camp2];
+                }
+                crate::lua_vm::BattleOp::ReportResult { world_id, win_camp } => {
+                    bm.world_mut(*world_id).last_result = *win_camp;
+                }
+                crate::lua_vm::BattleOp::SetGlbValue { id, val } => {
+                    bm.set_glb(*id, *val);
+                }
+            }
+        }
+    }
+
+    if !outcome.map_ops.is_empty() {
+        for op in &outcome.map_ops {
+            match op {
+                crate::lua_vm::MapOp::AddTrap {
+                    world_id,
+                    mps_x,
+                    mps_y,
+                    script_id,
+                    script_path,
+                } => {
+                    let gx = mps_x.div_euclid(32);
+                    let gy = mps_y.div_euclid(32);
+                    world
+                        .dynamic_traps
+                        .lock()
+                        .expect("dynamic_traps")
+                        .insert((*world_id, gx, gy), *script_id);
+                    if let Some(p) = script_path {
+                        world
+                            .dynamic_trap_scripts
+                            .lock()
+                            .expect("dynamic_trap_scripts")
+                            .insert(*script_id, p.clone());
+                    }
+                }
+                crate::lua_vm::MapOp::ClearTraps { world_id } => {
+                    world
+                        .cleared_trap_worlds
+                        .lock()
+                        .expect("cleared_trap_worlds")
+                        .insert(*world_id);
+                    world
+                        .dynamic_traps
+                        .lock()
+                        .expect("dynamic_traps")
+                        .retain(|(w, _, _), _| *w != *world_id);
+                }
+                crate::lua_vm::MapOp::ClearObjs { world_id } => {
+                    world
+                        .ground_items
+                        .lock()
+                        .expect("ground_items")
+                        .retain(|g| g.world != *world_id);
+                }
+                crate::lua_vm::MapOp::ClearNpcs { world_id } => {
+                    world
+                        .npcs
+                        .lock()
+                        .expect("npcs")
+                        .retain(|n| n.world != *world_id);
+                }
+            }
+        }
     }
 
     if !outcome.mission_ops.is_empty() {
@@ -1385,11 +1654,14 @@ pub(super) fn apply_mission_and_npc_ops_depth(
             .unwrap_or(0);
         let mut remaining_script_news = outcome.global_news_count();
         let mut missing_boss_spawns: Vec<(i32, String)> = Vec::new();
+        let mut pending_id_map: HashMap<u32, u32> = HashMap::new();
         let mut npcs = world.npcs.lock().expect("npcs");
         for op in &outcome.npc_ops {
+            let resolve_npc_id = |id: u32, map: &HashMap<u32, u32>| map.get(&id).copied().unwrap_or(id);
             match op {
                 crate::lua_vm::NpcOp::Del { npc_id } => {
-                    npcs.retain(|n| n.id != *npc_id);
+                    let real_id = resolve_npc_id(*npc_id, &pending_id_map);
+                    npcs.retain(|n| n.id != real_id);
                 }
                 crate::lua_vm::NpcOp::RevivalAll { world_id } => {
                     for n in npcs.iter_mut() {
@@ -1403,12 +1675,15 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     }
                 }
                 crate::lua_vm::NpcOp::SetCurCamp { npc_id, camp } => {
-                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                    let real_id = resolve_npc_id(*npc_id, &pending_id_map);
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == real_id) {
                         n.cur_camp = Some(*camp);
                     }
                 }
-                crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
-                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                crate::lua_vm::NpcOp::SetScript { npc_id, script }
+                | crate::lua_vm::NpcOp::SetDeathScript { npc_id, script } => {
+                    let real_id = resolve_npc_id(*npc_id, &pending_id_map);
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == real_id) {
                         n.script = script.clone();
                     }
                 }
@@ -1513,15 +1788,21 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     }
                 }
                 crate::lua_vm::NpcOp::Add {
+                    pending_id,
                     template_id,
                     level,
+                    series,
                     world_id,
                     mps_x,
                     mps_y,
+                    no_revive,
                     is_boss,
                     name,
                 } => {
                     let next_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
+                    if *pending_id > 0 {
+                        pending_id_map.insert(*pending_id, next_id);
+                    }
                     let lv = (*level).clamp(1, i16::MAX as i32) as i16;
                     let proto = npcs
                         .iter()
@@ -1622,6 +1903,12 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     spawned.world = *world_id;
                     spawned.template = *template_id;
                     spawned.level = lv;
+                    if (0..=4).contains(series) {
+                        spawned.series = *series as u8;
+                    }
+                    if *no_revive {
+                        spawned.revive_ticks = 0;
+                    }
                     if !name.is_empty() {
                         spawned.name = name.clone();
                         spawned.base_name = name.clone();
@@ -1697,7 +1984,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                     pushes.push(role.stats.stat_line(&world.player_tables));
                 }
                 if map_changed {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &acct, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &acct);
                 }
                 apply_other_script_players_locked(world, &mut accounts, &script, snap.others)
             };
@@ -1721,31 +2008,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
         let Some(script) = script_opt else {
             continue;
         };
-        let mut pv = ScriptPlayerView {
-            name: String::new(),
-            team: Default::default(),
-            world: fire.world_id,
-            x: 0,
-            y: 0,
-            stats: CharacterStats::new_wood(&world.player_tables),
-        };
-        let world_snap = build_lua_world_snapshot(world, "");
-        let outcome = {
-            let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
-            let root = world.root.lock().expect("root");
-            crate::lua_vm::run_script_with_arg(
-                &root,
-                &world.player_tables,
-                &world.loaded_worlds,
-                &script,
-                "OnTimer",
-                0,
-                &mut pv,
-            )
-        };
-        if let Ok(outcome) = outcome {
-            apply_mission_and_npc_ops(world, "", &outcome, now);
-        }
+        run_mission_script_hook(world, fire.world_id, &script, "OnTimer", now, 0);
     }
 }
 
@@ -1767,8 +2030,8 @@ pub(super) struct RoleSnapshot {
 }
 
 pub(super) fn compute_jump_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    traps: &HashMap<(i32, i32, i32), u32>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    traps: &impl Lookup<CellKey, u32>,
     toggle_gate_tids: &HashSet<u32>,
     world_id: i32,
     x0: i32,
@@ -1820,8 +2083,8 @@ pub(super) fn compute_jump_pos(
 /// Unlike `compute_jump_pos`, run-attack obeys ground collision: any non-null obstacle (including
 /// `OBSTACLE_JUMP` and `OBSTACLE_JUMP_FLY`) and closed traps stop the character.
 pub(super) fn compute_run_attack_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    traps: &HashMap<(i32, i32, i32), u32>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    traps: &impl Lookup<CellKey, u32>,
     toggle_gate_tids: &HashSet<u32>,
     world_id: i32,
     x0: i32,
@@ -1848,8 +2111,8 @@ pub(super) fn compute_run_attack_pos(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_run_attack_pos_with_margin(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    traps: &HashMap<(i32, i32, i32), u32>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    traps: &impl Lookup<CellKey, u32>,
     toggle_gate_tids: &HashSet<u32>,
     world_id: i32,
     x0: i32,
@@ -1943,7 +2206,7 @@ pub(super) fn compute_run_attack_ground_aim(
 }
 
 pub(super) fn is_walkable_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -1959,7 +2222,7 @@ pub(super) const MIN_OUTDOOR_OPEN_CELLS: usize = 64;
 /// Checks that `(x, y)` is walkable and connected to at least `min_cells` walkable cells
 /// so isolated obstacle pockets (such as `.wor` midpoint pockets) are rejected.
 pub(super) fn is_open_walkable_pos(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -1996,7 +2259,7 @@ pub(super) fn is_open_walkable_pos(
 }
 
 pub(super) fn find_nearest_open_walkable(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -2026,7 +2289,7 @@ pub(super) fn find_nearest_open_walkable(
 }
 
 pub(super) fn resolve_starter_spawn(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     loaded_worlds: &HashMap<i32, (i32, i32)>,
     revive_positions: &HashMap<(i32, i32), (i32, i32)>,
     default_revive: &HashMap<i32, (i32, i32)>,
@@ -2090,9 +2353,6 @@ pub(super) fn rebuild_vip_skillbook(stats: &mut CharacterStats, faction: &str) {
 }
 
 pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
-    // Read before `accounts` is locked: the lock order is `simbot` -> `accounts`.
-    #[cfg(feature = "simbot")]
-    let simbot_on = crate::simbot::is_enabled(world);
     let mut cached_reply: Option<(String, bool)> = None;
     // Switching to another role of this account leaves the party (spec R5).
     let switching = world
@@ -2145,17 +2405,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     );
                     relocated = true;
                 }
-                if matches!(existing.dialog, Some(ActiveDialog::AdminCard(_) | ActiveDialog::AdminCardNumber(_))) {
-                    existing.dialog = None;
-                }
-                let issued = crate::admin_card::issue(existing, world, acct_name);
-                #[cfg(feature = "simbot")]
-                let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world, acct_name, simbot_on);
-                #[cfg(not(feature = "simbot"))]
-                let bot_issued = false;
+                let issued = world.modules.on_enter(world, existing, acct_name);
                 cached_reply = Some((
                     format!("ok {} {} {} {}\n", existing.name, existing.world, existing.x, existing.y),
-                    relocated || issued || bot_issued,
+                    relocated || issued,
                 ));
                 None
             } else {
@@ -2177,6 +2430,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             role.pending_events.push(line);
         }
         drop(accounts);
+        run_enter_script(world, acct_name);
         return reply;
     }
     if let Some(old_data) = old_role_data {
@@ -2424,6 +2678,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     &world.obstacles,
                     default_spawn,
                 );
+                world.map_rules.apply(data.world, &mut r.stats);
                 {
                     let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
                     if pending.get(&r.name).is_some_and(|d| d == &r.stats.mate_name) {
@@ -2494,10 +2749,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         (make_starter(), false)
     };
 
-    let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
-    #[cfg(feature = "simbot")]
-    let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
-    let (reply, role_out, online) = {
+    let issued = world.modules.on_enter(world, &mut loaded_role, acct_name);
+    let (reply, role_out, online, drained_persisted_whispers) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
             .entry(acct_name.to_string())
@@ -2511,15 +2764,57 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         }
         record.active_session = Some(session_id);
         let role_out = loaded_role.name.clone();
+        let is_bot = loaded_role.is_simbot;
+        let invisible = loaded_role.stats.social.invisible;
+        let mut offline_whispers: Vec<jx_role::OfflineWhisper> = Vec::new();
+        let mut drained_persisted_whispers = false;
+        if !is_bot {
+            let mut social_rt = world.social.lock().expect("social");
+            let deleted_offline = social_rt.apply_pending_deletes(&role_out, &mut loaded_role.stats.social);
+            if deleted_offline {
+                loaded_role.stat_dirty = true;
+            }
+            if !loaded_role.stats.social.offline_whispers.is_empty() {
+                offline_whispers.extend(std::mem::take(&mut loaded_role.stats.social.offline_whispers));
+                drained_persisted_whispers = true;
+                loaded_role.stat_dirty = true;
+            }
+            offline_whispers.extend(social_rt.take_offline_whispers(&role_out));
+            social_rt.record_known_role(&role_out, &loaded_role.stats.social.blacklist);
+        }
         let reply = format!(
             "ok {} {} {} {}\n",
             loaded_role.name, loaded_role.world, loaded_role.x, loaded_role.y
         );
         record.role = Some(loaded_role);
+        if !is_bot {
+            let sync_lines = accounts
+                .get(acct_name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| crate::social::format_sync_lines(r, &accounts))
+                .unwrap_or_default();
+            if let Some(r) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+                r.pending_events.extend(sync_lines);
+                // Deliver queued offline whispers AFTER `friend_sync_*` so the client already knows
+                // whether each sender is a friend (pink `TextColorFriend` vs `TextColorUnknown`).
+                let whisper_muted = (r.muted_channels & (1u32 << 4)) != 0;
+                if !whisper_muted {
+                    for w in offline_whispers {
+                        if !crate::social::blocks_communication(&r.stats.social, &w.from) {
+                            let from_tok = crate::social::wire_token(&w.from);
+                            r.pending_events.push(format!("chat whisper {from_tok} {}", w.text));
+                        }
+                    }
+                }
+            }
+            if !invisible {
+                crate::social::notify_presence_change(&mut accounts, acct_name, &role_out, true);
+            }
+        }
         let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
-        (reply, role_out, online)
+        (reply, role_out, online, drained_persisted_whispers)
     };
-    if rescued || issued {
+    if rescued || issued || drained_persisted_whispers {
         save_account_snapshot(world, acct_name);
     }
     world.online_count.store(online, Ordering::Relaxed);
@@ -2530,7 +2825,66 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             online: true,
         });
     }
+    run_enter_script(world, acct_name);
     reply
+}
+
+/// The script of a pack for a character that comes into the game. The original server runs
+/// `\script\global\login.lua` here (`KPlayer::LaunchPlayer`), which is full of later events.
+const ENTER_SCRIPT: &str = r"\script\enter_game.lua";
+
+/// Runs `main` of [`ENTER_SCRIPT`], if the data has it. The caller holds no lock. The player gets
+/// the result after the answer to the login.
+fn run_enter_script(world: &World, acct_name: &str) {
+    if !world.root.lock().expect("root").exists(ENTER_SCRIPT) {
+        return;
+    }
+    let is_player = world
+        .accounts
+        .lock()
+        .expect("accounts")
+        .get(acct_name)
+        .and_then(|a| a.role.as_ref())
+        .is_some_and(|role| !role.is_simbot);
+    if !is_player {
+        return;
+    }
+    let (outcome, snap) = match run_role_script(world, acct_name, ENTER_SCRIPT, "main") {
+        Ok(ran) => ran,
+        Err(err) => {
+            eprintln!("{ENTER_SCRIPT}: {err}");
+            return;
+        }
+    };
+    let other_deliveries = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) else {
+            return;
+        };
+        let (prev_world, prev_fight) = (role.world, role.stats.fight_state);
+        (role.world, role.x, role.y) = (snap.world, snap.x, snap.y);
+        role.stats = snap.stats;
+        let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        let changed_map = prev_world != role.world;
+        let mut out = String::new();
+        emit_script_outcome(
+            ENTER_SCRIPT.to_string(),
+            outcome,
+            role,
+            &world.player_tables,
+            &world.modules,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        role.pending_events.extend(out.lines().map(str::to_string));
+        if changed_map {
+            world.modules.on_map_change(world, &mut accounts, acct_name);
+        }
+        apply_other_script_players_locked(world, &mut accounts, ENTER_SCRIPT, snap.others)
+    };
+    deliver_other_script_players(world, other_deliveries);
+    save_account_snapshot(world, acct_name);
 }
 
 /// 1-based quick slot number from a command argument.
@@ -3120,6 +3474,12 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
         }
     }
     drop(accounts);
+    if a_dead {
+        run_player_death_script(world, attacker_name, &target_key, now);
+    }
+    for acct in &dead {
+        run_player_death_script(world, acct, attacker_name, now);
+    }
     if a_dead || !dead.is_empty() {
         for acct in dead.iter().map(|a| a.as_str()).chain([attacker_name, target_key.as_str()]) {
             save_account_snapshot(world, acct);
@@ -3543,12 +3903,27 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
 
                 let has_safe_zone = world.safe_zones.contains_key(&role.world);
+                let cleared_static = world
+                    .cleared_trap_worlds
+                    .lock()
+                    .expect("cleared_trap_worlds")
+                    .contains(&role.world);
+                let dyn_traps = world.dynamic_traps.lock().expect("dynamic_traps");
+                let lookup_trap = |w: i32, gx: i32, gy: i32| -> Option<u32> {
+                    if let Some(&tid) = dyn_traps.get(&(w, gx, gy)) {
+                        return Some(tid);
+                    }
+                    if !cleared_static {
+                        return world.traps.get(&(w, gx, gy)).copied();
+                    }
+                    None
+                };
                 let steps = ((x - old_x).abs().max((y - old_y).abs()) / 16).max(1);
                 let mut hit_trap: Option<u32> = None;
                 for i in 0..=steps {
                     let sx = old_x + (x - old_x) * i / steps;
                     let sy = old_y + (y - old_y) * i / steps;
-                    if let Some(&tid) = world.traps.get(&(role.world, sx.div_euclid(32), sy.div_euclid(32))) {
+                    if let Some(tid) = lookup_trap(role.world, sx.div_euclid(32), sy.div_euclid(32)) {
                         if has_safe_zone && world.toggle_gate_tids.contains(&tid) {
                             continue;
                         }
@@ -3567,7 +3942,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     ] {
                         let nx = gx + dx;
                         let ny = gy + dy;
-                        let Some(&tid) = world.traps.get(&(role.world, nx, ny)) else {
+                        let Some(tid) = lookup_trap(role.world, nx, ny) else {
                             continue;
                         };
                         if has_safe_zone && world.toggle_gate_tids.contains(&tid) {
@@ -3584,10 +3959,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
+                drop(dyn_traps);
                 let vpath = if let Some(tid) = hit_trap {
                     if tid != role.last_trap_id {
                         role.last_trap_id = tid;
-                        world.trap_scripts.get(&tid).cloned()
+                        world
+                            .dynamic_trap_scripts
+                            .lock()
+                            .expect("dynamic_trap_scripts")
+                            .get(&tid)
+                            .cloned()
+                            .or_else(|| world.trap_scripts.get(&tid).cloned())
                     } else {
                         None
                     }
@@ -3637,7 +4019,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             wy = ry;
                         }
                         out.push_str(&format!("warp {w} {wx} {wy}\n"));
-                        out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                        out.push_str(&world.modules.status_lines(role));
                     }
                 }
                 let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
@@ -3677,7 +4059,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let push_line = format!("pmove {self_hash} {fx} {fy} {fstate} {feff_rs} {fdir}\n");
                 let map_changed = fworld != tr_prev_world;
                 if map_changed {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 let other_deliveries = if let Some(vp) = trap_vpath.as_deref() {
                     apply_other_script_players_locked(world, &mut accounts, vp, trap_others)
@@ -3714,28 +4096,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "fail enter first\n".to_string();
             };
             format!("{}ok skills\n", role.stats.skill_lines(&world.player_tables))
-        }
-        "quests" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
-                return "fail enter first\n".to_string();
-            };
-            format!(
-                "{}ok quests\n",
-                world.quest_guide.protocol_lines(role.world, &role.stats)
-            )
-        }
-        "ladder" => {
-            if account.is_none() {
-                return "fail login first\n".to_string();
-            }
-            let Some(id) = parts.next().and_then(|v| v.parse().ok()).filter(|id| (1..=LADDER_COUNT).contains(id)) else {
-                return "fail ladder <id>\n".to_string();
-            };
-            format!("{}ok ladder\n", ladder_lines(&world.ladder.lock().expect("ladder"), id))
         }
         "addstat" => {
             let Some(name) = account.clone() else {
@@ -3908,7 +4268,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 format!(
                     "{}{}ok addexp {levels}\n",
                     role.stats.stat_line(&world.player_tables),
-                    world.quest_guide.protocol_lines(role.world, &role.stats)
+                    world.modules.status_lines(role)
                 )
             };
             save_account_snapshot(world, &name);
@@ -4067,13 +4427,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
                 );
                 if prev_world != role.world {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 out.push_str("ok talk\n");
                 let deliveries =
@@ -4100,7 +4460,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                let Some(obj) = world.map_objs.iter().find(|o| o.id == obj_id && o.world == role.world) else {
+                let Some(obj) = world.objs_of(role.world).find(|o| o.id == obj_id) else {
                     return "fail no_obj\n".to_string();
                 };
                 if scene_dist(obj.x, obj.y, role.x, role.y) > 400.0 {
@@ -4133,14 +4493,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
                 );
                 out.push_str("ok useobj\n");
                 if prev_world != role.world {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 let deliveries =
                     apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
@@ -4168,30 +4528,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
-                    None | Some(ActiveDialog::AdminCardNumber(_)) | Some(ActiveDialog::GiveItem { .. }) => {
+                    None | Some(ActiveDialog::GiveItem { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
                     }
-                    #[cfg(feature = "simbot")]
-                    Some(ActiveDialog::Select { script, .. }) if script == "simbot_card" => {
+                    Some(ActiveDialog::Module(dialog)) => {
                         drop(accounts);
-                        let resp = crate::simbot::bot_card::handle_bot_card_action(world, &name, idx);
-                        return format!("dlg_close\nmsg {resp}\nok dlg\n");
-                    }
-                    Some(ActiveDialog::AdminCard(dialog)) => {
-                        if !active {
-                            role.dialog = Some(ActiveDialog::AdminCard(dialog));
-                            return "dlg_close\nfail admin_card_denied\n".into();
-                        }
-                        let (reply, changed, global_news) =
-                            crate::admin_card::choose(role, world, &name, dialog, idx);
-                        drop(accounts);
-                        if let Some(news) = global_news {
-                            broadcast_global_news(world, &news);
-                        }
-                        if changed {
-                            save_account_snapshot(world, &name);
-                        }
-                        return reply;
+                        let choice = crate::module::Choice { account: &name, data: dialog.data, index: idx, active };
+                        return world.modules.choose(world, dialog.module, choice);
                     }
                     Some(ActiveDialog::Talk {
                         script,
@@ -4261,14 +4604,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
                 );
                 out.push_str("ok choose\n");
                 if prev_world != role.world {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 let deliveries =
                     apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
@@ -5637,6 +5980,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            people_late_maps(world);
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -5706,8 +6050,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             out.push_str("drops_end\n");
-            for obj in &world.map_objs {
-                if obj.world == role_world && in_sync_region(obj.x, obj.y, cx, cy) {
+            for obj in world.objs_of(role_world) {
+                if in_sync_region(obj.x, obj.y, cx, cy) {
                     out.push_str(&format!(
                         "mapobj {} {} {} {} {} {}\n",
                         obj.id,
@@ -5826,23 +6170,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             crate::team::command(world, &name, verb, &mut parts)
         }
-        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_move" | "trade_remove"
-        | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"
-        | "trade_cancel" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let (reply, save_accts) = crate::trade::command(world, &name, verb, &mut parts);
-            for acct in save_accts {
-                save_account_snapshot(world, &acct);
-            }
-            reply
-        }
         "pickup" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể nhặt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(drop_id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -5908,7 +6240,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let mut out = String::new();
                 match picked.kind {
                     GroundKind::Money(amt) => {
-                        let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                        let Some(next_cash) = crate::item::checked_add_cash(role.stats.cash, amt) else {
                             ground.insert(pos, picked);
                             return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                         };
@@ -5999,7 +6331,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
                             out.push_str(&role.stats.stat_line(&world.player_tables));
                             role.stat_dirty = false;
-                            out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                            out.push_str(&world.modules.status_lines(role));
                         } else {
                             let iname = item.name.clone();
                             match role.stats.add_to_bag(item) {
@@ -6107,31 +6439,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             reply
         }
-        "enchase" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let reply = crate::enchase::request(world, &name, parts);
-            save_account_snapshot(world, &name);
-            reply
-        }
-        "enchase_preview" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            crate::enchase::preview(world, &name, parts)
-        }
-        "itemdesc" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            crate::enchase::describe(world, &name, parts.next())
-        }
         "dropitem" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể vứt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6146,13 +6458,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                #[cfg(feature = "simbot")]
                 if role
                     .stats
                     .bag
                     .iter()
                     .find(|i| i.uid == uid)
-                    .is_some_and(crate::simbot::bot_card::is_bot_bound_instance)
+                    .is_some_and(|item| world.modules.is_bound(item))
                 {
                     return "msg Vật phẩm cố định không thể vứt bỏ!\nfail bound_item\n".to_string();
                 }
@@ -6293,32 +6604,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             "ok shop_close\n".to_string()
         }
-        "dlg_number" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let number = parts.next().and_then(|v| v.parse::<i32>().ok());
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(record) = accounts.get_mut(&name) else {
-                return "fail enter first\n".to_string();
-            };
-            let active = record.active_session == Some(session_id);
-            let Some(role) = record.role.as_mut() else {
-                return "fail enter first\n".to_string();
-            };
-            if !active || !matches!(role.dialog, Some(ActiveDialog::AdminCardNumber(_))) {
-                return "fail dlg_number\n".to_string();
-            }
-            let Some(ActiveDialog::AdminCardNumber(prompt)) = role.dialog.take() else {
-                return "fail dlg_number\n".to_string();
-            };
-            let (reply, changed) = crate::admin_card::answer_number(role, world, &name, prompt, number);
-            drop(accounts);
-            if changed {
-                save_account_snapshot(world, &name);
-            }
-            reply
-        }
         "dialog_close" => {
             if let Some(name) = account.clone() {
                 let mut accounts = world.accounts.lock().expect("accounts");
@@ -6377,7 +6662,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể cất vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6421,7 +6706,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể lấy vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6465,7 +6750,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể di chuyển vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6536,7 +6821,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể tách vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6574,7 +6859,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể trang bị từ Rương khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6617,7 +6902,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(req) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
                 return "fail box_deposit <amount>\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể gửi tiền khi đang giao dịch!\nfail trading\n".to_string();
             }
             let out = {
@@ -6636,7 +6921,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng để gửi vào Rương.\nfail no_cash\n".to_string();
                 }
-                let Some(next_store) = crate::trade::checked_add_cash(role.stats.store_cash, amt) else {
+                let Some(next_store) = crate::item::checked_add_cash(role.stats.store_cash, amt) else {
                     return "msg Ngân lượng trong Rương đã đầy!\nfail cash_overflow\n".to_string();
                 };
                 role.stats.cash -= amt;
@@ -6657,7 +6942,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(req) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
                 return "fail box_withdraw <amount>\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể rút tiền khi đang giao dịch!\nfail trading\n".to_string();
             }
             let out = {
@@ -6676,7 +6961,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng trong Rương để rút.\nfail no_cash\n".to_string();
                 }
-                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                let Some(next_cash) = crate::item::checked_add_cash(role.stats.cash, amt) else {
                     return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                 };
                 role.stats.store_cash -= amt;
@@ -6695,7 +6980,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let out = {
@@ -6776,7 +7061,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
@@ -6841,7 +7126,564 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
         }
-        "say" => {
+        "friend_list" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut out = crate::social::format_sync_lines(role, &accounts).join("\n");
+            out.push_str("\nok friend_list\n");
+            out
+        }
+        "friend_invite" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let target_raw = parts.collect::<Vec<_>>().join(" ");
+            let target_q = target_raw.trim();
+            if target_q.is_empty() {
+                return "msg Hãy nhập tên người chơi cần kết bạn!\nfail friend_usage\n".to_string();
+            }
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((my_name, my_social)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.social.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            if target_q == my_name || crate::social::decode_wire_token(target_q) == my_name {
+                return "msg Không thể tự kết bạn với chính mình!\nfail friend_self\n".to_string();
+            }
+            let Some((target_acct, target_name)) =
+                crate::social::find_online_player_acct(&accounts, target_q, &name)
+            else {
+                return format!(
+                    "msg Người chơi {target_q} hiện không trực tuyến hoặc không tồn tại!\nfail target_offline\n"
+                );
+            };
+            if crate::social::is_friend(&my_social, &target_name) {
+                return format!("msg {target_name} đã có trong danh sách hảo hữu!\nfail already_friend\n");
+            }
+            if crate::social::blocks_communication(&my_social, &target_name) {
+                return format!(
+                    "msg Bạn đang chặn {target_name} trong sổ bìa đen, hãy gỡ chặn trước!\nfail blacklisted\n"
+                );
+            }
+            let target_blocks = accounts
+                .get(&target_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::blocks_communication(&r.stats.social, &my_name));
+            if target_blocks {
+                return "msg Đối phương từ chối nhận lời mời kết bạn từ bạn!\nfail blacklisted\n"
+                    .to_string();
+            }
+            world
+                .social
+                .lock()
+                .expect("social")
+                .record_invite(&my_name, &target_name);
+            if let Some(t) = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()) {
+                t.pending_events.push(format!(
+                    "friend_invited {}",
+                    crate::social::wire_token(&my_name)
+                ));
+                t.pending_msgs
+                    .push(format!("{my_name} hy vọng cùng với Bạn trở thành hảo hữu"));
+            }
+            format!("msg Đã gửi lời mời kết bạn tới {target_name}.\nok friend_invite\n")
+        }
+        "friend_accept" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let req_raw = parts.collect::<Vec<_>>().join(" ");
+            let req_q = req_raw.trim();
+            if req_q.is_empty() {
+                return "fail friend_usage\n".to_string();
+            }
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(my_name) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.name.clone())
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let Some((req_acct, req_name)) =
+                crate::social::find_online_player_acct(&accounts, req_q, &name)
+            else {
+                return "msg Người mời hiện không trực tuyến!\nfail target_offline\n".to_string();
+            };
+            let has_invite = world
+                .social
+                .lock()
+                .expect("social")
+                .take_invite(&req_name, &my_name);
+            if !has_invite {
+                return "msg Không tìm thấy lời mời kết bạn đang chờ!\nfail no_invite\n".to_string();
+            }
+            let my_blocked = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::blocks_communication(&r.stats.social, &req_name));
+            let req_blocked = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::blocks_communication(&r.stats.social, &my_name));
+            if my_blocked || req_blocked {
+                return "msg Không thể kết bạn do một trong hai bên đang nằm trong sổ bìa đen!\nfail blacklisted\n"
+                    .to_string();
+            }
+            let req_visible = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| !r.stats.social.invisible);
+            let my_visible = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| !r.stats.social.invisible);
+            let add_me = accounts
+                .get_mut(&name)
+                .and_then(|a| a.role.as_mut())
+                .map(|r| {
+                    let res = crate::social::add_friend(
+                        &mut r.stats.social,
+                        &req_name,
+                        jx_role::DEFAULT_FRIEND_GROUP,
+                    );
+                    if res.is_ok() {
+                        r.stat_dirty = true;
+                    }
+                    res
+                });
+            if let Some(Err(code)) = add_me {
+                return format!("msg Danh sách hảo hữu đã đầy!\nfail {code}\n");
+            }
+            let add_req = accounts
+                .get_mut(&req_acct)
+                .and_then(|a| a.role.as_mut())
+                .map(|r| {
+                    let res = crate::social::add_friend(
+                        &mut r.stats.social,
+                        &my_name,
+                        jx_role::DEFAULT_FRIEND_GROUP,
+                    );
+                    if res.is_ok() {
+                        r.stat_dirty = true;
+                    }
+                    res
+                });
+            if let Some(Err(code)) = add_req {
+                if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                    crate::social::remove_friend(&mut me.stats.social, &req_name);
+                }
+                return format!("msg Danh sách hảo hữu của {req_name} đã đầy!\nfail {code}\n");
+            }
+            world
+                .social
+                .lock()
+                .expect("social")
+                .clear_pending_delete_pair(&my_name, &req_name);
+            let grp_tok = crate::social::wire_token(jx_role::DEFAULT_FRIEND_GROUP);
+            let req_ev = format!(
+                "friend_added {} {grp_tok} {}",
+                crate::social::wire_token(&my_name),
+                if my_visible { 1 } else { 0 }
+            );
+            if let Some(req) = accounts.get_mut(&req_acct).and_then(|a| a.role.as_mut()) {
+                req.pending_events.push(req_ev);
+                req.pending_msgs
+                    .push(format!("Bạn đã {my_name} trở thành bằng hữu!"));
+            }
+            let my_ev = format!(
+                "friend_added {} {grp_tok} {}",
+                crate::social::wire_token(&req_name),
+                if req_visible { 1 } else { 0 }
+            );
+            format!("{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n")
+        }
+        "friend_refuse" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let req_raw = parts.collect::<Vec<_>>().join(" ");
+            let req_q = req_raw.trim();
+            if req_q.is_empty() {
+                return "fail friend_usage\n".to_string();
+            }
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(my_name) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.name.clone())
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let resolved = crate::social::find_online_player_acct(&accounts, req_q, &name);
+            let req_name = resolved
+                .as_ref()
+                .map(|(_, rn)| rn.clone())
+                .unwrap_or_else(|| crate::social::decode_wire_token(req_q));
+            if !world
+                .social
+                .lock()
+                .expect("social")
+                .take_invite(&req_name, &my_name)
+            {
+                return "msg Không tìm thấy lời mời kết bạn đang chờ!\nfail no_invite\n".to_string();
+            }
+            if let Some((req_acct, _)) = resolved {
+                if let Some(req) = accounts.get_mut(&req_acct).and_then(|a| a.role.as_mut()) {
+                    req.pending_events.push(format!(
+                        "friend_refused {}",
+                        crate::social::wire_token(&my_name)
+                    ));
+                    req.pending_msgs
+                        .push(format!("{my_name} cự tuyệt xin làm bằng hữu"));
+                }
+            }
+            format!("msg Đã từ chối lời mời kết bạn của {req_name}.\nok friend_refuse\n")
+        }
+        "friend_delete" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let target_raw = parts.collect::<Vec<_>>().join(" ");
+            let target_q = target_raw.trim();
+            if target_q.is_empty() {
+                return "fail friend_usage\n".to_string();
+            }
+            let target_decoded = crate::social::decode_wire_token(target_q);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((my_name, removed_name)) = accounts
+                .get_mut(&name)
+                .and_then(|a| a.role.as_mut())
+                .map(|r| {
+                    let exact = r
+                        .stats
+                        .social
+                        .friends
+                        .iter()
+                        .find(|f| f.name == target_q || f.name == target_decoded)
+                        .map(|f| f.name.clone());
+                    if let Some(ref tn) = exact {
+                        crate::social::remove_friend(&mut r.stats.social, tn);
+                        r.stat_dirty = true;
+                    }
+                    (r.name.clone(), exact)
+                })
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let Some(target_name) = removed_name else {
+                return "msg Người chơi này không có trong danh sách hảo hữu!\nfail friend_not_found\n"
+                    .to_string();
+            };
+            if let Some((target_acct, _)) =
+                crate::social::find_online_player_acct(&accounts, &target_name, &name)
+            {
+                if let Some(t) = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()) {
+                    if crate::social::remove_friend(&mut t.stats.social, &my_name) {
+                        t.stat_dirty = true;
+                    }
+                    t.pending_events.push(format!(
+                        "friend_removed {}",
+                        crate::social::wire_token(&my_name)
+                    ));
+                    t.pending_msgs
+                        .push(format!("{my_name} cùng Bạn hủy bỏ mối quan hệ bằng hữu!"));
+                }
+            } else {
+                world
+                    .social
+                    .lock()
+                    .expect("social")
+                    .queue_offline_delete(&target_name, &my_name);
+            }
+            format!(
+                "friend_removed {}\nmsg {target_name} bị lược bỏ rồi!\nok friend_delete\n",
+                crate::social::wire_token(&target_name)
+            )
+        }
+        "friend_group_add" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw = parts.collect::<Vec<_>>().join(" ");
+            let grp = crate::social::decode_wire_token(&raw);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            match crate::social::add_group(&mut role.stats.social, &grp) {
+                Ok(()) => {
+                    role.stat_dirty = true;
+                    format!(
+                        "friend_group {}\nok friend_group_add\n",
+                        crate::social::wire_token(&grp)
+                    )
+                }
+                Err(code) => format!("msg Không thể tạo nhóm bạn ({code})!\nfail {code}\n"),
+            }
+        }
+        "friend_group_rename" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(old_tok) = parts.next() else {
+                return "fail friend_group_rename <old> <new>\n".to_string();
+            };
+            let Some(new_tok) = parts.next() else {
+                return "fail friend_group_rename <old> <new>\n".to_string();
+            };
+            let old_name = crate::social::decode_wire_token(old_tok);
+            let new_name = crate::social::decode_wire_token(new_tok);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            match crate::social::rename_group(&mut role.stats.social, &old_name, &new_name) {
+                Ok(()) => {
+                    role.stat_dirty = true;
+                    format!(
+                        "friend_group_renamed {} {}\nok friend_group_rename\n",
+                        crate::social::wire_token(&old_name),
+                        crate::social::wire_token(&new_name)
+                    )
+                }
+                Err(code) => format!("msg Không thể đổi tên nhóm bạn ({code})!\nfail {code}\n"),
+            }
+        }
+        "friend_group_delete" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw = parts.collect::<Vec<_>>().join(" ");
+            let grp = crate::social::decode_wire_token(&raw);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            match crate::social::delete_group(&mut role.stats.social, &grp) {
+                Ok(()) => {
+                    role.stat_dirty = true;
+                    format!(
+                        "friend_group_deleted {}\nok friend_group_delete\n",
+                        crate::social::wire_token(&grp)
+                    )
+                }
+                Err(code) => format!("msg Không thể xóa nhóm bạn ({code})!\nfail {code}\n"),
+            }
+        }
+        "friend_move" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(friend_tok) = parts.next() else {
+                return "fail friend_move <friend> <group>\n".to_string();
+            };
+            let grp_raw = parts.collect::<Vec<_>>().join(" ");
+            let friend_name = crate::social::decode_wire_token(friend_tok);
+            let grp = crate::social::decode_wire_token(&grp_raw);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let exact_friend = role
+                .stats
+                .social
+                .friends
+                .iter()
+                .find(|f| f.name == friend_tok || f.name == friend_name)
+                .map(|f| f.name.clone())
+                .unwrap_or(friend_name);
+            match crate::social::move_friend_to_group(&mut role.stats.social, &exact_friend, &grp) {
+                Ok(()) => {
+                    role.stat_dirty = true;
+                    format!(
+                        "friend_moved {} {}\nok friend_move\n",
+                        crate::social::wire_token(&exact_friend),
+                        crate::social::wire_token(&grp)
+                    )
+                }
+                Err(code) => format!("msg Không thể chuyển nhóm bạn ({code})!\nfail {code}\n"),
+            }
+        }
+        "blacklist_add" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw = parts.collect::<Vec<_>>().join(" ");
+            let q = raw.trim();
+            if q.is_empty() {
+                return "fail blacklist_usage\n".to_string();
+            }
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(my_name) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.name.clone())
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let target_name = crate::social::find_online_player_acct(&accounts, q, &name)
+                .map(|(_, rn)| rn)
+                .unwrap_or_else(|| crate::social::decode_wire_token(q));
+            if target_name == my_name {
+                return "msg Không thể tự đưa mình vào sổ bìa đen!\nfail blacklist_self\n"
+                    .to_string();
+            }
+            let was_friend = accounts
+                .get_mut(&name)
+                .and_then(|a| a.role.as_mut())
+                .map(|r| {
+                    let removed = crate::social::remove_friend(&mut r.stats.social, &target_name);
+                    let res = crate::social::add_blacklist(&mut r.stats.social, &target_name);
+                    if res.is_ok() || removed {
+                        r.stat_dirty = true;
+                    }
+                    (removed, res)
+                });
+            let Some((removed, add_res)) = was_friend else {
+                return "fail enter first\n".to_string();
+            };
+            match add_res {
+                Ok(added) => {
+                    if removed {
+                        if let Some((target_acct, _)) =
+                            crate::social::find_online_player_acct(&accounts, &target_name, &name)
+                        {
+                            if let Some(t) = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()) {
+                                if crate::social::remove_friend(&mut t.stats.social, &my_name) {
+                                    t.stat_dirty = true;
+                                }
+                                t.pending_events.push(format!(
+                                    "friend_removed {}",
+                                    crate::social::wire_token(&my_name)
+                                ));
+                            }
+                        } else {
+                            world
+                                .social
+                                .lock()
+                                .expect("social")
+                                .queue_offline_delete(&target_name, &my_name);
+                        }
+                    }
+                    if added {
+                        format!(
+                            "blacklist_added {}\nmsg Đã thêm {target_name} vào sổ bìa đen.\nok blacklist_add\n",
+                            crate::social::wire_token(&target_name)
+                        )
+                    } else {
+                        format!("msg {target_name} đã ở trong sổ bìa đen!\nok blacklist_add\n")
+                    }
+                }
+                Err(code) => format!("msg Sổ bìa đen đã đầy!\nfail {code}\n"),
+            }
+        }
+        "blacklist_remove" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw = parts.collect::<Vec<_>>().join(" ");
+            let q = raw.trim();
+            if q.is_empty() {
+                return "fail blacklist_usage\n".to_string();
+            }
+            let decoded = crate::social::decode_wire_token(q);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let exact = role
+                .stats
+                .social
+                .blacklist
+                .iter()
+                .find(|n| n.as_str() == q || n.as_str() == decoded)
+                .cloned();
+            let Some(target_name) = exact else {
+                return "msg Người chơi này không có trong sổ bìa đen!\nfail blacklist_not_found\n"
+                    .to_string();
+            };
+            crate::social::remove_blacklist(&mut role.stats.social, &target_name);
+            role.stat_dirty = true;
+            format!(
+                "blacklist_removed {}\nmsg Đã gỡ {target_name} khỏi sổ bìa đen.\nok blacklist_remove\n",
+                crate::social::wire_token(&target_name)
+            )
+        }
+        "enemy_delete" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw = parts.collect::<Vec<_>>().join(" ");
+            let q = raw.trim();
+            if q.is_empty() {
+                return "fail enemy_usage\n".to_string();
+            }
+            let decoded = crate::social::decode_wire_token(q);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let exact = role
+                .stats
+                .social
+                .enemies
+                .iter()
+                .find(|n| n.as_str() == q || n.as_str() == decoded)
+                .cloned();
+            let Some(target_name) = exact else {
+                return "msg Người chơi này không có trong danh sách cừu nhân!\nfail enemy_not_found\n"
+                    .to_string();
+            };
+            crate::social::remove_enemy(&mut role.stats.social, &target_name);
+            role.stat_dirty = true;
+            format!(
+                "enemy_removed {}\nmsg Đã xóa {target_name} khỏi danh sách cừu nhân.\nok enemy_delete\n",
+                crate::social::wire_token(&target_name)
+            )
+        }
+        "friend_invisible" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let invisible = match parts.next() {
+                Some("1" | "on" | "true") => true,
+                Some("0" | "off" | "false") => false,
+                _ => return "fail friend_invisible <0|1>\n".to_string(),
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((my_name, changed)) = accounts
+                .get_mut(&name)
+                .and_then(|a| a.role.as_mut())
+                .map(|r| {
+                    let prev = r.stats.social.invisible;
+                    r.stats.social.invisible = invisible;
+                    if prev != invisible {
+                        r.stat_dirty = true;
+                    }
+                    (r.name.clone(), prev != invisible)
+                })
+            else {
+                return "fail enter first\n".to_string();
+            };
+            if changed {
+                crate::social::notify_presence_change(&mut accounts, &name, &my_name, !invisible);
+            }
+            format!(
+                "friend_invisible {}\nok friend_invisible {}\n",
+                if invisible { 1 } else { 0 },
+                if invisible { 1 } else { 0 }
+            )
+        }
+        "say" | "saylinks" => {
             const MAX_CHAT_LEN_BYTES: usize = 255;
             const CHAT_COOLDOWN_TICKS: u64 = 20;
             let Some(name) = account.clone() else {
@@ -6861,24 +7703,97 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 "tong" => 1u32 << 5,
                 _ => 0,
             };
-            let text: String = parts.collect::<Vec<_>>().join(" ");
+            let (whisper_target, text) = if channel == "whisper" {
+                let Some(target) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return "msg Hãy nhập tên người nhận mật ngữ!\nfail whisper_usage\n".to_string();
+                };
+                (Some(target.to_string()), parts.collect::<Vec<_>>().join(" "))
+            } else {
+                (None, parts.collect::<Vec<_>>().join(" "))
+            };
             if text.trim().is_empty() {
                 return "ok say\n".to_string();
             }
             let clean = clean_line(&text);
-            if clean.len() > MAX_CHAT_LEN_BYTES {
+            let linked = if verb == "saylinks" {
+                match jx_data::chat_link::split_draft(&clean) {
+                    Some(parts) => Some(parts),
+                    None => return "fail invalid_item_link\n".to_string(),
+                }
+            } else { None };
+            if (linked.is_none() && clean.len() > MAX_CHAT_LEN_BYTES) || clean.len() > 2048 {
                 return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n".to_string();
             }
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
-            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick)) = accounts
+            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick, chat_forbidden)) = accounts
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| (r.name.clone(), r.stats.faction.clone(), r.world, r.x, r.y, r.last_chat_tick))
+                .map(|r| {
+                    (
+                        r.name.clone(),
+                        r.stats.faction.clone(),
+                        r.world,
+                        r.x,
+                        r.y,
+                        r.last_chat_tick,
+                        r.stats.chat_forbidden,
+                    )
+                })
             else {
                 return "fail enter first\n".to_string();
             };
+            // `KServerCore::PayForSpeech` (`0x0804e920`, check at `0x0804e960`):
+            // bit `0x1` at `KPlayer + 0x20394` (`SetChatFlag`) forbids speaking on all channels.
+            if chat_forbidden {
+                return "msg Bạn đang bị cấm trò chuyện!\nfail chat_forbidden\n".to_string();
+            }
+            // Only the server can supply item details. Resolve every ID against the
+            // sender's current bag or equipment before publishing any message.
+            let mut bot_text = clean.clone();
+            let linked_payload = if let Some(parts) = linked {
+                bot_text.clear();
+                let stats = &accounts.get(&name).and_then(|a| a.role.as_ref()).unwrap().stats;
+                let mut encoded = Vec::new();
+                let mut display_len = 0usize;
+                for (text, uid) in parts {
+                    display_len += text.len();
+                    bot_text.push_str(&text);
+                    encoded.push(jx_data::chat_link::hex_encode(&text));
+                    if let Some(uid) = uid {
+                        let item = stats
+                            .bag
+                            .iter()
+                            .find(|i| i.uid == uid)
+                            .map(|i| (i, 0, None))
+                            .or_else(|| {
+                                stats.equipped.iter().enumerate().find_map(|(slot, i)| {
+                                    i.as_ref()
+                                        .filter(|i| i.uid == uid)
+                                        .map(|i| (i, stats.equip_active_count(slot), Some(slot)))
+                                })
+                            });
+                        let Some((item, active, worn)) = item else {
+                            return "msg Vật phẩm không còn thuộc hành trang hoặc trang bị.\nfail invalid_item_link\n"
+                                .to_string();
+                        };
+                        display_len += item.name.len() + 2;
+                        bot_text.push_str(&format!("[{}]", item.name));
+                        let snapshot =
+                            jx_data::chat_link::item_snapshot(&item.protocol_fields(active), worn);
+                        encoded.push(jx_data::chat_link::hex_encode(&snapshot));
+                    }
+                }
+                if display_len > MAX_CHAT_LEN_BYTES {
+                    return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n"
+                        .to_string();
+                }
+                Some(encoded.join("."))
+            } else {
+                None
+            };
             // Only the people of a channel may read it.
+            let mut whisper_target_acct: Option<String> = None;
             let team = match channel {
                 "team" => {
                     let teams = world.teams.lock().expect("teams");
@@ -6890,7 +7805,95 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 "faction" if faction.is_empty() => {
                     return "msg Bạn chưa gia nhập môn phái!\nfail no_faction\n".to_string();
                 }
-                "whisper" | "tong" => {
+                "whisper" => {
+                    let target_name = whisper_target.as_deref().unwrap_or("");
+                    if target_name == role_name || crate::social::decode_wire_token(target_name) == role_name {
+                        return "msg Không thể gửi mật ngữ cho chính mình!\nfail whisper_self\n".to_string();
+                    }
+                    if let Some((target_acct, _)) =
+                        crate::social::find_online_player_acct(&accounts, target_name, &name)
+                    {
+                        let blocked = accounts
+                            .get(&target_acct)
+                            .and_then(|a| a.role.as_ref())
+                            .is_some_and(|r| crate::social::blocks_communication(&r.stats.social, &role_name));
+                        if blocked {
+                            return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
+                                .to_string();
+                        }
+                        whisper_target_acct = Some(target_acct);
+                    } else {
+                        // Recipient is offline (`game_y_unpacked.exe` `0x45bd10..0x45bd65`):
+                        // - Existing offline character (`0x53b854`): queue & deliver on next login.
+                        // - Non-existent character (`0x53b80c`): reject without burning cooldown.
+                        let on_cooldown = last_chat_tick
+                            .is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS);
+                        let target_disp = crate::social::decode_wire_token(target_name);
+                        let not_found_reply = format!(
+                            "msg Xin thông cảm, {target_disp} không ở trong VLTK, tin tức không thể chuyển đến!\nfail target_offline\n"
+                        );
+                        if let Some(goddess) = world.goddess.clone() {
+                            // Never hold `accounts` across Goddess TCP I/O.
+                            drop(accounts);
+                            if on_cooldown {
+                                return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n"
+                                    .to_string();
+                            }
+                            match goddess.queue_offline_whisper(
+                                target_name,
+                                &role_name,
+                                &bot_text,
+                                jx_role::MAX_OFFLINE_WHISPERS,
+                            ) {
+                                Ok(()) => {
+                                    let mut accounts = world.accounts.lock().expect("accounts");
+                                    if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                                        me.last_chat_tick = Some(now);
+                                    }
+                                    let echo = match linked_payload.as_deref() {
+                                        Some(payload) => format!("chatlink whisper ->{target_name} {payload}"),
+                                        None => format!("chat whisper ->{target_name} {bot_text}"),
+                                    };
+                                    return format!(
+                                        "{echo}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
+                                    );
+                                }
+                                Err(jx_role::ClientError::Remote { code, .. }) if code == "blacklisted" => {
+                                    return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
+                                        .to_string();
+                                }
+                                Err(_) => return not_found_reply,
+                            }
+                        } else {
+                            let mut social_rt = world.social.lock().expect("social");
+                            let Some((canonical_target, bl)) = social_rt.resolve_known_role(target_name) else {
+                                return not_found_reply;
+                            };
+                            if bl.iter().any(|b| b == &role_name) {
+                                return "msg Đối phương đã đưa bạn vào sổ bìa đen, không thể gửi mật ngữ!\nfail blacklisted\n"
+                                    .to_string();
+                            }
+                            if on_cooldown {
+                                return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n"
+                                    .to_string();
+                            }
+                            social_rt.queue_offline_whisper(&canonical_target, &role_name, &bot_text);
+                            drop(social_rt);
+                            if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                                me.last_chat_tick = Some(now);
+                            }
+                            let echo = match linked_payload.as_deref() {
+                                Some(payload) => format!("chatlink whisper ->{target_name} {payload}"),
+                                None => format!("chat whisper ->{target_name} {bot_text}"),
+                            };
+                            return format!(
+                                "{echo}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
+                            );
+                        }
+                    }
+                    Vec::new()
+                }
+                "tong" => {
                     return "msg Kênh trò chuyện này chưa mở!\nfail channel_closed\n".to_string();
                 }
                 _ => Vec::new(),
@@ -6904,20 +7907,44 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     );
                 }
             }
-            // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction share a 20-tick counter.
-            if matches!(channel, "near" | "team" | "faction")
+            // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction/whisper share a 20-tick counter.
+            if matches!(channel, "near" | "team" | "faction" | "whisper")
                 && last_chat_tick.is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS)
             {
                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
             }
             if channel == "world" {
                 crate::listen::record_world_chat_tick(world, &name, now);
-            } else if matches!(channel, "near" | "team" | "faction") {
+            } else if matches!(channel, "near" | "team" | "faction" | "whisper") {
                 if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     me.last_chat_tick = Some(now);
                 }
             }
-            let line = format!("chat {channel} {role_name} {clean}");
+            if channel == "whisper" {
+                let target_name = whisper_target.as_deref().unwrap_or("");
+                let (recv_line, echo_line) = match linked_payload {
+                    Some(payload) => (
+                        format!("chatlink whisper {role_name} {payload}"),
+                        format!("chatlink whisper ->{target_name} {payload}"),
+                    ),
+                    None => (
+                        format!("chat whisper {role_name} {clean}"),
+                        format!("chat whisper ->{target_name} {clean}"),
+                    ),
+                };
+                if let Some(target_acct) = whisper_target_acct.as_deref() {
+                    if let Some(target) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
+                        if (target.muted_channels & channel_bit) == 0 {
+                            target.pending_events.push(recv_line);
+                        }
+                    }
+                }
+                return format!("{echo_line}\nok say\n");
+            }
+            let line = match linked_payload {
+                Some(payload) => format!("chatlink {channel} {role_name} {payload}"),
+                None => format!("chat {channel} {role_name} {clean}"),
+            };
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
                 if (other.muted_channels & channel_bit) != 0 {
@@ -6934,11 +7961,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             if channel == "near" {
-                #[cfg(feature = "simbot")]
-                {
-                    drop(accounts);
-                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
-                }
+                drop(accounts);
+                world.modules.on_near_chat(world, &name, &bot_text);
             }
             format!("{line}\nok say\n")
         }
@@ -6946,7 +7970,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể dùng thuốc khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
@@ -7069,7 +8093,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -7094,20 +8118,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "fail no_item\n".to_string();
                 };
-                if crate::admin_card::is_card(&role.stats.bag[idx]) {
-                    return if active {
-                        crate::admin_card::open(role, world, &name, uid)
-                    } else {
-                        "fail admin_card_denied\n".into()
-                    };
-                }
-                #[cfg(feature = "simbot")]
-                if crate::simbot::bot_card::is_bot_card(&role.stats.bag[idx]) {
-                    return if active && crate::simbot::is_gm_account(world, &name) {
-                        crate::simbot::bot_card::open_dialog_reply(role)
-                    } else {
-                        "fail bot_card_denied\n".into()
-                    };
+                let item = role.stats.bag[idx].clone();
+                if let Some(reply) = world.modules.use_item(world, role, &name, &item, active) {
+                    return reply;
                 }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {
@@ -7194,7 +8207,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
@@ -7257,7 +8270,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
             }
             let (Some(src), Some(dst)) = (
@@ -7287,7 +8300,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
@@ -7312,7 +8325,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -7347,8 +8360,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "msg Vật phẩm không còn trong hành trang.\nok sell fail\n".to_string();
                 };
-                #[cfg(feature = "simbot")]
-                if crate::simbot::bot_card::is_bot_bound_instance(&role.stats.bag[idx]) {
+                if world.modules.is_bound(&role.stats.bag[idx]) {
                     return "msg Vật phẩm cố định không thể bán!\nok sell fail\n".to_string();
                 }
                 if !role.stats.bag[idx].is_sellable() {
@@ -7363,7 +8375,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 };
                 let gain = role.stats.bag[idx].sell_price_for_qty(sell_qty);
-                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, gain) else {
+                let Some(next_cash) = crate::item::checked_add_cash(role.stats.cash, gain) else {
                     return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                 };
                 let iname = if sell_qty == available {
@@ -7470,7 +8482,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
             }
             let reply = {
@@ -7493,7 +8505,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.stats.bag.retain(|it| {
                     if it.genre == crate::item::ITEM_GENRE_EQUIP && it.quality == 0 && it.is_sellable() {
                         let gain = it.sell_price();
-                        if let Some(next) = crate::trade::checked_add_cash(cash_cursor, gain) {
+                        if let Some(next) = crate::item::checked_add_cash(cash_cursor, gain) {
                             cash_cursor = next;
                             total_gain = total_gain.saturating_add(gain);
                             sold_count += 1;
@@ -7527,7 +8539,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Đang giao dịch, không thể mua vật phẩm!\nfail trading\n".to_string();
             }
             let Some(item_key) = parts.next() else {
@@ -7659,7 +8671,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             reply
         }
         "quit" => "bye\n".to_string(),
-        _ => "fail unknown\n".to_string(),
+        _ => world.modules.command(world, verb, account.as_deref(), session_id, &parts.collect::<Vec<_>>()),
     }
 }
 

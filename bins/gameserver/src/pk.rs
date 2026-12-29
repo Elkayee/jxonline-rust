@@ -254,6 +254,9 @@ pub fn open_revenge(
     if other.stats.fight_state == 0 {
         return Err("Đối phương đang ở trạng thái phi chiến đấu!");
     }
+    if me.stats.forbid_enmity || other.stats.forbid_enmity {
+        return Err("Khu vực này cấm cừu sát!");
+    }
     // `m_Camp`: the own camp, not the camp of the party.
     let own_camp = |s: &CharacterStats| if s.camp != 0 { s.camp } else { faction_camp(&s.faction) };
     if own_camp(&me.stats) == CAMP_BEGIN {
@@ -714,10 +717,11 @@ fn settle(
 
 /// [`settle`] with the trade and ground locks. The caller holds `accounts`.
 pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, victim: &str, killer: &str, now: u64) {
-    let trading = crate::trade::is_trading(world, victim);
+    let trading = world.modules.is_busy(victim);
     let seed = now ^ (fnv1a(victim) as u64) << 21 ^ fnv1a(killer) as u64;
     let falls = settle(accounts, &world.player_tables, victim, killer, trading, seed);
-    crate::trade::close_for_player_locked(world, accounts, victim, "dead");
+    crate::social::make_enemy_on_pk_death(accounts, victim, killer);
+    world.modules.on_death(world, accounts, victim);
     let Some(v) = role(accounts, victim) else { return };
     let mut ground = world.ground_items.lock().expect("ground_items");
     for kind in falls {
