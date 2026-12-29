@@ -104,6 +104,7 @@ pub struct CompanionState {
     pub status_msg: String,
     pub order_follow: bool,
     pub order_attack: bool,
+    pub confirm_delete_id: Option<u32>,
     home_role: Option<String>,
     pending_bind_switch: Option<Option<String>>,
     incoming_view: Option<CompanionViewSnapshot>,
@@ -137,6 +138,7 @@ impl Default for CompanionState {
             status_msg: "Chọn đồng đội để điều khiển.".into(),
             order_follow: true,
             order_attack: true,
+            confirm_delete_id: None,
             home_role: None,
             pending_bind_switch: None,
             incoming_view: None,
@@ -157,6 +159,17 @@ impl CompanionState {
 
     pub fn max_comp_scroll(&self) -> usize {
         self.list.len().saturating_sub(COMP_ROWS)
+    }
+
+    pub fn request_delete(&mut self, id: u32) -> bool {
+        if self.confirm_delete_id == Some(id) {
+            self.confirm_delete_id = None;
+            true
+        } else {
+            self.confirm_delete_id = Some(id);
+            self.status_msg = format!("Bấm Xóa lần nữa để xác nhận xóa #{id}.");
+            false
+        }
     }
 
     pub fn commit_level_buf(&mut self) {
@@ -841,6 +854,7 @@ fn handle_hotkey(
             state.level_buf.clear();
         }
     } else if state.open && keys.just_pressed(KeyCode::Escape) {
+        state.confirm_delete_id = None;
         state.open = false;
     }
 
@@ -901,6 +915,7 @@ fn handle_buttons(
         pointer.consume_left();
         match btn {
             CompBtn::Close => {
+                state.confirm_delete_id = None;
                 state.open = false;
             }
             CompBtn::Faction(idx) => {
@@ -936,6 +951,7 @@ fn handle_buttons(
                 let idx = state.comp_scroll + i;
                 if let Some(entry) = state.list.get(idx) {
                     let id = entry.bot_id;
+                    state.confirm_delete_id = None;
                     state.selected_id = Some(id);
                     // Save outgoing character's binds NOW, before server pushes the new character's skills.
                     stats.save_skill_binds(&f.account, &f.role);
@@ -971,11 +987,14 @@ fn handle_buttons(
             }
             CompBtn::DeleteSelected => {
                 if let Some(id) = state.viewing_id.or(state.selected_id) {
-                    let _ = net.tx.send(format!("simbot_delete {id}"));
-                    state.request_exit_view();
+                    if state.request_delete(id) {
+                        let _ = net.tx.send(format!("simbot_delete {id}"));
+                        state.request_exit_view();
+                    }
                 }
             }
             CompBtn::BackToPlayer => {
+                state.confirm_delete_id = None;
                 stats.save_skill_binds(&f.account, &f.role);
                 state.request_exit_view();
             }
@@ -984,8 +1003,38 @@ fn handle_buttons(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Leadership tier line matching `level_lead_exp.txt` caps (#714, #715).
+pub fn lead_cap_line(lead_level: i32) -> String {
+    let (cap, next) = match lead_level {
+        27.. => (7, None),
+        19..=26 => (6, Some((27, 7))),
+        12..=18 => (5, Some((19, 6))),
+        6..=11 => (4, Some((12, 5))),
+        1..=5 => (3, Some((6, 4))),
+        _ => (0, Some((1, 3))),
+    };
+    match next {
+        Some((nl, ncap)) => format!("Lãnh đạo cấp {lead_level}: tối đa {cap} bot. Cấp {nl}: {ncap} bot."),
+        None => format!("Lãnh đạo cấp {lead_level}: tối đa {cap} bot."),
+    }
+}
+
+/// Short Vietnamese status label for a companion row (#715).
+pub fn companion_status_label(active: bool, follow: bool, attack: bool) -> &'static str {
+    if !active {
+        "Đang nghỉ"
+    } else if !follow {
+        "Đứng yên"
+    } else if attack {
+        "Đang đánh"
+    } else {
+        "Đang theo"
+    }
+}
+
 fn sync_ui(
     state: Res<CompanionState>,
+    team: Option<Res<crate::team_ui::TeamState>>,
     mut root_q: Query<&mut Node, With<CompanionRoot>>,
     mut view_sec_q: Query<&mut Node, (With<ViewingSection>, Without<CompanionRoot>, Without<RecruitSection>)>,
     mut recruit_sec_q: Query<&mut Node, (With<RecruitSection>, Without<CompanionRoot>, Without<ViewingSection>)>,
@@ -1022,8 +1071,9 @@ fn sync_ui(
         txt.set_if_neq(BitmapText::label(state.status_msg.clone(), UiFont::SM_F32, TEXT_WARN));
     }
     for mut txt in &mut list_hdr_q {
+        let lead = team.as_ref().map_or(1, |t| t.lead_level.max(1));
         txt.set_if_neq(BitmapText::label(
-            format!("Đồng đội ({}/{MAX_COMPANIONS}):", state.active_count()),
+            format!("Đồng đội ({}/{MAX_COMPANIONS}) - {}", state.active_count(), lead_cap_line(lead)),
             UiFont::SM_F32,
             TEXT_GOLD,
         ));
@@ -1040,8 +1090,9 @@ fn sync_ui(
     for (row, mut txt) in &mut comp_txt_q {
         let idx = state.comp_scroll + row.0;
         if let Some(entry) = state.list.get(idx) {
+            let status = companion_status_label(entry.active, state.order_follow, state.order_attack);
             let color = if state.viewing_id == Some(entry.bot_id) { TEXT_GREEN } else if state.selected_id == Some(entry.bot_id) { TEXT_GOLD } else { TEXT_MAIN };
-            txt.set_if_neq(BitmapText::label(format!("{} ({})", entry.name, entry.level), UiFont::SM_F32, color));
+            txt.set_if_neq(BitmapText::label(format!("{} ({}) - {status}", entry.name, entry.level), UiFont::SM_F32, color));
         }
     }
     for (tb, mut bg, mut border) in &mut toggle_btn_q {
@@ -1113,5 +1164,26 @@ mod tests {
         s.commit_level_buf();
         assert_eq!(s.pick_level, 85);
         assert!(!s.level_editing);
+    }
+
+    #[test]
+    fn leadership_line_status_labels_and_two_step_delete_work() {
+        assert_eq!(
+            lead_cap_line(12),
+            "Lãnh đạo cấp 12: tối đa 5 bot. Cấp 19: 6 bot."
+        );
+        assert_eq!(lead_cap_line(27), "Lãnh đạo cấp 27: tối đa 7 bot.");
+        assert_eq!(companion_status_label(false, true, true), "Đang nghỉ");
+        assert_eq!(companion_status_label(true, false, true), "Đứng yên");
+        assert_eq!(companion_status_label(true, true, true), "Đang đánh");
+        assert_eq!(companion_status_label(true, true, false), "Đang theo");
+
+        let mut s = CompanionState::default();
+        assert!(!s.request_delete(3));
+        assert_eq!(s.confirm_delete_id, Some(3));
+        assert!(!s.request_delete(4));
+        assert_eq!(s.confirm_delete_id, Some(4));
+        assert!(s.request_delete(4));
+        assert_eq!(s.confirm_delete_id, None);
     }
 }
