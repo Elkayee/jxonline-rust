@@ -7616,6 +7616,51 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             out
         }
+        // Quay lại bãi qua Thổ Địa Phù (`KPlayer::BackToTownPortal` `0x080c22d0`).
+        "return_portal" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            if world.modules.is_busy(&name) {
+                return "msg Không thể quay lại khi đang giao dịch!\nfail trading\n".to_string();
+            }
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                let Some(p) = role.stats.portal_pos.take() else {
+                    return "msg Không có điểm quay lại của Thổ Địa Phù!\nfail no_portal_pos\n".to_string();
+                };
+                if p.remaining_frames <= 0 {
+                    return "msg Điểm quay lại của Thổ Địa Phù đã hết hạn!\nfail portal_expired\n".to_string();
+                }
+                role.world = p.world;
+                role.x = p.x;
+                role.y = p.y;
+                role.stats.set_fight_state(1);
+                role.last_trap_id = 0;
+                role.open_box_at = None;
+                role.open_shop_at = None;
+                role.open_shop_id = 0;
+                role.open_ktc = false;
+                role.dialog = None;
+                role.stat_dirty = false;
+                format!(
+                    "warp {} {} {}\nmsg Quay lại vị trí Thổ Địa Phù cũ!\n{}ok return_portal {}\n",
+                    p.world,
+                    p.x,
+                    p.y,
+                    role.stats.stat_line(&world.player_tables),
+                    p.world
+                )
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
         // Submit items to an active `GiveItemUI` dialog: `dlg_give [<uid1> <uid2> ...]`
         "dlg_give" => {
             let Some(name) = account.clone() else {

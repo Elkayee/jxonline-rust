@@ -554,8 +554,25 @@ pub enum P0Btn {
     CloseModals,
     // Auto settings
     AutoCycleRadius,
+    AutoToggleLife,
     AutoCycleHpPct,
+    AutoCycleLifeCd,
+    AutoToggleMana,
     AutoCycleMpPct,
+    AutoCycleManaCd,
+    AutoToggleComboLife,
+    AutoCycleComboStop,
+    AutoCycleComboGap,
+    AutoToggleAntiPoison,
+    AutoToggleTpLife,
+    AutoToggleTpMana,
+    AutoToggleTpNoBlood,
+    AutoToggleTpNoMana,
+    AutoToggleTpHighMoney,
+    AutoToggleTpDamageEquip,
+    AutoToggleTpBagFull,
+    AutoToggleReturnPortal,
+    AutoCycleReturnPortalSecs,
     AutoToggleBuff,
     AutoCyclePickup,
     AutoToggleReturn,
@@ -1034,10 +1051,106 @@ pub fn rebuild_p0_panels(
 
                 match active_tab {
                     AutoPlayTab::Recovery => {
-                        page.spawn(BitmapText::label("Tự dùng dược phẩm & thoát hiểm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, true);
-                        row_item(page, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, true);
-                        row_item(page, "Tự Thổ Địa Phù (HP<18%):", if a.config.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.config.auto_portal);
+                        let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
+                            parent
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|r| {
+                                    for (lbl, val, act, active) in items {
+                                        r.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|cell| {
+                                            cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
+                                            spawn_btn(
+                                                cell,
+                                                val,
+                                                act,
+                                                if active { BTN_ACTIVE } else { BTN_BG },
+                                                TEXT_MAIN,
+                                                10.5,
+                                            );
+                                        });
+                                    }
+                                });
+                        };
+                        let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
+
+                        // [LifeGuide] Tự dùng dược phẩm (% / ms)
+                        page.spawn(BitmapText::label("Tự dùng dược phẩm (% / ms)", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bơm SL", on_off(a.config.life_enabled), P0Btn::AutoToggleLife, a.config.life_enabled),
+                                ("%", format!("{}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, a.config.life_enabled),
+                                ("ms", format!("{}", a.config.life_cd_ms), P0Btn::AutoCycleLifeCd, a.config.life_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bơm NL", on_off(a.config.mana_enabled), P0Btn::AutoToggleMana, a.config.mana_enabled),
+                                ("%", format!("{}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, a.config.mana_enabled),
+                                ("ms", format!("{}", a.config.mana_cd_ms), P0Btn::AutoCycleManaCd, a.config.mana_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("3 ô", on_off(a.config.combo_life_enabled), P0Btn::AutoToggleComboLife, a.config.combo_life_enabled),
+                                ("Dừng", format!("{}%", a.config.combo_life_stop_pct), P0Btn::AutoCycleComboStop, a.config.combo_life_enabled),
+                                ("Gap", format!("{}ms", a.config.combo_life_gap_ms), P0Btn::AutoCycleComboGap, a.config.combo_life_enabled),
+                            ],
+                        );
+
+                        // [TownPortalGuide] Tự dùng Thổ Địa Phù
+                        page.spawn(BitmapText::label("Tự dùng Thổ Địa Phù", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("S/L <", if a.config.tp_life_less { format!("{}", a.config.tp_life_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpLife, a.config.tp_life_less),
+                                ("N/L <", if a.config.tp_mana_less { format!("{}", a.config.tp_mana_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpMana, a.config.tp_mana_less),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hết bình SL", on_off(a.config.tp_no_blood), P0Btn::AutoToggleTpNoBlood, a.config.tp_no_blood),
+                                ("Hết bình NL", on_off(a.config.tp_no_mana), P0Btn::AutoToggleTpNoMana, a.config.tp_no_mana),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Tiền>(v)", if a.config.tp_high_money { format!("{}v", a.config.tp_high_money_van) } else { "Tắt".into() }, P0Btn::AutoToggleTpHighMoney, a.config.tp_high_money),
+                                ("Đồ hư<", if a.config.tp_damage_equip { format!("{}", a.config.tp_damage_dur) } else { "Tắt".into() }, P0Btn::AutoToggleTpDamageEquip, a.config.tp_damage_equip),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hết chỗ túi", on_off(a.config.tp_bag_full), P0Btn::AutoToggleTpBagFull, a.config.tp_bag_full),
+                                ("Nguy<18%", on_off(a.config.auto_portal), P0Btn::AutoTogglePortal, a.config.auto_portal),
+                            ],
+                        );
+
+                        // [OtherGuide] Tự động thực hiện
+                        page.spawn(BitmapText::label("Tự động thực hiện", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Giải độc", on_off(a.config.anti_poison), P0Btn::AutoToggleAntiPoison, a.config.anti_poison),
+                                ("Trở lại", on_off(a.config.return_from_portal), P0Btn::AutoToggleReturnPortal, a.config.return_from_portal),
+                                ("Chờ", format!("{}s", a.config.return_from_portal_secs), P0Btn::AutoCycleReturnPortalSecs, a.config.return_from_portal),
+                            ],
+                        );
                     }
                     AutoPlayTab::Pick => {
                         page.spawn(BitmapText::label("Thiết lập nhặt vật phẩm", 12.0, Color::srgb_u8(245, 232, 164)));
@@ -1521,8 +1634,25 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         },
         P0Btn::AutoTab(_)
         | P0Btn::AutoCycleRadius
+        | P0Btn::AutoToggleLife
         | P0Btn::AutoCycleHpPct
+        | P0Btn::AutoCycleLifeCd
+        | P0Btn::AutoToggleMana
         | P0Btn::AutoCycleMpPct
+        | P0Btn::AutoCycleManaCd
+        | P0Btn::AutoToggleComboLife
+        | P0Btn::AutoCycleComboStop
+        | P0Btn::AutoCycleComboGap
+        | P0Btn::AutoToggleAntiPoison
+        | P0Btn::AutoToggleTpLife
+        | P0Btn::AutoToggleTpMana
+        | P0Btn::AutoToggleTpNoBlood
+        | P0Btn::AutoToggleTpNoMana
+        | P0Btn::AutoToggleTpHighMoney
+        | P0Btn::AutoToggleTpDamageEquip
+        | P0Btn::AutoToggleTpBagFull
+        | P0Btn::AutoToggleReturnPortal
+        | P0Btn::AutoCycleReturnPortalSecs
         | P0Btn::AutoToggleBuff
         | P0Btn::AutoCyclePickup
         | P0Btn::AutoToggleReturn
@@ -1728,11 +1858,128 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoToggleLife => {
+                p0.auto.config.life_enabled = !p0.auto.config.life_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeCd => {
+                p0.auto.config.life_cd_ms = match p0.auto.config.life_cd_ms {
+                    0..=500 => 850,
+                    501..=1000 => 1500,
+                    1001..=2000 => 3000,
+                    _ => 500,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleMana => {
+                p0.auto.config.mana_enabled = !p0.auto.config.mana_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoCycleMpPct => {
                 p0.auto.config.mp_pct = match p0.auto.config.mp_pct {
                     0..=35 => 45,
                     36..=52 => 60,
                     _ => 30,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleManaCd => {
+                p0.auto.config.mana_cd_ms = match p0.auto.config.mana_cd_ms {
+                    0..=500 => 850,
+                    501..=1000 => 1500,
+                    1001..=2000 => 3000,
+                    _ => 500,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleComboLife => {
+                p0.auto.config.combo_life_enabled = !p0.auto.config.combo_life_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleComboStop => {
+                p0.auto.config.combo_life_stop_pct = match p0.auto.config.combo_life_stop_pct {
+                    0..=75 => 85,
+                    76..=90 => 95,
+                    _ => 70,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleComboGap => {
+                p0.auto.config.combo_life_gap_ms = match p0.auto.config.combo_life_gap_ms {
+                    0..=200 => 300,
+                    201..=400 => 600,
+                    _ => 150,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAntiPoison => {
+                p0.auto.config.anti_poison = !p0.auto.config.anti_poison;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpLife => {
+                p0.auto.config.tp_life_less = !p0.auto.config.tp_life_less;
+                if p0.auto.config.tp_life_less && p0.auto.config.tp_life_val <= 0 {
+                    p0.auto.config.tp_life_val = 500;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpMana => {
+                p0.auto.config.tp_mana_less = !p0.auto.config.tp_mana_less;
+                if p0.auto.config.tp_mana_less && p0.auto.config.tp_mana_val <= 0 {
+                    p0.auto.config.tp_mana_val = 150;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpNoBlood => {
+                p0.auto.config.tp_no_blood = !p0.auto.config.tp_no_blood;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpNoMana => {
+                p0.auto.config.tp_no_mana = !p0.auto.config.tp_no_mana;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpHighMoney => {
+                p0.auto.config.tp_high_money = !p0.auto.config.tp_high_money;
+                if p0.auto.config.tp_high_money && p0.auto.config.tp_high_money_van <= 0 {
+                    p0.auto.config.tp_high_money_van = 100;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpDamageEquip => {
+                p0.auto.config.tp_damage_equip = !p0.auto.config.tp_damage_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpBagFull => {
+                p0.auto.config.tp_bag_full = !p0.auto.config.tp_bag_full;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleReturnPortal => {
+                p0.auto.config.return_from_portal = !p0.auto.config.return_from_portal;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleReturnPortalSecs => {
+                p0.auto.config.return_from_portal_secs = match p0.auto.config.return_from_portal_secs {
+                    0..=5 => 10,
+                    6..=15 => 20,
+                    16..=30 => 45,
+                    _ => 5,
                 };
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
@@ -1938,6 +2185,25 @@ pub fn tick_auto_play(
         })
         .collect();
 
+    let min_equip_durability = inv
+        .equipped
+        .iter()
+        .flatten()
+        .filter(|it| it.max_durability > 0 && it.durability >= 0)
+        .map(|it| it.durability)
+        .min();
+    let occupied_cells: i32 = inv
+        .bag
+        .iter()
+        .filter(|it| it.grid_tab == 0)
+        .map(|it| (it.width.max(1) as i32) * (it.height.max(1) as i32))
+        .sum();
+    let bag_free_cells = (60 - occupied_cells).max(0);
+    let anti_poison_slot = stats.quick_potions.iter().enumerate().find_map(|(i, q)| {
+        let (genre, detail, _, _) = (*q)?;
+        (genre == 1 && detail == 2 && stats.potions[i] > 0).then_some((i + 1) as u8)
+    });
+
     let player_snap = jx_auto::AutoPlayer {
         pos: [p.pos.x, p.pos.y],
         hp: stats.hp,
@@ -1946,6 +2212,11 @@ pub fn tick_auto_play(
         mp_max: stats.mp_max,
         fight_state: stats.fight_state.clamp(0, 255) as u8,
         potions: [stats.potions[0], stats.potions[1], stats.potions[2]],
+        is_poisoned: false,
+        anti_poison_slot,
+        money: stats.cash,
+        min_equip_durability,
+        bag_free_cells,
         is_jumping: p.jump.is_some(),
         attack_cd: p.attack_cd,
         attack_target: p.attack_target,
@@ -1972,6 +2243,10 @@ pub fn tick_auto_play(
         match act {
             AutoAction::UsePortal => {
                 let _ = net.tx.send("use_portal".into());
+                p0.ui_dirty = true;
+            }
+            AutoAction::ReturnFromPortal => {
+                let _ = net.tx.send("return_portal".into());
                 p0.ui_dirty = true;
             }
             AutoAction::UsePotion(slot) => {
