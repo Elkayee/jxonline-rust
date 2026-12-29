@@ -116,6 +116,13 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - `KSkill::OnStartEvent` (`0x08107780`) thay cấp `-1` bằng cấp cha, chỉ nhận cấp 1–63 và gọi `Cast` với cùng người đánh và tham số mục tiêu.
 - Client đọc `skill_startevent`, `skill_eventskilllevel` và `skill_misslenum_v` qua VM khi nạp danh mục. Phần sát thương trên server thuộc `8jtw`.
 
+**Ghi đè thuộc tính sự kiện đường đạn dùng chung (`#783`)**
+
+- `KSkill::AddMagicAttribute` (`0x081023e0`):
+  - `0x0c` (`skill_eventskilllevel`): gán trực tiếp `m_nEventSkillLevel = v1` (kể cả `0` và `-1`, không bỏ qua `v1 == 0`).
+  - `0x10b` (`skill_startevent`), `0x10c` (`skill_flyevent`), `0x10d` (`skill_collideevent`), `0x10e` (`skill_vanishedevent`): đều bật cờ bằng điều kiện `v1 > 0` (không phải `v1 != 0`) và ghi đè trực tiếp `skill_id = v3` (xóa ID cũ nếu `v3 <= 0`).
+- Rust đã đồng bộ `SkillDef::resolved_at_level` trong `bins/gameserver/src/player.rs` khớp đúng 5 opcode trên.
+
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
@@ -1866,3 +1873,11 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 | `CallPlayerFunction` | `LuaCallPlayerFunction` | `0x0813c420` | Tạm chuyển `PlayerIndex`, gọi hàm/tên hàm với đối số biến thiên, khôi phục `PlayerIndex` và giữ nguyên mọi giá trị trả về. |
 
 **Phạm vi SHXT & đường dẫn script:** Thư mục `data/server/script/missions/battle/` (maps `970-974`, `TRIP_MODE_SERVER`) là Tống Kim liên server ngoài phạm vi SHXT (`GetTripMode()` luôn trả `0`). Hệ thống Tống Kim Sơ/Trung/Cao (báo danh `323`/`324`/`325` → chiến trường `326-386`) nằm tại `data/server/script/battles/` (`battlemain.lua`, `battlejoin.lua`, `battlehead.lua`, `butcher/`, `marshal/`, `seizeflag/`, `seizegrain/`, `singlefight/`).
+
+---
+
+## Phần 32 - Lua kết nghĩa và cừu địch (`SwearBrother`, `MakeEnemy`, `#728`)
+
+Theo kết quả đối chiếu gốc từ `re/dump/jx_linux_y` đã ghi trong issue #728, `LuaSwearBrother` (`0x08142690`) kiểm tra tổ đội và quan hệ phu thê trước khi gọi `KPlayerChat::MakeBrother` (`0x081e0580`). Lua `MakeEnemy` (`0x081153e0`) là stub trả `0` và không thay đổi danh sách; hàm C++ `KPlayerChat::MakeEnemy` (`0x081de8e0`) vẫn được dùng riêng khi xử lý chết trong PK.
+
+Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng bộ danh sách (`friend_entry brother <name> - 1`) cho người chơi và từ chối cả nhóm nếu có cặp phu thê.

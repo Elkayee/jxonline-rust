@@ -180,6 +180,7 @@ impl ScenarioWorld {
             next_session: Default::default(),
             push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
             save_tx: None,
             tickets: Default::default(),
@@ -192,6 +193,8 @@ impl ScenarioWorld {
             root: Mutex::new(root),
             loaded_worlds: Default::default(),
             indoor_worlds: Default::default(),
+            real_regions: Default::default(),
+            playable_cache: Default::default(),
             revive_positions: Default::default(),
             default_revive: Default::default(),
             npcs: Default::default(),
@@ -291,6 +294,7 @@ impl ScenarioWorld {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: cfg.team_id,
             is_simbot: false,
         };
@@ -1400,6 +1404,7 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
 
 mod auto;
 mod cuiyan;
+mod emei;
 mod late_maps;
 mod pack_scripts;
 mod pvp;

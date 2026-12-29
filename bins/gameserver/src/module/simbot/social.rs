@@ -128,6 +128,7 @@ mod tests {
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+                last_quest_hash: 0,
                 team_id: 7,
                 is_simbot: false,
             };

@@ -597,6 +597,62 @@ fn scenario_tong_kim_classic_map44_528() {
     report.assert_all_passed();
 }
 
+
+#[test]
+#[cfg(feature = "simbot")]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_simbot_pk_ai_631() {
+    use crate::module::simbot::{life::{Act, Life, Me, Scene}, pk_ai};
+    use jx_simbot::{BotProfile, SimbotConfig};
+    use std::collections::HashMap;
+
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else { return };
+    let mut report = ScenarioReport::new("Bot PvP (#631)");
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教", camp: 2, pk_mode: 1, fight_state: 0,
+        weapon_particular: Some(3), skills: vec![(361, 20)],
+        ..PlayerCfg::new("simbot:631", "Bot")
+    });
+    let target = sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派", camp: 1, pk_mode: 1, x: 1040,
+        ..PlayerCfg::new("enemy631", "Enemy")
+    });
+    sc.with_role_mut("simbot:631", |r| r.is_simbot = true);
+    let cfg = SimbotConfig { pk_ai_enabled: true, ..Default::default() };
+    let mut bot = BotProfile::new(631, "Bot".into(), "dps".into(), "天忍教".into());
+    let mut life = Life::default();
+    let decide = |life: &mut Life, bot: &mut BotProfile| {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let targets = pk_ai::targets(&accounts);
+        let role = accounts["simbot:631"].role.as_ref().unwrap();
+        let teams = HashMap::new();
+        let empty = HashMap::new();
+        let scene = Scene { world: &sc.world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
+            npcs: &[], ground: &[], pk_targets: &targets };
+        let mut me = Me { rank: 0, key: "simbot:631", bot, role, pace: 2 };
+        life.pk_fight(&scene, &mut me)
+    };
+    let safe = decide(&mut life, &mut bot);
+    report.record("Vùng an toàn", "không phát lệnh PK", format!("{safe:?}"),
+        safe == Act::Pass, String::new());
+    sc.with_role_mut("simbot:631", |r| r.stats.fight_state = 1);
+    let action = decide(&mut life, &mut bot);
+    let command = match action { Act::Cmd(cmd) => cmd, other => panic!("Không có lệnh PK: {other:?}") };
+    let expected = format!("attack {target} 361");
+    let before = sc.role_snapshot("enemy631").0;
+    let reply = sc.exec("simbot:631", &command);
+    sc.tick(30);
+    let after = sc.role_snapshot("enemy631").0;
+    report.record("Đánh đối thủ bằng kỹ năng 9x (361)", "lệnh attack 361 đi qua server và gây sát thương",
+        format!("{command}; HP {before}->{after}"), command == expected && !reply.contains("fail ") && after < before, reply);
+    sc.with_role_mut("enemy631", |r| r.stats.fight_state = 0);
+    let safe_target = decide(&mut life, &mut bot);
+    report.record("Đối thủ trong vùng an toàn", "không phát lệnh PK", format!("{safe_target:?}"),
+        safe_target == Act::Pass, String::new());
+    report.assert_all_passed();
+}
+
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn scenario_tong_kim_so_trung_cao_529() {
