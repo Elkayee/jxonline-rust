@@ -5,6 +5,89 @@
 
 pub const INVITE_INTERVAL_SECS: f32 = 1.0;
 pub const RESTOCK_OUT_OF_COMBAT_SECS: f32 = 10.0;
+pub const STAY_ORDER_RADIUS: f32 = 280.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MoveOrder {
+    #[default]
+    Follow,
+    Stay,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CombatOrder {
+    #[default]
+    Attack,
+    Hold,
+}
+
+/// Runtime squad orders (`companion order <follow|stay|attack|hold>`, `#720`).
+/// Always resets to `(Follow, Attack)` when a companion is freshly called.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SquadOrders {
+    pub move_order: MoveOrder,
+    pub combat_order: CombatOrder,
+    pub stay_anchor: Option<(i32, [f32; 2])>,
+}
+
+impl SquadOrders {
+    pub fn apply(&mut self, cmd: &str, current_world: i32, current_pos: [f32; 2]) -> Result<(), &'static str> {
+        match cmd.trim().to_ascii_lowercase().as_str() {
+            "follow" => {
+                self.move_order = MoveOrder::Follow;
+                self.stay_anchor = None;
+                Ok(())
+            }
+            "stay" => {
+                self.move_order = MoveOrder::Stay;
+                self.stay_anchor = Some((current_world, current_pos));
+                Ok(())
+            }
+            "attack" => {
+                self.combat_order = CombatOrder::Attack;
+                Ok(())
+            }
+            "hold" => {
+                self.combat_order = CombatOrder::Hold;
+                Ok(())
+            }
+            _ => Err("Lệnh không hợp lệ (chỉ nhận follow|stay|attack|hold)."),
+        }
+    }
+
+    /// Returns `true` when bots should follow the owner (including across map changes).
+    pub fn follows_owner(&self) -> bool {
+        self.move_order == MoveOrder::Follow
+    }
+
+    /// Returns `true` when bots are allowed to initiate attacks against enemies.
+    pub fn allows_attack(&self) -> bool {
+        self.combat_order == CombatOrder::Attack
+    }
+
+    /// Healing, buffs, and potions stay active even under `Hold` / `Stay`.
+    pub fn allows_support(&self) -> bool {
+        true
+    }
+
+    /// Returns `Some(anchor)` if the bot has drifted outside `STAY_ORDER_RADIUS` (280px).
+    pub fn stay_return_target(&self, bot_world: i32, bot_pos: [f32; 2]) -> Option<[f32; 2]> {
+        if self.move_order != MoveOrder::Stay {
+            return None;
+        }
+        let (aw, apos) = self.stay_anchor?;
+        if aw != bot_world {
+            return Some(apos);
+        }
+        let dx = bot_pos[0] - apos[0];
+        let dy = bot_pos[1] - apos[1];
+        if (dx * dx + dy * dy).sqrt() > STAY_ORDER_RADIUS {
+            Some(apos)
+        } else {
+            None
+        }
+    }
+}
 
 /// Maximum companion bots allowed by `lead_level` (`level_lead_exp.txt`).
 pub fn max_bots_for_lead_level(lead_level: i32) -> usize {
@@ -211,5 +294,33 @@ mod tests {
         .unwrap();
         assert_eq!(plan.to_call.len(), 1);
         assert_eq!(plan.skipped_due_to_cap, 1);
+    }
+
+    #[test]
+    fn squad_orders_stay_within_280px_and_hold_blocks_only_attacks() {
+        let mut ord = SquadOrders::default();
+        assert!(ord.follows_owner());
+        assert!(ord.allows_attack());
+        assert!(ord.allows_support());
+
+        // Stay anchors at (53, [1000, 1000])
+        ord.apply("stay", 53, [1000.0, 1000.0]).unwrap();
+        assert!(!ord.follows_owner());
+        assert_eq!(ord.stay_return_target(53, [1200.0, 1000.0]), None);
+        assert_eq!(ord.stay_return_target(53, [1300.0, 1000.0]), Some([1000.0, 1000.0]));
+        assert_eq!(ord.stay_return_target(78, [1000.0, 1000.0]), Some([1000.0, 1000.0]));
+
+        // Hold stops attacks while keeping heal/buff/potions active
+        ord.apply("hold", 53, [1000.0, 1000.0]).unwrap();
+        assert!(!ord.allows_attack());
+        assert!(ord.allows_support());
+
+        // Follow & Attack restore defaults
+        ord.apply("follow", 53, [1000.0, 1000.0]).unwrap();
+        ord.apply("attack", 53, [1000.0, 1000.0]).unwrap();
+        assert!(ord.follows_owner());
+        assert!(ord.allows_attack());
+        assert!(ord.stay_anchor.is_none());
+        assert!(ord.apply("invalid", 53, [0.0, 0.0]).is_err());
     }
 }
