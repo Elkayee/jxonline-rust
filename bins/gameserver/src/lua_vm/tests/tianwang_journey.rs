@@ -147,6 +147,15 @@ fn tianwang_continuous_journey_579() {
             )
         };
     }
+    macro_rules! lost {
+        ($item:expr, $title:expr, $target:expr) => {{
+            let mut stats = w.pv.stats.clone();
+            assert!(stats.remove_quest_item($item));
+            let entries = guide.build_entries(w.pv.world, &stats);
+            let entry = entries.iter().find(|e| e.title == $title).unwrap();
+            assert!(entry.location.contains($target), "{entry:?}");
+        }};
+    }
     w.call(RECRUITER, "select");
     w.call(RECRUITER, "go");
     assert_eq!(w.task(3), 10 * 256);
@@ -219,12 +228,15 @@ fn tianwang_continuous_journey_579() {
         assert_eq!(w.task(14), step);
         if step == 7 {
             tier!(40, "active", "Thủy Sinh");
+            lost!(149, "Nhiệm vụ Thiên Vương Bang cấp 40", "Hà Tẩu");
         }
         if step == 9 {
             tier!(40, "active", "Điếu Ngư Ông");
+            lost!(150, "Nhiệm vụ Thiên Vương Bang cấp 40", "Thủy Sinh");
         }
     }
     assert_eq!(w.item("94"), 1);
+    lost!(94, "Nhiệm vụ Thiên Vương Bang cấp 40", "Điếu Ngư Ông");
     tier!(40, "active", "giao vảy");
     w.pv.world = 61;
     w.talk(TWNPC05, &[]);
@@ -312,9 +324,11 @@ fn tianwang_continuous_journey_579() {
     check!("Nhiệm vụ Thiên Vương cấp 90", "ready", "Trương Tiểu Tuyền");
     w.call(ZHANG_XIAOQUAN, "Uworld121_getjd");
     assert_eq!(w.task(121), 10);
+    lost!(373, "Nhiệm vụ Thiên Vương cấp 90", "Trương Tiểu Tuyền");
     check!("Nhiệm vụ Thiên Vương cấp 90", "active", "Hà Mộ Tuyết");
     w.call(HE_MUXUE, "Uworld121_lose");
     assert_eq!(w.task(121), 20);
+    lost!(10, "Nhiệm vụ Thiên Vương cấp 90", "Hà Mộ Tuyết");
     check!("Nhiệm vụ Thiên Vương cấp 90", "active", "Dương Hồ");
     w.call(TWNPC03, "Uworld121_yanghu");
     assert_eq!(w.task(121), 30);
@@ -322,6 +336,7 @@ fn tianwang_continuous_journey_579() {
     w.call(HE_MUXUE, "Uworld121_Step4");
     w.call(HE_MUXUE, "Uworld121_sijin");
     assert_eq!(w.task(121), 40);
+    lost!(376, "Nhiệm vụ Thiên Vương cấp 90", "Hà Mộ Tuyết");
     check!("Nhiệm vụ Thiên Vương cấp 90", "active", "Khâu Anh");
     w.call(QIU_YING, "Uworld121_qiuying");
     assert_eq!(w.task(121), 50);

@@ -1571,6 +1571,18 @@ impl QuestGuideIndex {
                 ),
                 "Vào Phục Lưu Động (Vũ Lăng Sơn) đánh thằn lằn lửa lấy vảy (0/1).".into(),
             ),
+            40 if stats.tasks.get(&14) == Some(&7) && !has("149") => (
+                self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc06\twnpc06.lua", "Hà Tẩu", 59, "Hà Tẩu — Thiên Vương Đảo"),
+                "Gặp Hà Tẩu lấy lại trứng đã mất.".into(),
+            ),
+            40 if stats.tasks.get(&14) == Some(&9) && !has("150") => (
+                self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc07\twnpc07.lua", "Thủy Sinh", 59, "Thủy Sinh — Thiên Vương Đảo"),
+                "Gặp Thủy Sinh lấy lại giun đất đã mất.".into(),
+            ),
+            40 if stats.tasks.get(&14) == Some(&10) && !has("94") => (
+                self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc08\twnpc08.lua", "Điếu Ngư Ông", 59, "Điếu Ngư Ông — Thiên Vương Đảo"),
+                "Gặp Điếu Ngư Ông lấy lại rùa Lục Mão đã mất.".into(),
+            ),
             40 if has("150") => (
                 self.npc_or_fallback(cur_world, r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc08\twnpc08.lua", "Điếu Ngư Ông", 59, "Điếu Ngư Ông — Thiên Vương Đảo"),
                 "Giao giun đất đổi rùa Lục Mão.".into(),
@@ -1591,7 +1603,8 @@ impl QuestGuideIndex {
                     3 => (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc06\twnpc06.lua", "Hà Tẩu", "Gặp Hà Tẩu đổi hạt sen lấy trứng."),
                     _ => (r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua", "Tiệm Tạp Hóa", "Hỏi tiệm thuốc rồi mua hạt sen ở Ba Lăng Huyện."),
                 };
-                (self.npc_or_fallback(cur_world, script, name, 59, name), desc.into())
+                let world = if name == "Tiệm Tạp Hóa" { 53 } else { 59 };
+                (self.npc_or_fallback(cur_world, script, name, world, name), desc.into())
             }
             50 if has("95") => back("giao Đá Ngũ Sắc"),
             50 => (
@@ -3281,9 +3294,12 @@ impl QuestGuideIndex {
                     push("ready", title, zhang(), "Gặp Trương Tiểu Tuyền nhận nhiệm vụ.");
                 }
             }
+            10 if !stats.has_quest_item(373) => push("active", title, zhang(), "Gặp Trương Tiểu Tuyền lấy lại kéo."),
             10 => push("active", title, he(), "Giao kéo cho Hà Mộ Tuyết nhận búi tóc."),
+            20 if !stats.has_quest_item(10) => push("active", title, he(), "Gặp Hà Mộ Tuyết lấy lại búi tóc."),
             20 => push("active", title, yang(), "Gặp Dương Hồ giao búi tóc."),
             30 => push("active", title, he(), "Gặp Hà Mộ Tuyết nhận khăn thêu."),
+            40 if !stats.has_quest_item(376) => push("active", title, he(), "Gặp Hà Mộ Tuyết lấy lại khăn thêu."),
             40 => push("active", title, qiu(), "Giao khăn thêu cho Khâu Anh."),
             50 => push("active", title, yang(), "Gặp Dương Hồ nhận thưởng."),
             _ => {}
