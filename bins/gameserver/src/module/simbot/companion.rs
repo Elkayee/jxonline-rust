@@ -646,20 +646,18 @@ pub fn orders_for_owner(owner: &str) -> SquadOrders {
         .unwrap_or_default()
 }
 
-pub fn orders_for_team(world: &World, team_id: u32) -> SquadOrders {
-    if team_id == 0 {
-        return SquadOrders::default();
+/// Build `team_id -> SquadOrders` from an already-locked `accounts` map (avoids re-locking `world.accounts` during `simbot::tick`).
+pub fn squad_orders_map(
+    accounts: &std::collections::HashMap<String, crate::listen::Account>,
+) -> std::collections::HashMap<u32, SquadOrders> {
+    let mut out = std::collections::HashMap::new();
+    for (acct, a) in accounts {
+        let Some(r) = a.role.as_ref() else { continue };
+        if !r.is_simbot && r.team_id != 0 {
+            out.insert(r.team_id, orders_for_owner(acct));
+        }
     }
-    let owner = world
-        .accounts
-        .lock()
-        .expect("accounts")
-        .iter()
-        .find_map(|(acct, a)| {
-            let r = a.role.as_ref()?;
-            (!r.is_simbot && r.team_id == team_id).then_some(acct.clone())
-        });
-    owner.map(|o| orders_for_owner(&o)).unwrap_or_default()
+    out
 }
 
 fn reset_orders(owner: &str) {
@@ -1455,8 +1453,37 @@ mod tests {
 
         let attack = cmd_order(&world, "player_ord", &["attack"]);
         assert!(attack.contains("companion_order follow attack"), "{attack}");
+        assert_eq!(orders_for_owner("player_ord").follow, true);
         assert!(orders_for_owner("player_ord").attack);
         assert!(cmd_order(&world, "player_ord", &["bogus"]).starts_with("fail "));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn tick_with_active_custom_companion_does_not_deadlock() {
+        let world = test_world();
+        let starter_data = jx_role::starter_role_data("leader_dl", "Leader", 0, 0, world.spawn_world);
+        let mut leader = Role::from_role_data(
+            &starter_data,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        leader.stats.camp = 1;
+        leader.stats.cur_camp = 1;
+        leader.stats.faction = "wudang".into();
+        leader.stats.lead_level = 50;
+        world.accounts.lock().unwrap().insert(
+            "leader_dl".into(),
+            Account { password: String::new(), role: Some(leader), active_session: Some(1) },
+        );
+        let out = cmd_recruit(&world, "leader_dl", &["wudang", "60"]);
+        assert!(out.contains("ok simbot_recruit 1"), "{out}");
+        // Previously deadlocked on re-entrant `world.accounts.lock()` inside `orders_for_team`.
+        for now in 0..6 {
+            super::super::tick(&world, now);
+        }
     }
 
     #[test]
