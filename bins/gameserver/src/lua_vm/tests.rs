@@ -55,6 +55,7 @@ mod tianren_graduation;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
+mod tianwang_90;
 mod tianwang_disciple;
 mod wudu_enrollment;
 
