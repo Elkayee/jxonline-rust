@@ -1773,6 +1773,20 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 | `KPlayer::ChatFriendOnLine` / `KPlayerChat::OffLine` / `SyncFriendData` | `0x080c5aa0` / `0x081df540` / `0x081df3f0` | Đồng bộ danh sách khi đăng nhập và đẩy thông báo bạn bè lên/xuống mạng (ẩn khi bật `invisible`). | `social.rs` (`format_sync_lines`, `notify_presence_change`), `listen/commands.rs` (`enter_role`, `friend_invisible`), `listen/mod.rs` (`disconnect_session`) |
 | `KPlayer::PkPunish` → `KPlayerChat::MakeEnemy` | `0x080cd5f9` → `0x081de8e0` | Khi bị người chơi khác giết trong PK, gửi quan hệ một chiều `[7, 7, 0, "PR_Enemy\n", victim, killer]` thêm kẻ giết vào danh sách cừu nhân của nạn nhân. | `pk.rs` (`settle_death`) → `social.rs` (`make_enemy_on_pk_death`) |
 
+### 29.5 Phân màu mật ngữ `[MSNRoom]` & phản hồi mật ngữ offline (`#754`, `re/dump/game_y_unpacked.exe`)
+
+- **Không có popup chat riêng 1-1:** Tìm toàn bộ ảnh `game_y_unpacked.exe` xác nhận không nạp `ni_nhat_cu_nga_nhat_cu_lieu_thien.ini`; click vào tên trong `F6` (`KUiChatCentre`) hoặc chọn `Gửi tin tức` chỉ gọi `KUiPlayerBar::InputNameMsg` (`0x417960`) điền `/<tên> ` vào ô chat chính.
+- **Nạp màu `[MSNRoom]` trong `KUiMsgCentrePad::LoadScheme` (`0x4385aa..0x43875d`, `data/client/ui/ui3/tieu_tuc_tap_hop_dien_ban_ta.ini`) và chọn màu trong `KUiMsgCentrePad::MSNMessageArrival` (`0x4363b0..0x436488`):**
+  - So sánh tên người gửi với tên nhân vật hiện tại (`[0x54ffb8 + 0x2214]` tại `0x4363bc..0x4363d3`):
+    - **Tin mình gửi đi (`Self`):** `TextColorSelf` (`+0x22dc`) = `RGB(255, 226, 168)` (**vàng**), `TextBorderColorSelf` (`+0x22e0`) = `RGB(204, 88, 0)`.
+  - Nếu là tin người khác gửi tới, gọi `KUiChatCentre::IsFriend` (`0x42bf10` tại `0x436411`):
+    - **Hảo hữu (`IsFriend == true`):** `TextColorFriend` (`+0x22ec`) = `RGB(255, 202, 255)` (**hồng phấn**), `TextBorderColorFriend` (`+0x22f0`) = `RGB(167, 0, 146)`.
+    - **Người lạ (`IsFriend == false`):** `TextColorUnknown` (`+0x2350`) = `RGB(252, 151, 255)` (**hồng tím**), `TextBorderColorUnknown` (`+0x2354`) = `RGB(80, 17, 117)`.
+- **Phản hồi mật ngữ offline (`0x45bd10..0x45bd65`):**
+  - `code == 0`: nhận mật ngữ bình thường, kiểm tra sổ bìa đen (`0x45b2e0`) rồi đưa vào `KUiMsgCentrePad`.
+  - `code == 1` (`0x45bd29`, chuỗi `0x53b854`): nhân vật tồn tại nhưng đang offline → `"%s hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra."` (xếp hàng phát khi đăng nhập lại).
+  - `code != 0 && code != 1` (`0x45bd30`, chuỗi `0x53b80c`): nhân vật không tồn tại → `"Xin thông cảm, %s không ở trong VLTK, tin tức không thể chuyển đến!"`.
+
 ---
 
 ## Phần 30: Trung tâm thông báo hệ thống & lời mời góc phải dưới (`KUiSysMsgCentre`, `#383`)

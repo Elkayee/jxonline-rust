@@ -86,7 +86,6 @@ pub enum UiSurfaceKind {
     TeamPanel,
     FriendPanel,
     FriendPopup,
-    WhisperWindow,
     SysMsgIcon,
     SysMsgConfirm,
     NearbyPanel,

@@ -1674,10 +1674,8 @@ fn network(
             let ch = it.next().unwrap_or("all");
             let sender = it.next().unwrap_or("Người chơi");
             let body = it.next().unwrap_or("");
-            chat.push(ch, sender, body);
-            if ch == "whisper" {
-                friend.record_whisper(sender, body);
-            }
+            let is_friend = ch == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+            chat.push_with_friend(ch, sender, body, is_friend);
             audio.play_ui(audio::UiSound::ChatMsg);
             continue;
         }

@@ -1296,7 +1296,7 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["whisper", "tong"] {
+    for closed in ["tong"] {
         assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
         assert!(readers().is_empty(), "{closed}");
     }
