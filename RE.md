@@ -116,6 +116,13 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - `KSkill::OnStartEvent` (`0x08107780`) thay cấp `-1` bằng cấp cha, chỉ nhận cấp 1–63 và gọi `Cast` với cùng người đánh và tham số mục tiêu.
 - Client đọc `skill_startevent`, `skill_eventskilllevel` và `skill_misslenum_v` qua VM khi nạp danh mục. Phần sát thương trên server thuộc `8jtw`.
 
+**Ghi đè thuộc tính sự kiện đường đạn dùng chung (`#783`)**
+
+- `KSkill::AddMagicAttribute` (`0x081023e0`):
+  - `0x0c` (`skill_eventskilllevel`): gán trực tiếp `m_nEventSkillLevel = v1` (kể cả `0` và `-1`, không bỏ qua `v1 == 0`).
+  - `0x10b` (`skill_startevent`), `0x10c` (`skill_flyevent`), `0x10d` (`skill_collideevent`), `0x10e` (`skill_vanishedevent`): đều bật cờ bằng điều kiện `v1 > 0` (không phải `v1 != 0`) và ghi đè trực tiếp `skill_id = v3` (xóa ID cũ nếu `v3 <= 0`).
+- Rust đã đồng bộ `SkillDef::resolved_at_level` trong `bins/gameserver/src/player.rs` khớp đúng 5 opcode trên.
+
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
@@ -862,12 +869,17 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 ---
 
-## Phần 22 — Vật phẩm nhiệm vụ và vật thể bản đồ trong Lua (`jx_linux_y`, nhiệm vụ Thúy Yên)
+## Phần 22 — Vật phẩm nhiệm vụ và vật thể bản đồ trong Lua (`jx_linux_y`, nhiệm vụ Thúy Yên, `#636`)
 
 | Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
 |---|---|---|
-| `LuaHaveItem` | `0x0812c7b0` | Gọi `KItemList::IsTaskItemExist` (`0x08078160`) và trả về đúng `1` hoặc `0`, không trả về số lượng. Script so sánh `HaveItem(x) == 1`, nên trả về số lượng sẽ làm kẹt nhiệm vụ khi người chơi có 2 vật phẩm. |
-| `LuaGetTaskItemCount` | `0x0812cc30` | Tên Lua là `GetItemCount`. Gọi `KItemList::GetTaskItemNum` (`0x080780e0`) và trả về số lượng. |
+| `LuaAddEventItem` | `0x0812d420` | Kiểm tra `lua_type(L, 1)`: nếu chuỗi thì tra `questkey.txt` theo tên lấy `DetailType`, nếu số thì lấy `lua_tonumber(L, 1)`. Tạo `KItem` (`genre = 4`) qua `KItemSet::Add` (`0x08083e80`) → `KPlayer::AddItemOnBody` (`0x080c68b0`). Thành công đẩy chỉ số vật phẩm (`!= 0`); đầy túi gọi `KItemSet::Remove` (`0x080825b0`) và đẩy `0`. |
+| `LuaAddItem` | `0x0812e1c0` | Nhảy tới `_AddItem(L, 0, 0, 0)` (`0x0812e000`). Trong Rust, dạng 1 tham số dùng chung logic `add_event_item_impl` với `AddEventItem`. |
+| `LuaDelItem` | `0x0812cb20` | Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::RemoveTaskItem` (`0x0807bfd0`): duyệt `m_UseIdx`/`m_Items` tìm `nItemGenre == 4 && !ForBitForDupedItem && nDetailType == id`, gọi `Remove` rồi `KItemSet::Remove(..., enumItemCMode_Eat, 1)`. Trả `1` hoặc `0`. |
+| `LuaDelItemEx` | `0x0812c900` | Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::RemoveTaskItemEx` (`0x0807be00`): lọc thêm `nPlace == 3` (`pos_equiproom` / hành trang). Trả `1` hoặc `0`. |
+| `LuaHaveItem` | `0x0812c7b0` | Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::IsTaskItemExist` (`0x08078160`) và trả về đúng `1` hoặc `0`, không trả về số lượng. Script so sánh `HaveItem(x) == 1`, nên trả về số lượng sẽ làm kẹt nhiệm vụ khi người chơi có 2 vật phẩm. |
+| `LuaGetTaskItemCount` | `0x0812cc30` | Tên Lua là `GetItemCount`. Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::GetTaskItemNum` (`0x080780e0`) và trả về số lượng. |
+| `LuaGetTaskItemCountEx` | `0x0812cd80` | Tên Lua là `GetItemCountEx`. Cùng kiểu parse tham số số/chuỗi (`questkey.txt`). Gọi `KItemList::GetTaskItemNumEx` (`0x08077fd0`): lọc thêm `!ForBitForDupedItem && nPlace == 3`. |
 | `LuaSetObjPropState` | `0x0811cfc0` | Tên Lua là `SetPropState`. Không có tham số thì trạng thái là `1`; có tham số thì là `tham số != 0`. Gọi `KObj::SetState(state, 0)` (`0x080bc8d0`) trên vật thể đang chạy script. **Rust còn là stub**: vật thể đã nhặt không biến mất. |
 
 ---
@@ -1318,7 +1330,8 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 | `LuaAddNpcEx(lua_State*)` | `0x0812b900` | Không gọi `AddGlobalNews`, `BroadcastGlobal` hay `SendSystemInfo`. Chỉ gọi `KNpcSet::Add`, `KNpcGold::SetGoldTypeAndBackData`/`RandChangeGold`, `KNpc::AppendBossProp` (`0x0809f360`). Tin xuất hiện do script Lua tự phát (ví dụ `callboss_incity.lua`). | `listen/commands.rs` (`NpcOp::Add` với `is_boss != 0`): theo dõi số tin `GlobalNews`/`GlobalCountNews` script đã phát; chỉ bổ sung `news 0` khi thiếu. |
 | `LuaAddNpc(lua_State*)` | `0x0813cf70` | Tương tự `LuaAddNpcEx`, không tự phát tin toàn máy chủ. | Như trên. |
 | `KNpc::AppendBossProp()` | `0x0809f360` | Chỉ gắn kỹ năng boss qua `KSkillList::SetNpcSkill`, không phát tin. | Không phát tin. |
-| `KNpc::OnDeathProcess()` | `0x0809dad0` | Không phát tin toàn máy chủ; chỉ chạy script `OnDeath` qua `KPlayer::ExecuteScript` (`0x080c8d30`, `0x080c8590`, `0x080c7760`). (Hai lời gọi `SendSystemInfo` trong `KNpc::DoDeath` tại `0x0809e218`/`0x0809e3b0` là thông báo người chơi chết trước `KPlayer::Revive`.) | `listen/combat_tick.rs` (`run_ondeath_script`): chuyển tiếp `outcome.broadcasts` của script `OnDeath`; chỉ bổ sung `news 0` cho boss Hoàng Kim (`npc_elite >= 2`) khi script không tự phát `GlobalNews`/`GlobalCountNews`. |
+| `KPlayer::LaunchPlayer()` | `0x080cb9ea` (lời gọi) | Sau `KSubWorld::AddPlayer` và `OnEnterNewMap`, chạy `main` của `\script\global\login.lua` với tham số `[KPlayer+0x203f8]`, rồi đặt tham số đó về 0. | `listen/commands.rs` (`run_enter_script`): chạy `main` của `\script\enter_game.lua` nếu gói có file này. Không chạy `login.lua` gốc vì file đó chứa nhiều sự kiện đời sau. |
+| `KNpc::OnDeathProcess()` | `0x0809dad0` | Với quái, tham số thứ nhất của `OnDeath` là chỉ số của chính quái đó (`[KNpc+0x4]`, định dạng `dd` tại `0x0809dd64`-`0x0809de93`). Không phát tin toàn máy chủ; chỉ chạy script `OnDeath` qua `KPlayer::ExecuteScript` (`0x080c8d30`, `0x080c8590`, `0x080c7760`). (Hai lời gọi `SendSystemInfo` trong `KNpc::DoDeath` tại `0x0809e218`/`0x0809e3b0` là thông báo người chơi chết trước `KPlayer::Revive`.) | `listen/combat_tick.rs` (`run_ondeath_script`): chuyển tiếp `outcome.broadcasts` của script `OnDeath`; chỉ bổ sung `news 0` cho boss Hoàng Kim (`npc_elite >= 2`) khi script không tự phát `GlobalNews`/`GlobalCountNews`. |
 
 ---
 
@@ -1590,19 +1603,22 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ### Lịch chạy thuyền, API dọn map và khóa cừu sát (`#552`)
 
-Đối chiếu bảng ký hiệu `re/dump/core_functions.txt` và `re/dump/lua_functions.txt` của `jx_linux_y` (6.0 Bạch Kim):
+Đối chiếu disassembly trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng ký hiệu `re/dump/core_functions.txt`, `re/dump/lua_functions.txt`:
 
-| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+| Hàm | Địa chỉ | Kết luận (`jx_linux_y`) | Cài đặt Rust |
 |---|---|---|---|
-| `InitSystemTimeTask` | `0x08067360` | Nạp `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT`). | `bins/gameserver/src/mission.rs` (`load_system_time_tasks`, `MissionManager::system_time_tasks`) |
-| `g_GetNextSystemTimeTask` | `0x08112c90` | Trả về các script đến hạn theo mốc `(ngày, giờ, phút)`, mỗi mốc chạy tối đa 1 lần. | `MissionManager::take_due_system_time_tasks`, `bins/gameserver/src/listen/commands.rs` (`tick_system_time_tasks`) |
-| `LuaClearMapNpc` (`ClearMapNpc`) | `0x0811a2f0` | Xóa toàn bộ NPC trên bản đồ `world_id`. | `cb_clear_map_npc` (`lua_vm/api/world.rs`), `NpcOp::ClearMapNpc` (`listen/commands.rs`) |
-| `LuaClearMapTrap` (`ClearMapTrap`) | `0x0811a0a0` | Xóa bẫy đặt trên bản đồ `world_id`. | `cb_clear_map_trap` (`lua_vm/api/world.rs`), `NpcOp::ClearMapTrap` (`listen/commands.rs`) |
-| `LuaClearMapObj` (`ClearMapObj`) | `0x0811a120` | Xóa vật phẩm rơi trên mặt đất tại bản đồ `world_id`. | `cb_clear_map_obj` (`lua_vm/api/world.rs`), `NpcOp::ClearMapObj` (`listen/commands.rs`) |
-| `LuaForbidEnmity` (`ForbidEnmity`) | `0x0811fd20` | Bật/tắt cờ cấm mở cừu sát (`KPlayerPK::EnmityPKOpen`) cho người chơi hiện tại. | `CharacterStats::forbid_enmity`, `cb_forbid_enmity` (`lua_vm/api/misc.rs`), `bins/gameserver/src/pk.rs` (`open_revenge`) |
+| `InitSystemTimeTask` | `0x08067360` | Nạp `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT`), gọi `time()` + `localtime()` (`0x080673cd`) lấy giờ/phút cục bộ (`tm_hour` tại `+0x8`, `tm_min` tại `+0x4`). | `crates/jx-events/src/mission.rs` (`load_system_time_tasks`, `local_day_hour_min`, `MissionManager::system_time_tasks`) |
+| `g_GetNextSystemTimeTask` | `0x08112c90` | Gọi `time()` + `localtime()` (`0x08112d03`) so khớp mốc `(ngày, giờ, phút)` cục bộ, mỗi mốc chạy tối đa 1 lần; caller tại `0x0811126e` gọi `g_ExecuteScript(script, "main", ...)` (`0x082657e5`). Riêng `fldmap_boat1.lua` dùng chuẩn S3Relay (`fenglingdu_main`) nên dispatcher gọi `"fenglingdu_main"` cho script này và `"main"` cho các script còn lại. | `MissionManager::take_due_system_time_tasks` / `take_due_system_time_tasks_at`, `bins/gameserver/src/listen/commands.rs` (`tick_system_time_tasks`) |
+| `LuaClearMapNpc` (`ClearMapNpc`) | `0x0811a2f0` | Xóa toàn bộ NPC trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_npc` (`lua_vm/api/battle.rs`), `MapOp::ClearNpcs` (`listen/commands.rs`) |
+| `LuaClearMapTrap` (`ClearMapTrap`) | `0x0811a0a0` | Xóa bẫy trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_trap` (`lua_vm/api/battle.rs`), `MapOp::ClearTraps` (`listen/commands.rs`) |
+| `LuaClearMapObj` (`ClearMapObj`) | `0x0811a120` | Xóa vật phẩm rơi trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_obj` (`lua_vm/api/battle.rs`), `MapOp::ClearObjs` (`listen/commands.rs`) |
+| `LuaForbidEnmity` (`ForbidEnmity`) | `0x0811fd20` | Bật/tắt cờ cấm mở cừu sát (`KPlayerPK::EnmityPKOpen`) cho người chơi hiện tại (`flag == 1`, đã cài từ `#529`). | `CharacterStats::forbid_enmity`, `cb_forbid_enmity` (`lua_vm/api/battle.rs`), `bins/gameserver/src/pk.rs` (`open_revenge`) |
+| `LuaGetItemStackCount` (`GetItemStackCount`) | `0x08115fd0` | Yêu cầu đúng 1 tham số (`lua_gettop == 1`), trả `-1` nếu index không hợp lệ/không tìm thấy, ngược lại trả `m_nStackNum` (`+0x218`, tối thiểu `1`). | `cb_get_item_stack_count` (`lua_vm/api/item.rs`), đăng ký `GetItemStackCount` trong `lua_vm/mod.rs` |
 | `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Đã cài từ `#525`. | `CharacterStats::allow_create_team`, `cb_set_create_team` |
 
-*Lưu ý:* Máy hiện tại (Windows) chưa cấu hình Ghidra 12.2 / `objdump` cho ELF x86 nên phần địa chỉ đối chiếu từ `re/dump/core_functions.txt` + `re/dump/lua_functions.txt` và kịch bản gốc `data/server/script/missions/fengling_ferry/*.lua`; hành vi `OpenMission`/`CloseMission` được chạy tuần tự theo đúng thứ tự op trong `apply_mission_and_npc_ops_depth` để `InitMission()` không ghi đè `SetMissionV(MS_STATE, 1)` của `fldmap_boat1.lua`.
+*Chi tiết đồng bộ hành vi:*
+- `OpenMission`/`CloseMission`/`RunMission` được chạy tuần tự theo đúng thứ tự op trong `apply_mission_and_npc_ops_depth` để `InitMission()` chạy ngay tại `OpenMission(15)` và không ghi đè `SetMissionV(MS_STATE, 1)` của `fldmap_boat1.lua`.
+- Lệnh `dlg_give` (`GiveItemUI`) cập nhật `role.world/x/y`, `on_map_change`, `trigger_mission_on_leave_world`, và tôn trọng `outcome.fight_state_set` để `fld_TakeBoat` chuyển người chơi lên thuyền `337`/`338`/`339` với `fight_state = 0` trong 10 phút chờ xuất phát.
 
 ---
 
@@ -1788,6 +1804,20 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 | `KPlayer::ChatFriendOnLine` / `KPlayerChat::OffLine` / `SyncFriendData` | `0x080c5aa0` / `0x081df540` / `0x081df3f0` | Đồng bộ danh sách khi đăng nhập và đẩy thông báo bạn bè lên/xuống mạng (ẩn khi bật `invisible`). | `social.rs` (`format_sync_lines`, `notify_presence_change`), `listen/commands.rs` (`enter_role`, `friend_invisible`), `listen/mod.rs` (`disconnect_session`) |
 | `KPlayer::PkPunish` → `KPlayerChat::MakeEnemy` | `0x080cd5f9` → `0x081de8e0` | Khi bị người chơi khác giết trong PK, gửi quan hệ một chiều `[7, 7, 0, "PR_Enemy\n", victim, killer]` thêm kẻ giết vào danh sách cừu nhân của nạn nhân. | `pk.rs` (`settle_death`) → `social.rs` (`make_enemy_on_pk_death`) |
 
+### 29.5 Phân màu mật ngữ `[MSNRoom]` & phản hồi mật ngữ offline (`#754`, `re/dump/game_y_unpacked.exe`)
+
+- **Không có popup chat riêng 1-1:** Tìm toàn bộ ảnh `game_y_unpacked.exe` xác nhận không nạp `ni_nhat_cu_nga_nhat_cu_lieu_thien.ini`; click vào tên trong `F6` (`KUiChatCentre`) hoặc chọn `Gửi tin tức` chỉ gọi `KUiPlayerBar::InputNameMsg` (`0x417960`) điền `/<tên> ` vào ô chat chính.
+- **Nạp màu `[MSNRoom]` trong `KUiMsgCentrePad::LoadScheme` (`0x4385aa..0x43875d`, `data/client/ui/ui3/tieu_tuc_tap_hop_dien_ban_ta.ini`) và chọn màu trong `KUiMsgCentrePad::MSNMessageArrival` (`0x4363b0..0x436488`):**
+  - So sánh tên người gửi với tên nhân vật hiện tại (`[0x54ffb8 + 0x2214]` tại `0x4363bc..0x4363d3`):
+    - **Tin mình gửi đi (`Self`):** `TextColorSelf` (`+0x22dc`) = `RGB(255, 226, 168)` (**vàng**), `TextBorderColorSelf` (`+0x22e0`) = `RGB(204, 88, 0)`.
+  - Nếu là tin người khác gửi tới, gọi `KUiChatCentre::IsFriend` (`0x42bf10` tại `0x436411`):
+    - **Hảo hữu (`IsFriend == true`):** `TextColorFriend` (`+0x22ec`) = `RGB(255, 202, 255)` (**hồng phấn**), `TextBorderColorFriend` (`+0x22f0`) = `RGB(167, 0, 146)`.
+    - **Người lạ (`IsFriend == false`):** `TextColorUnknown` (`+0x2350`) = `RGB(252, 151, 255)` (**hồng tím**), `TextBorderColorUnknown` (`+0x2354`) = `RGB(80, 17, 117)`.
+- **Phản hồi mật ngữ offline (`0x45bd10..0x45bd65`):**
+  - `code == 0`: nhận mật ngữ bình thường, kiểm tra sổ bìa đen (`0x45b2e0`) rồi đưa vào `KUiMsgCentrePad`.
+  - `code == 1` (`0x45bd29`, chuỗi `0x53b854`): nhân vật tồn tại nhưng đang offline → `"%s hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra."` (xếp hàng phát khi đăng nhập lại).
+  - `code != 0 && code != 1` (`0x45bd30`, chuỗi `0x53b80c`): nhân vật không tồn tại → `"Xin thông cảm, %s không ở trong VLTK, tin tức không thể chuyển đến!"`.
+
 ---
 
 ## Phần 30: Trung tâm thông báo hệ thống & lời mời góc phải dưới (`KUiSysMsgCentre`, `#383`)
@@ -1831,5 +1861,72 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 
 
 
+
+
+---
+
+## Phần 31 - Hệ thống Tống Kim Sơ/Trung/Cao (`BattleSpace::KBattle`, map/trap/PK Lua APIs, `#529`)
+
+Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `TLua_Funcs` (`re/dump/lua_functions.txt`):
+
+| Lua API | Hàm C++ gốc (`jx_linux_y`) | Địa chỉ | Hành vi xác minh & cài đặt Rust |
+|---|---|---|---|
+| `BT_SetType2Task` | `Lua_BT_SetType2Task` → `KBattlePlayerData::SetType2TaskID` | `0x081dbeb0` / `0x0815df30` | Chỉ số `type` hợp lệ là **`1..=49`** (`type - 1 <= 0x30`), ánh xạ `type -> task_id` trên `SubWorld` hiện tại (`battle.rs`, `lua_vm/api/battle.rs`). |
+| `BT_GetData` / `BT_SetData` | `Lua_BT_GetData` / `Lua_BT_SetData` → `KBattlePlayerData::GetDataOnType` / `SetDataOnType` | `0x081dbbc0` / `0x081dbcd0` (`0x0815e800` / `0x0815e6f0`) | Tra `task_id = type2task[type]` (`1..=49`) của `SubWorld` hiện tại để đọc/ghi `KPlayer::m_cTask` (thay thế placeholder `tasks[9000 + key]` cũ). |
+| `BT_ClearPlayerData` | `Lua_BT_ClearPlayerData` | `0x081dbe30` | Duyệt `0..=49`, đặt về `0` mọi `type` **trừ `40..=49` (`0x28..=0x31`)** để giữ nguyên `PL_BATTLEID(41)`..`PL_ROUND(48)` và `PL_BATTLEPOINT(47)`. |
+| `BT_LeaveBattle` | `Lua_BT_LeaveBattle` → `KBattle::ClearPlayerBattle` | `0x081db630` / `0x0815e0d0` | Xóa người chơi khỏi bảng xếp hạng `KBattle` hiện tại của `SubWorld` mà không xóa `PL_BATTLEPOINT`. |
+| `BT_GetGameData` / `BT_SetGameData` | `Lua_BT_GetGameData` / `Lua_BT_SetGameData` → `KBattleGameData::GetDataOnType` / `SetDataOnType` | `0x081db580` / `0x081dbf60` (`0x0815df60` / `0x0815df80`) | Dịch chỉ số `+0x33` (`0x34..=0x41`), tức **`1..=14`** (`GAME_KEY`..`GAME_ROUND`) lưu riêng theo từng `SubWorld`. |
+| `BT_SetTypeBonus` / `BT_GetTypeBonus` | `Lua_BT_SetTypeBonus` / `Lua_BT_GetTypeBonus` | `0x081daa00` / `0x081dafe0` | Bảng điểm thưởng theo `(type 1..=49, camp 1..=2)` trên `SubWorld`. |
+| `BT_GetBattleName` / `BT_SetBattleName` | `Lua_BT_GetBattleName` / `Lua_BT_SetBattleName` | `0x081dae80` / `0x081db4b0` | Tên chiến dịch trên `SubWorld` (tối đa 32 byte). |
+| `BT_SetMissionName` / `BT_SetMissionDesc` / `BT_SetRestTime` / `BT_SetView` / `BT_GetBattleParam` / `BT_UpdateMemberCount` / `BT_ReportResult` | `Lua_BT_*` | `0x081db3d0`, `0x081db360`, `0x081dbda0`, `0x081dab00`, `0x081dc150`, `0x081dabd0`, `0x081db210` | Quản lý siêu dữ liệu, cột hiển thị, thời gian còn lại, đếm quân số và kết quả chiến trường trên `BattleWorldState`. |
+| `BT_SortLadder` / `BT_GetTopTenInfo` | `Lua_BT_SortLadder` (`KBattle::SortLadder` → `ChangeLadder`) / `Lua_BT_GetTopTenInfo` | `0x081db940` (`0x0815eac0`, `0x0815e570`) / `0x081daee0` | Xếp hạng Top 10 giảm dần theo `PL_TOTALPOINT(1)`, lưu mảng `data[50]` cho các cột bật `BT_SetView`; `BT_GetTopTenInfo(rank 1..=10, type)` trả `(name, value)` hoặc `nil`. |
+| `GetGlbValue` / `SetGlbValue` | `LuaGetGlbValue` / `LuaSetGlbValue` | `0x08116b70` / `0x08116bf0` | Mảng số nguyên toàn cục chỉ số **`0..=5000`** (`0x1388`), lưu bền trên `World::battles` (dùng cho `GLB_BATTLESTATE=30`, `GLB_FORBIDBATTLE=31`). |
+| `GetMapInfoFile` | `LuaGetMapInfoFile` (nạp tại `KSubWorld::LoadMap`) | `0x08119ae0` | Trả `SubWorld.m_szMapInfoFile` đọc từ `MapList.ini` `[List]` khóa `<id>_MapInfo`, hoặc `""` nếu map chưa nạp. |
+| `AddMapTrap` / `ClearMapTrap` / `ClearMapObj` / `ClearMapNpc` | `LuaAddMapTrap` (`KSubWorld::AddTrap`) / `LuaClearMap*` | `0x08119d00`, `0x0811a0a0`, `0x0811a120`, `0x0811a2f0` | Thêm/xóa trap động (nhận chuỗi đường dẫn hash qua `g_FileName2Id` hoặc ID số), xóa vật thể/NPC trên `SubWorld` (`MapOp`, `World::dynamic_traps`). |
+| `FileName2Id` | `LuaFileName2Id` (`g_FileName2Id`) | `0x081186c0` | Hash đường dẫn file theo chuẩn pak GBK (`jx_pak::file_name_to_id`). |
+| `AddNpcEx` / `SetNpcDeathScript` / `GetNpcPos` | `LuaAddNpcEx` / `LuaSetNpcDeathScript` / `LuaGetNpcPos` | `0x0812b900`, `0x08118d70`, `0x0813ec60` | Sinh NPC (trả ID dương để nối `SetNpcScript`/`SetNpcDeathScript`/`SetNpcCurCamp` trong cùng lần chạy), gắn script chết và đọc `(mps_x, mps_y, world_id)`. |
+| `SetPKFlag` | `LuaSetPKFlag` → `KPlayerPK::SetNormalPKState(flag, 1)` | `0x08122aa0` | Đặt cưỡng bức `pk_mode` (`0..=2`), bỏ qua khóa `ForbidChangePK`. |
+| `ForbidEnmity` | `LuaForbidEnmity` | `0x0811fd20` | Đặt `m_bForbidEnmity = (flag == 1)`, chặn mở cừu sát trong `pk.rs::open_revenge`. |
+| `GetLife` | `LuaGetPlayerLife` | `0x081253b0` | `0` = sinh lực hiện tại (`+0x117c`), `1` hoặc `2` = sinh lực tối đa (`+0x14e8`), khác = `nil`. |
+| `GetSkillState` / `RemoveSkillState` | `LuaGetSkillState` (`g_ReturnSkillState`) / `LuaRemoveSkillState` (`KNpc::RemoveStateSkillEffect`) | `0x08132800` / `0x08123650` | Trả cấp trạng thái kỹ năng đang hiệu lực hoặc `-1` nếu không có; xóa trạng thái khỏi `skill_states`. |
+| `CallPlayerFunction` | `LuaCallPlayerFunction` | `0x0813c420` | Tạm chuyển `PlayerIndex`, gọi hàm/tên hàm với đối số biến thiên, khôi phục `PlayerIndex` và giữ nguyên mọi giá trị trả về. |
+
+**Phạm vi SHXT & đường dẫn script:** Thư mục `data/server/script/missions/battle/` (maps `970-974`, `TRIP_MODE_SERVER`) là Tống Kim liên server ngoài phạm vi SHXT (`GetTripMode()` luôn trả `0`). Hệ thống Tống Kim Sơ/Trung/Cao (báo danh `323`/`324`/`325` → chiến trường `326-386`) nằm tại `data/server/script/battles/` (`battlemain.lua`, `battlejoin.lua`, `battlehead.lua`, `butcher/`, `marshal/`, `seizeflag/`, `seizegrain/`, `singlefight/`).
+
+---
+
+## Phần 32 - Lua kết nghĩa và cừu địch (`SwearBrother`, `MakeEnemy`, `#728`)
+
+Theo kết quả đối chiếu gốc từ `re/dump/jx_linux_y` đã ghi trong issue #728, `LuaSwearBrother` (`0x08142690`) kiểm tra tổ đội và quan hệ phu thê trước khi gọi `KPlayerChat::MakeBrother` (`0x081e0580`). Lua `MakeEnemy` (`0x081153e0`) là stub trả `0` và không thay đổi danh sách; hàm C++ `KPlayerChat::MakeEnemy` (`0x081de8e0`) vẫn được dùng riêng khi xử lý chết trong PK.
+
+Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng bộ danh sách (`friend_entry brother <name> - 1`) cho người chơi và từ chối cả nhóm nếu có cặp phu thê.
+
+---
+
+## Phần 33 - Quan hệ Hảo hữu / Cừu nhân khi PK & Kết thúc cừu sát (`#806`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y`, `s3relay_y` (phía S3Relay xử lý DB quan hệ bạn bè/cừu nhân) và client SHXT 2006 (`re/dump/game_y_unpacked.exe`):
+
+| Thành phần | Hàm / Địa chỉ gốc | Hành vi xác minh |
+|---|---|---|
+| Mở cừu sát | `KPlayerPK::EnmityPKOpen` (`0x080daee0`, `jx_linux_y`) | Không kiểm tra hảo hữu, không xóa hảo hữu và chưa thêm cừu nhân. |
+| Phạt chết PK & cừu sát bị giết ngược | `KNpc::DeathCalcPKValue` (`0x08094aa1..0x08094ae7`) → `KNpc::DeathPunish` (`0x08098305..0x0809833d`) → `KPlayer::PkPunish` (`0x080cd5f9`) → `KPlayerChat::MakeEnemy` (`0x081de8e0`) | Chỉ khi `nMode == 2` (`DEATH_MODE_PKBATTLE`, có phạt chết PK) mới chạy `PkPunish` và gửi gói `friend_c2s_associate` (`"PR_Enemy\n"`, nạn nhân → kẻ giết) sang S3Relay. Kể cả người chủ động cừu sát (`m_bIsEnmityPKLauncher == 1`) bị đối phương (`0`) giết ngược: đối phương không tăng điểm PK (`*pPKValue = 0`) nhưng vẫn trả `nMode == 2`, vẫn gọi `MakeEnemy(nạn_nhân, kẻ_giết)`. Khi `nMode == 1` (không phạt chết: Tống Kim / Lôi Đài / `SetDeathPunish(0)`) hoặc `nMode == 3` (Tỷ võ) thì không gọi `PkPunish` → không ghi cừu nhân. |
+| Ma trận chuyển đổi quan hệ | `CTongConnect::Proc1_Friend_Associate` (`0x081326f2`) → `KPlayerRelationMgr::AddARelation` (`0x080f482e`) → `KPlayerRelationMgr::RelationTransform` (`0x080efb06`, `s3relay_y`) | Mỗi cặp người chơi giữ 1 quan hệ duy nhất (`0`=none, `1`=Hảo hữu, `2`=Huynh đệ/`PR_Brother`, `3`=Phu thê/`PR_Mate`, `4`=Cừu nhân/`PR_Enemy`, `5`=chiều ngược của cừu nhân). Nếu `byNew == 4` (Cừu nhân) mà `byOld ∈ {1, 2, 3}` (Hảo hữu / Huynh đệ / Phu thê) → trả `FALSE` (giữ nguyên quan hệ cũ, **không** xóa hảo hữu và **không** thêm vào cừu nhân). Ngược lại, khi hai bên kết bạn (`byNew == 1`) mà `byOld ∈ {4, 5}` → trả `TRUE`, ghi đè Cừu nhân thành Hảo hữu (tự xóa khỏi Cừu nhân). |
+| Đóng cừu sát | `KPlayerPK::EnmityPKClose` (`0x080da6b0`), `KPlayerPK::CloseAll` (`0x080da7a0`) gọi từ `KNpc::SetFightMode` (`0x08094317`), `KNpc::KilledByNpc` (`0x0809e658`), `KPlayerSet::PrepareExchange` (`0x080dcb57`), `PrepareRemove` (`0x080dcebc`) | Đóng cừu sát cho cả 2 phía khi chết, đổi trạng thái chiến đấu (kể cả Thổ Địa Phù `UseTownPortal`/`ReturnFromTownPortal`), chuyển map/server, hoặc thoát game. |
+| Chuỗi thông báo SHXT 2006 | `re/dump/game_y_unpacked.exe` (`0x14021c`, `0x140240`, `0x14025c`, `0x140284`) | Kết thúc: `"Nhiệm vụ cừu sát của bạn kết thúc!"`; Mở: `"%s cùng với bạn cừu sát!"` + `"Sau 10 giây bắt đầu tiến hành cừu sát!"`; Bắt đầu: `"Bây giờ bắt đầu tiến hành cừu sát!"`. |
+
+---
+
+## Phần 34 - Audit kỹ năng 10 phái SHXT: `CastSpeedV`, `RangeDamageReturnP`, `MISSLE_MMK_Circle`, `ParseString2MagicAttrib` (`#780`)
+
+Đối chiếu trực tiếp `re/dump/src/KNpcAttribModify.c`, `re/dump/src/KNpc_combat.c`, `re/dump/src/KMissle.c`, `re/dump/src/KSkill.c` từ `re/dump/jx_linux_y`:
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & sửa trong Rust |
+|---|---|---|
+| Bùa giảm tốc độ xuất chiêu (`175` Khi Hàn Ngạo Tuyết) | `KNpcAttribModify::CastSpeedV` (`0x080ae680`) → `KNpc::DoMagic` (`0x08096e80`) | `CastSpeedV` cộng `pMagic->nValue[0]` (âm với bùa `175`) vào `m_CurrentCastSpeed_Yin`; `KNpc::DoMagic` tính `nTotalFrame = (m_CastFrame * 100) / (cast_speed + 100)` (>= 1). Nối `role.status.curse_cast_speed_v(now)` vào `CharacterStats::action_frames_with_curse` / `Role::action_frames` / `Role::commit_skill_timers` và toàn bộ điểm gọi `attack_interval_ms` trong `commands.rs`. |
+| Bùa giảm phản đòn tầm xa (`392` Thúc Phược Chú, `394` Túy Tiên Tá Cốt) | `KNpcAttribModify::RangeDamageReturnP` (`0x080adfb0`) → `KNpc::CalcDamage` (`0x0809e790`, `KNpc_combat.c:1153`) | `RangeDamageReturnP` cộng `pMagic->nValue[0]` vào `m_CurrentRangeDmgRetPercent`. Khi đòn đánh không phải cận chiến (`bIsMelee == 0`), phản đòn dùng `(dmg * m_CurrentRangeDmgRetPercent) / 100 + m_CurrentRangeDmgRet`. Nối `curse_range_return_p(now)` vào cả PvP (`pk.rs`) và PvE (`combat.rs`). |
+| Quỹ đạo đạn xoay trên client (`384` Bách Độc Xuyên Tâm) | `KMissle::OnFly` (`MISSLE_MMK_Circle`, `KMissle.c:1233`) & `KMissle::GetRelativePos` (`0x0808c030`) | Server gửi `mnew` với `move_kind = 3` và `arg = +orbit_r` (bám vị trí trực tiếp của người đánh khi `RelativePosType == 2`) hoặc `-orbit_r` (tâm cố định); client `server_missile.rs` bổ sung `MOVE_CIRCLE` quay đúng bán kính quanh người đánh. |
+| Khóa `skill_attackradiu` trong `skills.txt` (`105`, `119`) | `KSkill::ParseString2MagicAttrib` (`0x08102a70`) | Tra bảng `g_mapMagicName` bằng so khớp chính xác chuỗi; binary gốc chỉ có `"skill_attackradius"`, **không** có `"skill_attackradiu"`. Do đó giữ nguyên server bỏ qua `"skill_attackradiu"` (dùng `AttackRadius` tĩnh `300`/`240`) để khớp 100% `jx_linux_y`. |
+| Không có fallback hồi máu giả trong `cast` (`#306`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Bỏ nhánh hardcode skill hậu SHXT `712` và nhánh fallback hồi `10%` sinh lực + đầy thể lực trong `commands.rs` khi buff không có thuộc tính Lua hoặc bị từ chối ghi đè cấp thấp hơn. |
 
 

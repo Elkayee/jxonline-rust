@@ -14,12 +14,10 @@ impl Folder {
     /// The original game with only map 53, so that it starts fast.
     fn pack(&self) -> Pack {
         let base = std::path::absolute(repo("packs/jx")).unwrap();
-        let maps = self.0.join("p/server/maps");
-        std::fs::create_dir_all(&maps).unwrap();
-        std::fs::write(maps.join("WorldSet.ini"), "[Init]\nCount=1\n\n[World]\nWorld00=53\n").unwrap();
+        std::fs::create_dir_all(self.0.join("p")).unwrap();
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(base, self.0.join("jx"));
-        let manifest = r#"{"id": "p", "name": "P", "base": "jx", "start": {"map": 53}, "server": ["server"]}"#;
+        let manifest = r#"{"id": "p", "name": "P", "base": "jx", "start": {"map": 53}, "maps": [53]}"#;
         std::fs::write(self.0.join("p/pack.json"), manifest).unwrap();
         Pack::open(self.0.join("p")).unwrap()
     }

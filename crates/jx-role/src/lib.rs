@@ -11,9 +11,10 @@ pub use client::{ClientError, GoddessClient};
 pub use protocol::{LadderEntry, Request, Response, LADDER_COUNT};
 pub use schema::{
     crc32, faction_id_from_str, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
-    starter_role_data, AccountRecord, FriendEntry, ItemData, MagicLineData, QuickPotionRef, QuickPotions,
-    RoleData, RoleSummary, SkillData, SkillStateData, SocialData, TongData, TongFigure, TongMember,
-    TongSummary, DEFAULT_FRIEND_GROUP, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS, SCHEMA_VERSION,
+    starter_role_data, AccountRecord, FriendEntry, ItemData, MagicLineData, OfflineWhisper, QuickPotionRef,
+    QuickPotions, RoleData, RoleSummary, SkillData, SkillStateData, SocialData, TongData, TongFigure, TongMember,
+    TongSummary, DEFAULT_FRIEND_GROUP, EQUIP_SLOTS, MAX_OFFLINE_WHISPERS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS,
+    SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -326,6 +327,8 @@ mod tests {
             skill_id: 441,
             level: 1,
             remaining_frames: 64800,
+            state_type: 0,
+            keep_on_death: false,
         }];
         let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
         assert_eq!(back.skill_states, role.skill_states);
@@ -416,6 +419,7 @@ mod tests {
             enemies: vec!["AcNhan".into()],
             blacklist: vec!["Spammer".into()],
             invisible: true,
+            offline_whispers: vec![OfflineWhisper { from: "Bob".into(), text: "Chao offline".into() }],
         };
         let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
         assert_eq!(back.social, role.social);

@@ -15,7 +15,9 @@ mod nearby_ui;
 mod cursor;
 mod dialog_ui;
 mod esc_menu;
+mod follow;
 mod team_ui;
+mod tong_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;
@@ -33,6 +35,7 @@ mod options_ui;
 mod npcres;
 mod p0_ui;
 mod pathfind;
+mod pixel_snap;
 mod pregame_ui;
 mod quest_ui;
 mod rank_ui;
@@ -79,6 +82,21 @@ pub(crate) struct Net {
     rx: Mutex<Receiver<String>>,
 }
 
+#[cfg(test)]
+impl Net {
+    pub(crate) fn test_pair() -> (Self, Receiver<String>) {
+        let (tx, rx_out) = std::sync::mpsc::channel();
+        let (_tx_in, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                tx,
+                rx: Mutex::new(rx),
+            },
+            rx_out,
+        )
+    }
+}
+
 #[derive(Resource, Default)]
 struct Form {
     account: String,
@@ -89,6 +107,8 @@ struct Form {
     notice: Option<Notice>,
     /// The only account of a game for one player, which has no list of servers and no login screen.
     local: Option<String>,
+    /// Where a script puts a new character
+    start_map: i32,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -168,6 +188,7 @@ impl JumpMotion {
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
 pub(crate) struct Player {
+    follow: follow::Follow,
     pub(crate) pos: Vec2,
     pub(crate) target: Option<Vec2>,
     path: VecDeque<Vec2>,
@@ -210,6 +231,55 @@ pub(crate) struct Player {
     stealth_t: f32,
     pending_oneshot_sfx: Option<PlayerAction>,
     hovered_npc: Option<u32>,
+}
+
+#[cfg(test)]
+impl Player {
+    pub(crate) fn test_at(pos: Vec2) -> Self {
+        Self {
+            follow: follow::Follow::default(),
+            pos,
+            target: None,
+            path: VecDeque::new(),
+            path_goal: None,
+            path_retries: 0,
+            hold_replan_cd: 0.0,
+            last_click_cell: None,
+            jump: None,
+            jump_cd: 0.0,
+            dir: 0,
+            moving: false,
+            running: false,
+            sitting: false,
+            anim_t: 0.0,
+            prev_action: None,
+            attack_target: None,
+            pvp_target: None,
+            attack_skill: 0,
+            attack_once: false,
+            last_attack_skill: 0,
+            talk_target: None,
+            pickup_target: None,
+            obj_target: None,
+            attack_cd: 0.0,
+            skill_cds: HashMap::new(),
+            attack_anim_t: 0.0,
+            attack_anim_dur: 0.0,
+            attack_anim_init: false,
+            attack_anim_action: None,
+            attack_swing_seq: 0,
+            melee_combo_left: 0,
+            melee_combo_timer: 0.0,
+            melee_combo_interval: 0.0,
+            melee_combo_action: PlayerAction::Attack,
+            melee_blur_t: 0.0,
+            melee_blur_cd: 0.0,
+            hurt_flash_t: 0.0,
+            stealth_t: 0.0,
+            pending_oneshot_sfx: None,
+            hovered_npc: None,
+        }
+    }
 }
 
 /// Live single-frame character ghost snapshot (`KNpcBlur::AddObj`) stamped during melee skills
@@ -272,6 +342,28 @@ pub(crate) struct NpcMark {
     move_speed: f32,
     pub(crate) curse_state_ids: Vec<u16>,
     name: String,
+}
+
+#[cfg(test)]
+impl NpcMark {
+    pub(crate) fn test_monster(id: u32, pos: Vec2, hp: i32, hp_max: i32) -> Self {
+        Self {
+            id,
+            template: 0,
+            kind: 0,
+            level: 1,
+            elite: 0,
+            hp,
+            hp_max,
+            action: NpcAction::Stand,
+            x: pos.x as i32,
+            y: pos.y as i32,
+            render_pos: pos,
+            move_speed: 0.0,
+            curse_state_ids: Vec::new(),
+            name: "Monster".into(),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -714,7 +806,12 @@ impl Drop for Leave {
     }
 }
 
+/// Ba Lăng Huyện
+const DEFAULT_START_MAP: i32 = 53;
+
 fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
+    let start_map = pack.as_ref().map_or(DEFAULT_START_MAP, |pack| pack.start.map);
+    let name = pack.as_ref().map(|pack| pack.name.clone());
     let (upper, modules) = match pack {
         Some(pack) => (pack.client, Some(pack.modules)),
         None => (Vec::new(), None),
@@ -733,6 +830,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let mut form = Form {
         bishop_addr: addr,
         local: account,
+        start_map,
         ..default()
     };
     if form.local.is_some() {
@@ -755,7 +853,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let (window_mode, window_size) = options.start_window(forced_size);
 
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
-    let mut initial_chat = chat_ui::ChatState::default();
+    let mut initial_chat = chat_ui::ChatState::welcome(name.as_deref().unwrap_or("Võ Lâm Truyền Kỳ"));
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
@@ -764,7 +862,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
             ..default()
         }).set(WindowPlugin {
             primary_window: Some(Window {
-                title: "JX Online".into(),
+                title: name.clone().unwrap_or_else(|| "JX Online".into()),
                 resolution: window_size.into(),
                 mode: window_mode,
                 resizable: true,
@@ -812,6 +910,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
+        .insert_resource(tong_ui::TongState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
@@ -838,6 +937,13 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .init_resource::<bitmap_font::WorldTextImages>()
         .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
         .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))
+        .add_systems(
+            PostUpdate,
+            pixel_snap::snap_world_to_pixels
+                .after(TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems)
+                .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+        )
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
         // First, so that no system has a command waiting for an entity that this removes.
         .add_systems(
@@ -892,7 +998,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         esc_menu::update_esc_menu,
@@ -943,6 +1049,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
                             team_ui::sync_team_panel,
+                            tong_ui::sync_tong_ui,
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                             nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         )
@@ -958,13 +1065,18 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                     jx_features::tick_player_buff_effects,
                     jx_features::tick_npc_curse_effects,
                 )
-                    .chain(),
-                animate_player,
-                tick_player_afterimages,
-                sync_player_hp_bar,
-                toggle_player_overhead_keys,
-                hud_ui::update_datetime_strip,
-                report,
+                    .chain()
+                    .after(walk),
+                (
+                    animate_player,
+                    tick_player_afterimages,
+                    sync_player_hp_bar,
+                    toggle_player_overhead_keys,
+                    hud_ui::update_datetime_strip,
+                    report,
+                )
+                    .chain()
+                    .after(walk),
                 (
                     show_npcs,
                     interpolate_npcs,
@@ -1003,12 +1115,20 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    let win_size = win
+    let (win_size, phys_size) = win
         .iter()
         .next()
-        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
-        .unwrap_or(Vec2::new(options.size.0 as f32, options.size.1 as f32));
-    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size);
+        .map(|w| {
+            (
+                Vec2::new(w.width().max(1.0), w.height().max(1.0)),
+                Vec2::new(w.physical_width().max(1) as f32, w.physical_height().max(1) as f32),
+            )
+        })
+        .unwrap_or_else(|| {
+            let s = Vec2::new(options.size.0 as f32, options.size.1 as f32);
+            (s, s)
+        });
+    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size, phys_size);
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -1078,6 +1198,10 @@ fn open_connection(addr: &str) -> std::io::Result<Link> {
     Ok(Link { reader: Box::new(s.try_clone()?), writer: Box::new(s.try_clone()?), tcp: Some(s) })
 }
 
+fn is_chat_event(line: &str) -> bool {
+    line.starts_with("chat ") || line.starts_with("chatlink ")
+}
+
 fn spawn_net_reader(
     r: Box<dyn Read + Send>,
     replies: Sender<String>,
@@ -1139,7 +1263,7 @@ fn spawn_net_reader(
                         || l == "datau_open"
                         || l.starts_with("datau ")
                         || l.starts_with("prise_open ")
-                        || l.starts_with("chat ")
+                        || is_chat_event(l)
                         || l.starts_with("player ")
                         || l == "players_end"
                         || l.starts_with("pmove ")
@@ -1156,6 +1280,7 @@ fn spawn_net_reader(
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
+                        || l.starts_with("tong_")
                         || l.starts_with("friend_")
                         || l.starts_with("enemy_")
                         || l.starts_with("blacklist_")
@@ -1253,6 +1378,7 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    tong: ResMut<'w, tong_ui::TongState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
@@ -1283,6 +1409,7 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut tong,
         mut friend,
         mut sysmsg,
         mut pregame,
@@ -1326,6 +1453,9 @@ fn network(
         }
         if lines.take(&msg) {
             return;
+        }
+        if tong.handle_line(&msg) {
+            continue;
         }
         if team.handle_line(&msg) {
             if let Some((leader_id, leader_name)) = team.invite.take() {
@@ -1669,15 +1799,25 @@ fn network(
             dialog.open = false;
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("chatlink ") {
+            let mut fields = rest.splitn(3, ' ');
+            if let (Some(channel), Some(sender), Some(payload)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                let is_friend =
+                    channel == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+                chat.push_linked_with_friend(channel, sender, payload, is_friend);
+                audio.play_ui(audio::UiSound::ChatMsg);
+            }
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("chat ") {
             let mut it = rest.splitn(3, ' ');
             let ch = it.next().unwrap_or("all");
             let sender = it.next().unwrap_or("Người chơi");
             let body = it.next().unwrap_or("");
-            chat.push(ch, sender, body);
-            if ch == "whisper" {
-                friend.record_whisper(sender, body);
-            }
+            let is_friend = ch == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+            chat.push_with_friend(ch, sender, body, is_friend);
             audio.play_ui(audio::UiSound::ChatMsg);
             continue;
         }
@@ -1762,9 +1902,7 @@ fn network(
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.take_position_reply(&parts);
             remote_players.missile_ops.push(server_missile::MissileOp::Warp(n(1)));
-            p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
-            p0.auto.blacklist.clear();
-            p0.auto.stuck_target = None;
+            p0.auto.state.set_anchor([n(2) as f32, n(3) as f32]);
             continue;
         }
         if parts.first() == Some(&"hit") && parts.len() >= 3 {
@@ -1943,57 +2081,7 @@ fn network(
             || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
         {
             audio.play_ui(audio::UiSound::PickPutItem);
-        } else if parts.len() >= 2
-            && matches!(
-                parts[..2],
-                ["ok", "addexp"]
-                    | ["ok", "addstat"]
-                    | ["ok", "stats"]
-                    | ["ok", "talk"]
-                    | ["ok", "choose"]
-                    | ["ok", "attack"]
-                    | ["ok", "inv"]
-                    | ["ok", "quests"]
-                    | ["ok", "ladder"]
-                    | ["ok", "equip"]
-                    | ["ok", "unequip"]
-                    | ["ok", "dropitem"]
-                    | ["ok", "revive"]
-                    | ["ok", "cast"]
-                    | ["ok", "box_open"]
-                    | ["ok", "box_close"]
-                    | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
-                    | ["ok", "box_put"]
-                    | ["ok", "box_take"]
-                    | ["ok", "box_move"]
-                    | ["ok", "box_equip"]
-                    | ["ok", "bag_move"]
-                    | ["ok", "bag_split"]
-                    | ["ok", "sell"]
-                    | ["ok", "sell_white"]
-                    | ["ok", "box_split"]
-                    | ["ok", "box_deposit"]
-                    | ["ok", "box_withdraw"]
-                    | ["ok", "shop_close"]
-                    | ["ok", "dialog_close"]
-                    | ["ok", "dlg_give"]
-                    | ["ok", "dlg_give_cancel"]
-                    | ["ok" | "fail", "dlg_number"]
-                    | ["ok", "ktc_open"]
-                    | ["ok", "use_portal"]
-                    | ["ok", "datau_open"]
-                    | ["ok", "datau_accept"]
-                    | ["ok", "datau_complete"]
-                    | ["ok", "datau_reward"]
-                    | ["ok", "datau_cancel"]
-                    | ["ok", "say"]
-                    | ["ok", "chat_filter", ..]
-                    | ["ok", "friend_list" | "friend_invite" | "friend_accept" | "friend_refuse" | "friend_delete" | "friend_group_add" | "friend_group_rename" | "friend_group_delete" | "friend_move" | "friend_invisible", ..]
-                    | ["ok", "blacklist_add" | "blacklist_remove" | "enemy_delete", ..]
-                    | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
-                    | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
-            )
-        {
+        } else if is_handled_in_game_ok(&parts) {
             if parts[..2] == ["ok", "say"] {
                 chat.clear_last_draft();
             }
@@ -2012,7 +2100,18 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if matches!(parts[..], ["fail", "chat_cooldown"] | ["fail", "world_chat_cooldown", _]) {
+        } else if matches!(
+            parts[..],
+            [
+                "fail",
+                "chat_cooldown"
+                    | "invalid_item_link"
+                    | "msg_too_long"
+                    | "no_team"
+                    | "no_faction"
+                    | "channel_closed"
+            ] | ["fail", "world_chat_cooldown", _]
+        ) {
             chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);
@@ -2039,7 +2138,7 @@ fn network(
                     let rname = char_ui::default_role_name(&f.account);
                     f.notice = Some(Notice::busy(format!("Tự động tạo nhân vật {rname}...")));
                     char_ui.busy = true;
-                    let _ = net.tx.send(format!("create {rname} 1 0 53"));
+                    let _ = net.tx.send(format!("create {rname} 1 0 {}", f.start_map));
                 }
             } else {
                 if char_ui.roles.is_empty() {
@@ -2091,7 +2190,7 @@ fn network(
             }
             f.notice = Some(Notice::busy(format!("Đang vào trò chơi với nhân vật {role}...")));
             let _ = net.tx.send(format!("enter {role}"));
-        } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
+        } else if is_login_enter_ok(&parts, f.in_game) {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             f.handoff_in_flight = false;
             f.reauth_after_handoff_fail = false;
@@ -2189,11 +2288,11 @@ fn network(
     }
 }
 
-/// Snaps a world scene `(x, y)` coordinate to integer virtual-screen pixels `(x, -y / 2)`
-/// so nearest-neighbor sprites and `WorldText` labels always sample texel centers instead of
-/// landing on `*.5` texel boundaries when the camera or entity stops at a fractional offset.
+/// Maps a world scene `(x, y)` coordinate to isometric world-space `(x, -y / 2)` without
+/// integer quantization so the camera and sprites glide smoothly at 60Hz+ (`WorldText` labels
+/// are snapped to exact camera pixel centers in `pixel_snap::snap_world_to_pixels`).
 fn snap_world_xy(x: f32, y: f32) -> (f32, f32) {
-    (x.round(), (-y * 0.5).round())
+    (x, -y * 0.5)
 }
 
 /// Start streaming the spawn map.
@@ -2271,6 +2370,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
@@ -2287,6 +2387,7 @@ fn enter_game(
             Transform::from_xyz(cam_x, cam_y, world::depth(y as f32 / 2.0) + 0.0001),
             Visibility::Visible,
             Player {
+                follow: follow::Follow::default(),
                 pos: Vec2::new(x as f32, y as f32),
                 target: std::env::var_os("JX_MOVE_TEST").map(|_| Vec2::new(x as f32 + 320.0, y as f32 + 240.0)),
                 path: VecDeque::new(),
@@ -2403,7 +2504,8 @@ fn handle_warp(
     let (cam_x, cam_y) = snap_world_xy(x as f32, y as f32);
     if let Ok((mut p, mut pt)) = q.player.single_mut() {
         let prev_pos = p.pos;
-        let old_goal = p.path_goal;
+        let was_following = p.follow.cancel();
+        let old_goal = if was_following { None } else { p.path_goal };
         p.pos = new_pos;
         p.target = None;
         p.path.clear();
@@ -2673,18 +2775,126 @@ struct NavParams<'w, 's> {
     skill_tip_cache: Local<'s, skill_tooltip::SkillLevelCache>,
 }
 
-fn resolve_hud_coord_target(
+fn is_handled_in_game_ok(parts: &[&str]) -> bool {
+    parts.len() >= 2
+        && matches!(
+            parts[..2],
+            ["ok", "addexp"]
+                | ["ok", "addstat"]
+                | ["ok", "stats"]
+                | ["ok", "talk"]
+                | ["ok", "choose"]
+                | ["ok", "attack"]
+                | ["ok", "inv"]
+                | ["ok", "quests"]
+                | ["ok", "quest_tp"]
+                | ["ok", "ladder"]
+                | ["ok", "equip"]
+                | ["ok", "unequip"]
+                | ["ok", "dropitem"]
+                | ["ok", "revive"]
+                | ["ok", "cast"]
+                | ["ok", "box_open"]
+                | ["ok", "box_close"]
+                | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
+                | ["ok", "box_put"]
+                | ["ok", "box_take"]
+                | ["ok", "box_move"]
+                | ["ok", "box_equip"]
+                | ["ok", "bag_move"]
+                | ["ok", "bag_split"]
+                | ["ok", "sell"]
+                | ["ok", "sell_white"]
+                | ["ok", "box_split"]
+                | ["ok", "box_deposit"]
+                | ["ok", "box_withdraw"]
+                | ["ok", "shop_close"]
+                | ["ok", "dialog_close"]
+                | ["ok", "dlg_give"]
+                | ["ok", "dlg_give_cancel"]
+                | ["ok" | "fail", "dlg_number"]
+                | ["ok", "ktc_open"]
+                | ["ok", "use_portal"]
+                | ["ok", "datau_open"]
+                | ["ok", "datau_accept"]
+                | ["ok", "datau_complete"]
+                | ["ok", "datau_reward"]
+                | ["ok", "datau_cancel"]
+                | ["ok", "say"]
+                | ["ok", "chat_filter", ..]
+                | [
+                    "ok",
+                    "friend_list"
+                        | "friend_invite"
+                        | "friend_accept"
+                        | "friend_refuse"
+                        | "friend_delete"
+                        | "friend_group_add"
+                        | "friend_group_rename"
+                        | "friend_group_delete"
+                        | "friend_move"
+                        | "friend_invisible",
+                    ..
+                ]
+                | ["ok", "blacklist_add" | "blacklist_remove" | "enemy_delete", ..]
+                | [
+                    "ok",
+                    "trade"
+                        | "trade_accept"
+                        | "trade_decline"
+                        | "trade_cancel"
+                        | "trade_offer"
+                        | "trade_move"
+                ]
+                | [
+                    "ok",
+                    "trade_remove"
+                        | "trade_cash"
+                        | "trade_lock"
+                        | "trade_unlock"
+                        | "trade_confirm"
+                        | "trade_unconfirm"
+                ]
+        )
+}
+
+fn is_login_enter_ok(parts: &[&str], in_game: bool) -> bool {
+    parts.first() == Some(&"ok") && parts.len() >= 5 && !in_game && !is_handled_in_game_ok(parts)
+}
+
+fn resolve_hud_coord_targets(
     hx: i32,
     hy: i32,
+    start_pos: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
-) -> Vec2 {
+) -> (Vec2, Option<Vec2>) {
     let center = Vec2::new(hx as f32 * 256.0 + 128.0, hy as f32 * 512.0 + 256.0);
     let min_gx = (hx * 256).div_euclid(32);
     let max_gx = (hx * 256 + 255).div_euclid(32);
     let min_gy = (hy * 512).div_euclid(32);
     let max_gy = (hy * 512 + 511).div_euclid(32);
-    let mut best: Option<(f32, Vec2)> = None;
+
+    let walkable_neighbors = |gx: i32, gy: i32| -> usize {
+        let mut n = 0;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                if path_grid.map.is_walkable_cell(gx + dx, gy + dy, Some(&view.obstacles)) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    let mut best_open: Option<(f32, Vec2)> = None;
+    let mut best_any: Option<(f32, Vec2)> = None;
+    let mut near_open: Option<(f32, Vec2)> = None;
+    let mut near_any: Option<(f32, Vec2)> = None;
+
     for gx in min_gx..=max_gx {
         for gy in min_gy..=max_gy {
             if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
@@ -2696,13 +2906,67 @@ fn resolve_hud_coord_target(
             {
                 continue;
             }
-            let dist2 = pt.distance_squared(center);
-            if best.is_none_or(|(bd, _)| dist2 < bd) {
-                best = Some((dist2, pt));
+            let dist_center = pt.distance_squared(center);
+            let dist_start = pt.distance_squared(start_pos);
+            let is_open = walkable_neighbors(gx, gy) >= 4;
+            if is_open && best_open.is_none_or(|(bd, _)| dist_center < bd) {
+                best_open = Some((dist_center, pt));
+            }
+            if best_any.is_none_or(|(bd, _)| dist_center < bd) {
+                best_any = Some((dist_center, pt));
+            }
+            if is_open && near_open.is_none_or(|(bd, _)| dist_start < bd) {
+                near_open = Some((dist_start, pt));
+            }
+            if near_any.is_none_or(|(bd, _)| dist_start < bd) {
+                near_any = Some((dist_start, pt));
             }
         }
     }
-    best.map(|(_, pt)| pt).unwrap_or(center)
+
+    let primary = best_open
+        .or(best_any)
+        .map(|(_, pt)| pt)
+        .or_else(|| {
+            let cgx = (center.x / 32.0).floor() as i32;
+            let cgy = (center.y / 32.0).floor() as i32;
+            path_grid
+                .map
+                .nearest_walkable((cgx, cgy), 16, Some(&view.obstacles))
+                .map(|c| path_grid.map.cell_anchor(c, Some(&view.obstacles)))
+        })
+        .unwrap_or(center);
+
+    let fallback = near_open
+        .or(near_any)
+        .map(|(_, pt)| pt)
+        .filter(|pt| pt.distance_squared(primary) > 1.0)
+        .or_else(|| {
+            let cgx = (center.x / 32.0).floor() as i32;
+            let cgy = (center.y / 32.0).floor() as i32;
+            let mut best_ring: Option<(f32, Vec2)> = None;
+            for gx in (cgx - 16)..=(cgx + 16) {
+                for gy in (cgy - 16)..=(cgy + 16) {
+                    if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
+                        continue;
+                    }
+                    if walkable_neighbors(gx, gy) < 4 {
+                        continue;
+                    }
+                    let pt = path_grid.map.cell_anchor((gx, gy), Some(&view.obstacles));
+                    if pt.distance_squared(primary) <= 1.0 {
+                        continue;
+                    }
+                    let d = pt.distance_squared(start_pos);
+                    if best_ring.is_none_or(|(bd, _)| d < bd) {
+                        best_ring = Some((d, pt));
+                    }
+                }
+            }
+            best_ring.map(|(_, pt)| pt)
+        });
+
+    (primary, fallback)
 }
 
 fn apply_path_result(
@@ -2792,6 +3056,25 @@ fn can_continue_hold_walk(
         && !jumping
 }
 
+/// Releases chat input focus while preserving `chat.draft` intact whenever the player initiates
+/// an explicit world movement/interaction (world mouse click not consumed by UI, minimap target,
+/// or arrow keys). Returns `true` if focus was released.
+fn unfocus_chat_on_world_move(
+    chat: &mut chat_ui::ChatState,
+    world_click: bool,
+    minimap_move: bool,
+    arrow_move: bool,
+) -> bool {
+    if !chat.typing {
+        return false;
+    }
+    if world_click || minimap_move || arrow_move {
+        chat.unfocus_keep_draft();
+        return true;
+    }
+    false
+}
+
 /// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; Right-click/Space leaps with Khinh Công; `R` toggles run/walk; `1/2/3` selects skills.
 fn walk(
     hotkeys: hotkeys::Hotkeys,
@@ -2818,7 +3101,7 @@ fn walk(
     net: Res<Net>,
 ) {
     nav.cursor.mode = cursor::CursorMode::Normal;
-    if !f.in_game || nav.chat.typing {
+    if !f.in_game {
         f.hold_walking = false;
         return;
     }
@@ -2833,13 +3116,86 @@ fn walk(
         f.hold_walking = false;
     }
 
+    let can_move_now = !nav.dialog.dead
+        && stats.hp > 0
+        && !nav.p0.box_open
+        && !nav.shop.open
+        && !nav.dialog.open
+        && ui_pointer.active_modal.is_none();
+    let world_left_click = !ui_pointer.pointer_over_ui
+        && !ui_pointer.left_consumed
+        && mouse.just_pressed(MouseButton::Left);
+    let world_right_click = !ui_pointer.pointer_over_ui
+        && !ui_pointer.right_consumed
+        && mouse.just_pressed(MouseButton::Right);
+    let arrow_pressed = keys.pressed(KeyCode::ArrowUp)
+        || keys.pressed(KeyCode::ArrowDown)
+        || keys.pressed(KeyCode::ArrowLeft)
+        || keys.pressed(KeyCode::ArrowRight);
+    let minimap_move = nav.minimap_state.pending_move_target.is_some()
+        || nav.minimap_state.pending_move_coord.is_some();
+    unfocus_chat_on_world_move(
+        &mut nav.chat,
+        can_move_now && (world_left_click || world_right_click),
+        can_move_now && minimap_move,
+        can_move_now
+            && !nav.minimap_state.blocks_keyboard()
+            && !nav.p0.blocks_keyboard()
+            && arrow_pressed,
+    );
+
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
     let dt = time.delta_secs().min(0.05);
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
+    let allow_keys = !nav.chat.typing
+        && !nav.minimap_state.blocks_keyboard()
+        && !nav.p0.blocks_keyboard()
+        && ui_pointer.active_modal.is_none();
+
+    // Manual world actions take control back from follow mode.
+    let manual = world_left_click
+        || world_right_click
+        || actions.cast_skill.is_some()
+        || actions.trigger_jump
+        || actions.toggle_sit
+        || minimap_move
+        || (allow_keys
+            && (arrow_pressed
+                || keys.just_pressed(KeyCode::Space)
+                || hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)
+                || keys.just_pressed(KeyCode::KeyW)
+                || keys.just_pressed(KeyCode::KeyA)
+                || keys.just_pressed(KeyCode::KeyS)
+                || keys.just_pressed(KeyCode::KeyD)));
+    if manual && p.follow.cancel() {
+        p.target = None;
+        p.path.clear();
+        p.path_goal = None;
+        p.last_click_cell = None;
+        nav.path_grid.cancel_path_task();
+    }
+    if let Some(id) = nav.team.follow_request.take() {
+        if nav.remote.positions.contains_key(&id) && !nav.remote.dead.contains(&id) {
+            p.follow.start(id);
+            p.attack_target = None;
+            p.pvp_target = None;
+            p.talk_target = None;
+            p.pickup_target = None;
+            p.obj_target = None;
+            p.target = None;
+            p.path.clear();
+            p.path_goal = None;
+            p.last_click_cell = None;
+            p.sitting = false;
+            nav.path_grid.cancel_path_task();
+        }
+    }
+
     if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open || nav.shop.open || nav.dialog.open {
         f.hold_walking = false;
+        p.follow.cancel();
         p.moving = false;
         p.sitting = false;
         p.target = None;
@@ -2869,8 +3225,6 @@ fn walk(
         }
         return;
     }
-
-    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
 
     if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -2959,8 +3313,27 @@ fn walk(
     }
 
     if let Some((hx, hy)) = nav.minimap_state.pending_move_coord.take() {
-        let mt = resolve_hud_coord_target(hx, hy, &nav.path_grid, &view);
-        nav.minimap_state.pending_move_target = Some(mt);
+        let (mt, fallback) = resolve_hud_coord_targets(hx, hy, p.pos, &nav.path_grid, &view);
+        p.sitting = false;
+        p.attack_target = None;
+        p.talk_target = None;
+        p.pickup_target = None;
+        p.obj_target = None;
+        p.last_click_cell = None;
+        p.path_retries = 0;
+        if p.pos.distance(mt) > pathfind::LONG_PATH_DIST {
+            nav.path_grid
+                .spawn_long_path(p.pos, mt, view.obstacles.clone(), true);
+        } else {
+            nav.path_grid.cancel_path_task();
+            if !plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, false) {
+                if let Some(fb) = fallback {
+                    plan_path_to(&mut p, fb, &nav.path_grid, &view, &mut nav.chat, true);
+                } else {
+                    nav.chat.push_sys("Không tìm thấy đường đi tới vị trí này.");
+                }
+            }
+        }
     }
 
     if let Some(mt) = nav.minimap_state.pending_move_target.take() {
@@ -3108,7 +3481,10 @@ fn walk(
 
     if !nav.dialog.open && p.jump.is_none() {
         // With an item on the mouse the right button only lets go of it.
+        // Ignore right-clicks on letterbox bars where `cursor_screen` is `None`.
         let right_click = !ui_pointer.pointer_over_ui
+            && !ui_pointer.right_consumed
+            && cursor_screen.is_some()
             && nav.inv.held.is_none()
             && mouse.just_pressed(MouseButton::Right);
         // Ctrl+right-click on another player opens the player menu instead of casting.
@@ -3463,6 +3839,7 @@ fn walk(
     }
 
     let can_start_world_click = !ui_pointer.pointer_over_ui
+        && !ui_pointer.left_consumed
         && f.mouse_armed
         && !nav.dialog.open
         && ui_pointer.active_modal.is_none()
@@ -4169,6 +4546,34 @@ fn walk(
                 if ok {
                     delta = step_along_target(&mut p, cur_speed, dt);
                 }
+            }
+        } else if let Some(id) = p.follow.target() {
+            let target_pos = nav.remote.positions.get(&id).copied();
+            let dead = nav.remote.dead.contains(&id);
+            let pos = p.pos;
+            if let Some(goal) = p.follow.goal(pos, target_pos, dead) {
+                if nav.path_grid.map.scene_line_clear(pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(goal - pos, cur_speed, dt);
+                } else {
+                    let cell = pathfind::scene_to_cell(goal);
+                    if p.hold_replan_cd <= 0.0
+                        && ((p.target.is_none() && p.path.is_empty()) || p.last_click_cell != Some(cell))
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(cell);
+                        p.path_retries = 0;
+                        plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
+                    }
+                    delta = step_along_target(&mut p, cur_speed, dt);
+                }
+            } else {
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
             }
         } else if p.target.is_some() {
             delta = step_along_target(&mut p, cur_speed, dt);
@@ -5671,6 +6076,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    world.insert_resource(tong_ui::TongState::default());
     world.insert_resource(friend_ui::FriendState::default());
     world.insert_resource(sysmsg_ui::SysMsgState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
@@ -6361,8 +6767,8 @@ fn animate_remote_players(
         }
 
         remote.render_positions.insert(m.id, m.render_pos);
-        let (rx, _) = snap_world_xy(m.render_pos.x, m.render_pos.y);
-        let ry = (-m.render_pos.y * 0.5 + jump_h).round();
+        let (rx, ry_base) = snap_world_xy(m.render_pos.x, m.render_pos.y);
+        let ry = ry_base + jump_h;
         tf.translation = Vec3::new(
             rx,
             ry,
@@ -6686,6 +7092,39 @@ mod tests {
     }
 
     #[test]
+    fn unfocus_chat_on_world_move_keeps_draft_and_ignores_non_move_inputs_815() {
+        let mut chat = chat_ui::ChatState::default();
+        chat.typing = true;
+        chat.draft = "/Huy1 dang viet do".to_string();
+
+        // Typing normal text / UI-consumed clicks do not unfocus chat.
+        assert!(!unfocus_chat_on_world_move(&mut chat, false, false, false));
+        assert!(chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // World click unfocuses chat while preserving draft.
+        assert!(unfocus_chat_on_world_move(&mut chat, true, false, false));
+        assert!(!chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // Already unfocused: no-op, draft stays intact.
+        assert!(!unfocus_chat_on_world_move(&mut chat, true, true, true));
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // Minimap target unfocuses chat while keeping draft.
+        chat.typing = true;
+        assert!(unfocus_chat_on_world_move(&mut chat, false, true, false));
+        assert!(!chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // Arrow key movement unfocuses chat while keeping draft.
+        chat.typing = true;
+        assert!(unfocus_chat_on_world_move(&mut chat, false, false, true));
+        assert!(!chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+    }
+
+    #[test]
     fn hit_style_parses_tokens_and_formats_without_400_threshold() {
         assert_eq!(parse_hit_style(&["500", "1000"]), HitStyle::default());
         let style = parse_hit_style(&["0", "1000", "elem=fire", "crit", "fatal", "srv"]);
@@ -6856,16 +7295,75 @@ mod tests {
     }
 
     #[test]
-    fn snap_world_xy_keeps_camera_and_entities_on_integer_pixels() {
-        // Odd world Y (`y = 3201`) gives `-1600.5` unrounded, which lands on a texel seam
-        // for nearest-neighbor `WorldText` sprites; snapping guarantees exact integer pixels.
+    fn snap_world_xy_preserves_smooth_subpixel_world_coords() {
         let (cam_x, cam_y) = snap_world_xy(51234.49, 102469.1);
-        let (npc_x, npc_y) = snap_world_xy(51400.0, 102501.0);
-        assert_eq!(cam_x.fract(), 0.0);
-        assert_eq!(cam_y.fract(), 0.0);
-        assert_eq!(npc_x.fract(), 0.0);
-        assert_eq!(npc_y.fract(), 0.0);
-        assert_eq!((npc_x - cam_x).fract(), 0.0);
-        assert_eq!((npc_y - cam_y).fract(), 0.0);
+        assert!((cam_x - 51234.49).abs() < 1e-4);
+        assert!((cam_y - (-51234.55)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ok_quest_tp_is_handled_in_game_and_never_hits_enter_fallback() {
+        let parts = ["ok", "quest_tp", "20", "113536", "198912"];
+        assert!(is_handled_in_game_ok(&parts));
+        assert!(!is_login_enter_ok(&parts, true));
+        assert!(!is_login_enter_ok(&parts, false));
+        let enter_parts = ["ok", "MyRole", "53", "51840", "101376"];
+        assert!(!is_handled_in_game_ok(&enter_parts));
+        assert!(is_login_enter_ok(&enter_parts, false));
+        assert!(!is_login_enter_ok(&enter_parts, true));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn tianren_recruiter_hud_coord_resolves_walkable_path_in_ba_lang_huyen() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/client/maps/luong_ho_khu/ba_lang_huyen");
+        if !dir.is_dir() {
+            return;
+        }
+        let mut grid = pathfind::PathGrid::default();
+        grid.map = pathfind::ObstacleMap::load_dir(&dir);
+        let view = world::MapView::default();
+        let start = Vec2::new(202.0 * 256.0 + 128.0, 198.0 * 512.0 + 256.0);
+        let (primary, fallback) = resolve_hud_coord_targets(202, 197, start, &grid, &view);
+        let ok_primary = grid
+            .map
+            .find_path_with_options(
+                start,
+                primary,
+                Some(&view.obstacles),
+                pathfind::SHORT_PATH_BUDGET,
+                10,
+                false,
+            )
+            .is_some();
+        let ok_fallback = fallback.is_some_and(|fb| {
+            grid.map
+                .find_path_with_options(
+                    start,
+                    fb,
+                    Some(&view.obstacles),
+                    pathfind::SHORT_PATH_BUDGET,
+                    10,
+                    false,
+                )
+                .is_some()
+        });
+        assert!(
+            ok_primary || ok_fallback,
+            "expected walkable path to Thiên Nhẫn Tử Sĩ (202, 197) from plaza (202, 198); primary={primary:?}, fallback={fallback:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod chat_event_tests {
+    use super::is_chat_event;
+
+    #[test]
+    fn forwards_plain_and_linked_chat_events() {
+        assert!(is_chat_event("chat near player hello"));
+        assert!(is_chat_event("chatlink near player 61.62.63"));
+        assert!(!is_chat_event("chatlink_fake near player text"));
     }
 }

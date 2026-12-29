@@ -39,205 +39,7 @@ jit = nil
 ffi = nil
 "#;
 
-const LUA4_PRELUDE: &str = r#"
-strfind = string.find
-strsub = string.sub
-strlen = string.len
-strlower = string.lower
-strupper = string.upper
-gsub = string.gsub
-format = string.format
-getglobal = function(k) return _G[k] end
-date = os.date
-floor = math.floor
-ceil = math.ceil
-abs = math.abs
-mod = math.fmod
-random = math.random
-Random = function(n)
-    if not n or n <= 0 then return 0 end
-    return math.random(0, math.floor(n) - 1)
-end
-getn = function(t) return t and #t or 0 end
-tinsert = table.insert
-tremove = table.remove
-unpack = table.unpack
-call = function(f, t)
-    t = t or {}
-    return f(table.unpack(t, 1, t.n or #t))
-end
-nt_getTask = function(id) return GetTask(id) end
-nt_setTask = function(id, v) return SetTask(id, v) end
-nt_getCamp = function() return GetCamp() end
-GetTong = function() return "", 0 end
-HaveBeginWar = function() return 0 end
-WhichWarBegin = function() return 0 end
-GetGlbValue = function() return 0 end
-SetGlbValue = function() end
-PARTNER_Count = function() return 0 end
-tongwar_checkinphase = function() return 0 end
-CheckGlobalTradeFlag = function() return 1 end
-FALSE = function(v) return v == 0 or v == nil end
-TRUE = function(v) return v ~= 0 and v ~= nil end
-LG_GetLeagueObj = function() return 0 end
-LG_GetLeagueTask = function() return 0 end
-LG_CreateLeagueObj = function() return 0 end
-LGM_CreateMemberObj = function() return 0 end
-LG_SetLeagueInfo = function() end
-LGM_SetMemberInfo = function() end
-LG_AddMemberToObj = function() end
-LG_ApplyAddLeague = function() end
-LG_FreeLeagueObj = function() end
-LG_ApplySetLeagueTask = function() end
-LG_ApplyDoScript = function() end
-LG_GetMemberTask = function() return 0 end
-LG_ApplyAppendMemberTask = function() end
-CheckIsCanGet150SkillTask = function() return 0 end
-GetTimerId = function() return 0 end
-GetReputeLevel = function() return 0 end
-GetByte = function(val, idx)
-    val = math.floor(val or 0)
-    idx = math.floor(idx or 1)
-    if idx < 1 or idx > 4 then return 0 end
-    return (val >> ((idx - 1) * 8)) & 0xFF
-end
-SetByte = function(val, idx, b)
-    val = math.floor(val or 0)
-    idx = math.floor(idx or 1)
-    b = math.floor(b or 0) & 0xFF
-    if idx < 1 or idx > 4 then return val end
-    local shift = (idx - 1) * 8
-    local mask = ~(0xFF << shift)
-    return (val & mask) | (b << shift)
-end
-GetBit = function(val, idx)
-    val = math.floor(val or 0)
-    idx = math.floor(idx or 1)
-    if idx < 1 or idx > 32 then return 0 end
-    return (val >> (idx - 1)) & 1
-end
-SetBit = function(val, idx, b)
-    val = math.floor(val or 0)
-    idx = math.floor(idx or 1)
-    if idx < 1 or idx > 32 then return val end
-    local bit = 1 << (idx - 1)
-    if b and b ~= 0 then
-        return val | bit
-    else
-        return val & (~bit)
-    end
-end
-ReturnRepute = function(default_repute, max_level, reduce_rate)
-    local lv = GetLevel()
-    if lv <= (max_level or 0) then return default_repute or 0 end
-    local r = (default_repute or 0) - (lv - max_level) * (reduce_rate or 0)
-    if r < 1 then r = 1 end
-    return r
-end
-allbrother_0801_CheckIsDialog = function() return 0 end
-allbrother_0801_FindNpcTaskDialog = function() return 0 end
-vt06_isactive = function() return 0 end
-sf06_isactive = function() return 0 end
-tbVNG_LY2011 = { isActive = function() return 0 end }
-tbMasterGift = { getGift = function() end }
-EventSys = {
-    GetType = function()
-        return { OnEvent = function() end }
-    end,
-}
-G_ACTIVITY = { OnMessage = function() end }
-GetLocalDate = function(fmt) return os.date(fmt or "%Y%m%d%H%M") end
-GetExtPoint = function() return 0 end
-GetServerName = function() return "jxonline" end
--- `LuaGetProductRegion` (`0x08117c70`): name and number of `ProductRegion=4`.
-GetProductRegion = function() return "vn", 4 end
--- `LuaDynamicExecuteByPlayer` (`0x0813df60`) runs a function of another script for a player. Only the
--- later-era activity points (`huoyuedu`) use it in SHXT scripts, so those calls do nothing.
-DynamicExecuteByPlayer = function(_, path)
-    if not strfind(strlower(path or ""), "huoyuedu", 1, true) then
-        error("DynamicExecuteByPlayer: " .. tostring(path))
-    end
-end
-GetAccount = function() return "" end
-GetTongName = function() return "", 0 end
-WriteLog = function() end
-ITEM_GetLatestItemVersion = function() return 0 end
-LV120_SKILL_STATE = 2450
-lvl120skill_learn = function()
-    Say("Nhiệm vụ kỹ năng cấp 120 sẽ sớm được mở.", 0)
-end
-NpcName2Replace = function(s) return s or "" end
-GetLastDiagNpc = function() return 0 end
-GetNpcId = function() return 0 end
-GetNpcName = function() return "" end
-CheckStoreBoxState = function() return 0 end
-CalcEquiproomItemCount = function() return 0 end
-daiyitoushi_main = function()
-    Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
-end
-liqiushui = function()
-    Talk(1, "", "Lệ Thu Thủy: Ngươi chưa đủ điều kiện nhận nhiệm vụ chính tuyến này.")
-end
-PlayMusic = function() end
-wdnpc07_Default = function() Say("Đạo khả đạo, phi thường đạo.", 0) end
-OnCancel = function() end
-PrePay = function(n)
-    n = math.floor(n or 0)
-    if n <= 0 then return 1 end
-    if GetCash() >= n then
-        Pay(n)
-        return 1
-    end
-    return 0
-end
-Skill150Dialog = function() return 0 end
-CreateTaskSay = function(tb)
-    if type(tb) ~= "table" or #tb == 0 then return end
-    local title = tostring(tb[1] or ""):gsub("<dec><npc>", ""):gsub("<dec>", ""):gsub("<npc>", "")
-    local opts = {}
-    for i = 2, #tb do
-        opts[#opts + 1] = tb[i]
-    end
-    Say(title, #opts, opts)
-end
-Describe = function(text, n, ...)
-    Say(tostring(text or ""), n or 0, ...)
-end
-local function __jx_find_global_fn(fn)
-    if type(fn) == "string" then return fn end
-    if type(fn) ~= "function" then return "no" end
-    for k, v in pairs(_G) do
-        if v == fn and type(k) == "string" then
-            return k
-        end
-    end
-    return "no"
-end
-DailogClass = {}
-function DailogClass:new(name)
-    local obj = { szTitleMsg = "", tbOptionList = {}, szNpcName = name or "" }
-    setmetatable(obj, { __index = self })
-    return obj
-end
-function DailogClass:AddOptEntry(title, fn, params)
-    self.tbOptionList[#self.tbOptionList + 1] = { title = title, fn = fn, params = params }
-end
-function DailogClass:Show()
-    local title = tostring(self.szTitleMsg or ""):gsub("<npc>", ""):gsub("<dec>", "")
-    local opts = {}
-    for i = 1, #self.tbOptionList do
-        local e = self.tbOptionList[i]
-        local cb = __jx_find_global_fn(e.fn)
-        opts[i] = tostring(e.title or "") .. "/" .. cb
-    end
-    Say(title, #opts, opts)
-end
-tbDailog = DailogClass
-G_TASK = {
-    OnMessage = function() return 0 end,
-    ExecEx = function() return 0 end,
-}
-"#;
+use jx_lua::compat::{lua4_compat_source, LUA4_PRELUDE};
 
 type FnNewState = unsafe extern "C" fn() -> *mut c_void;
 type FnClose = unsafe extern "C" fn(*mut c_void);
@@ -428,331 +230,6 @@ fn lua_lib() -> Result<&'static LuaLib, String> {
 
 /// Lua 4 iterates tables with `for k, v in t`. Lua 5.4 treats `t` as an iterator
 /// function, so original JX scripts must be rewritten to `pairs(t)` at load.
-fn lua4_compat_source(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len() + 32);
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(next) = skip_lua_trivia(bytes, i) {
-            out.push_str(&src[i..next]);
-            i = next;
-            continue;
-        }
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            let next = skip_lua4_block_comment(bytes, i);
-            out.push_str("--[[");
-            out.push_str(&src[i + 2..next.saturating_sub(2).max(i + 2)]);
-            out.push_str("]]");
-            i = next;
-            continue;
-        }
-        if bytes[i] == b'%' && lua4_upvalue_at(bytes, i) {
-            i += 1;
-            continue;
-        }
-        if is_lua_keyword_at(bytes, i, b"function") {
-            if let Some((rewritten, next)) = rewrite_lua4_vararg_function(src, i) {
-                out.push_str(&rewritten);
-                i = next;
-                continue;
-            }
-        }
-        if is_lua_keyword_at(bytes, i, b"for") {
-            if let Some((rewritten, next)) = rewrite_lua4_forin(src, i) {
-                out.push_str(&rewritten);
-                i = next;
-                continue;
-            }
-        }
-        if bytes[i] == b'%' && lua4_upvalue_at(bytes, i) {
-            i += 1;
-            continue;
-        }
-        let ch = src[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn skip_lua_trivia(bytes: &[u8], i: usize) -> Option<usize> {
-    if i >= bytes.len() {
-        return None;
-    }
-    if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
-        if let Some(end) = skip_lua_long_bracket(bytes, i + 2) {
-            return Some(end);
-        }
-        let mut j = i + 2;
-        while j < bytes.len() && bytes[j] != b'\n' {
-            j += 1;
-        }
-        return Some(j);
-    }
-    if bytes[i] == b'\'' || bytes[i] == b'"' {
-        return Some(skip_lua_quoted(bytes, i));
-    }
-    if bytes[i] == b'[' {
-        return skip_lua_long_bracket(bytes, i);
-    }
-    None
-}
-
-fn skip_lua_quoted(bytes: &[u8], start: usize) -> usize {
-    let quote = bytes[start];
-    let mut i = start + 1;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        if bytes[i] == quote {
-            return i + 1;
-        }
-        i += 1;
-    }
-    bytes.len()
-}
-
-fn skip_lua4_block_comment(bytes: &[u8], start: usize) -> usize {
-    let mut i = start + 2;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            return i + 2;
-        }
-        i += 1;
-    }
-    bytes.len()
-}
-
-fn rewrite_lua4_vararg_function(src: &str, fn_at: usize) -> Option<(String, usize)> {
-    let bytes = src.as_bytes();
-    let mut i = skip_lua_ws_and_comments(bytes, fn_at + 8);
-    // Optional function name, including method syntax `Class:method`.
-    if let Some(name_end) = read_lua_name(bytes, i) {
-        i = name_end;
-        if bytes.get(i) == Some(&b'.') || bytes.get(i) == Some(&b':') {
-            i += 1;
-            i = read_lua_name(bytes, i)?;
-        }
-        i = skip_lua_ws_and_comments(bytes, i);
-    }
-    if bytes.get(i) != Some(&b'(') {
-        return None;
-    }
-    let params_start = i;
-    let mut depth = 0i32;
-    while i < bytes.len() {
-        if let Some(next) = skip_lua_trivia(bytes, i) {
-            i = next;
-            continue;
-        }
-        match bytes[i] {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let params = &src[params_start + 1..i];
-                    if !params.contains("...") {
-                        return None;
-                    }
-                    let mut rewritten = String::new();
-                    rewritten.push_str(&src[fn_at..=i]);
-                    rewritten.push_str(" local arg={...}; arg.n=#arg; ");
-                    return Some((rewritten, i + 1));
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-fn skip_lua_long_bracket(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'[') {
-        return None;
-    }
-    let mut i = start + 1;
-    let mut eq = 0;
-    while bytes.get(i) == Some(&b'=') {
-        eq += 1;
-        i += 1;
-    }
-    if bytes.get(i) != Some(&b'[') {
-        return None;
-    }
-    i += 1;
-    while i < bytes.len() {
-        if bytes[i] == b']' {
-            let mut j = i + 1;
-            let mut close_eq = 0;
-            while bytes.get(j) == Some(&b'=') {
-                close_eq += 1;
-                j += 1;
-            }
-            if close_eq == eq && bytes.get(j) == Some(&b']') {
-                return Some(j + 1);
-            }
-        }
-        i += 1;
-    }
-    Some(bytes.len())
-}
-
-fn is_lua_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn is_lua_keyword_at(bytes: &[u8], i: usize, kw: &[u8]) -> bool {
-    if i + kw.len() > bytes.len() || &bytes[i..i + kw.len()] != kw {
-        return false;
-    }
-    let before_ok = i == 0 || !is_lua_ident_byte(bytes[i - 1]);
-    let after_ok = i + kw.len() == bytes.len() || !is_lua_ident_byte(bytes[i + kw.len()]);
-    before_ok && after_ok
-}
-
-fn skip_lua_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
-    loop {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) == Some(&b'-') && bytes.get(i + 1) == Some(&b'-') {
-            i = skip_lua_trivia(bytes, i).unwrap_or(bytes.len());
-            continue;
-        }
-        return i;
-    }
-}
-
-fn read_lua_name(bytes: &[u8], i: usize) -> Option<usize> {
-    if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-        return None;
-    }
-    let mut j = i + 1;
-    while j < bytes.len() && is_lua_ident_byte(bytes[j]) {
-        j += 1;
-    }
-    Some(j)
-}
-
-fn rewrite_lua4_forin(src: &str, for_at: usize) -> Option<(String, usize)> {
-    let bytes = src.as_bytes();
-    let mut i = skip_lua_ws_and_comments(bytes, for_at + 3);
-    let name_end = read_lua_name(bytes, i)?;
-    i = skip_lua_ws_and_comments(bytes, name_end);
-    let mut saw_comma = false;
-    while bytes.get(i) == Some(&b',') {
-        saw_comma = true;
-        i = skip_lua_ws_and_comments(bytes, i + 1);
-        i = read_lua_name(bytes, i)?;
-        i = skip_lua_ws_and_comments(bytes, i);
-    }
-    if !saw_comma || !is_lua_keyword_at(bytes, i, b"in") {
-        return None;
-    }
-    let expr_start = skip_lua_ws_and_comments(bytes, i + 2);
-    let (expr_end, do_end) = find_lua_forin_do(bytes, expr_start)?;
-    let expr = src[expr_start..expr_end].trim();
-    let expr = expr.strip_prefix('%').unwrap_or(expr).trim();
-    if expr.is_empty() || lua5_forin_expr(expr) {
-        return None;
-    }
-    let mut rewritten = String::new();
-    rewritten.push_str(&src[for_at..expr_start]);
-    rewritten.push_str("pairs(");
-    rewritten.push_str(expr);
-    rewritten.push_str(") ");
-    rewritten.push_str(&src[expr_end..do_end]);
-    Some((rewritten, do_end))
-}
-
-fn find_lua_forin_do(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
-    let mut i = start;
-    let mut depth = 0i32;
-    while i < bytes.len() {
-        if let Some(next) = skip_lua_trivia(bytes, i) {
-            i = next;
-            continue;
-        }
-        match bytes[i] {
-            b'(' | b'{' | b'[' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' | b'}' | b']' => {
-                depth -= 1;
-                i += 1;
-            }
-            _ if depth == 0 && is_lua_keyword_at(bytes, i, b"do") => {
-                return Some((i, i + 2));
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-fn lua4_upvalue_at(bytes: &[u8], i: usize) -> bool {
-    if bytes.get(i) != Some(&b'%') || read_lua_name(bytes, i + 1).is_none() {
-        return false;
-    }
-    let mut j = i;
-    while j > 0 && bytes[j - 1].is_ascii_whitespace() {
-        j -= 1;
-    }
-    if j == 0 {
-        return true;
-    }
-    let prev = bytes[j - 1];
-    if prev == b')' || prev == b']' || prev == b'}' || prev.is_ascii_digit() {
-        return false;
-    }
-    if is_lua_ident_byte(prev) {
-        let mut start = j - 1;
-        while start > 0 && is_lua_ident_byte(bytes[start - 1]) {
-            start -= 1;
-        }
-        let word = &bytes[start..j];
-        return matches!(
-            word,
-            b"and" | b"or" | b"not" | b"return" | b"then" | b"do" | b"else" | b"elseif"
-                | b"until" | b"in" | b"if" | b"while" | b"repeat" | b"local" | b"function"
-        );
-    }
-    true
-}
-
-fn lua5_forin_expr(expr: &str) -> bool {
-    let bytes = expr.as_bytes();
-    let mut depth = 0i32;
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(next) = skip_lua_trivia(bytes, i) {
-            i = next;
-            continue;
-        }
-        match bytes[i] {
-            b'(' | b'{' | b'[' => depth += 1,
-            b')' | b'}' | b']' => depth -= 1,
-            b',' if depth == 0 => return true,
-            _ => {}
-        }
-        i += 1;
-    }
-    let trimmed = expr.trim_start();
-    for name in ["pairs", "ipairs", "next"] {
-        if let Some(rest) = trimmed.strip_prefix(name) {
-            let rest = rest.trim_start();
-            if rest.starts_with('(') || rest.is_empty() || rest.starts_with(',') {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 pub struct LuaState {
     lib: &'static LuaLib,
     ptr: *mut c_void,
@@ -915,6 +392,10 @@ pub struct LuaAddItem {
     pub magic_levels: Option<[i32; 6]>,
 }
 
+/// Temporary UID range assigned to `AddEventItem` instances created inside Lua VM;
+/// `emit_script_outcome_inner` replaces them with real `world.next_uid` values before syncing.
+pub const SCRIPT_TEMP_UID_BASE: u32 = 0xE000_0000;
+
 #[derive(Clone, Debug, Default)]
 pub struct ScriptOutcome {
     /// `LeaveTeam()` was called; the caller removes the player from the party.
@@ -923,12 +404,17 @@ pub struct ScriptOutcome {
     pub dismissed_offline_mates: Vec<(String, String)>,
     /// `(captain_name, member_name)` pairs emitted by `DoMarry(team_id)` to clear stale pending dismissals.
     pub married_pairs: Vec<(String, String)>,
+    /// Newly sworn brothers to add to this player’s client list.
+    pub brothers_added: Vec<String>,
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub ladder_boards: Vec<usize>,
     pub skills_changed: bool,
+    pub bag_changed: bool,
     pub notes_changed: bool,
     pub warped: Option<(i32, i32, i32)>,
+    /// True if `SetFightState(...)` was explicitly called during this script run.
+    pub fight_state_set: bool,
     pub open_shop: Option<i32>,
     pub open_box: bool,
     /// `FoundryItem()`: the client opens the khảm nạm window.
@@ -944,8 +430,8 @@ pub struct ScriptOutcome {
     pub ver_items: Vec<(i32, i32, i32, i32)>,
     /// `(item_id, durability)` requested via `SetCurDurability`.
     pub durability_updates: Vec<(i32, i32)>,
-    /// `(skill_id, level, frames)` skill states applied via `AddSkillState`.
-    pub skill_states: Vec<(i32, i32, i32)>,
+    /// `(skill_id, level, frames, state_type, keep_on_death)` skill states applied via `AddSkillState`.
+    pub skill_states: Vec<(i32, i32, i32, i32, bool)>,
     /// `(event_type, callback)` registered via `AddPlayerEvent`.
     pub player_events: Vec<(i32, String)>,
     /// `(title, prompt, callback)` for `GiveItemUI`.
@@ -964,6 +450,10 @@ pub struct ScriptOutcome {
     pub mission_ops: Vec<MissionOp>,
     /// Deferred NPC operations queued by Lua (`AddNpc`, `DelNpc`, `RevivalAllNpc`, ...).
     pub npc_ops: Vec<NpcOp>,
+    /// Deferred `KBattle` / `GlbValue` operations queued by Lua (`BT_*`, `SetGlbValue`).
+    pub battle_ops: Vec<BattleOp>,
+    /// Deferred map-level operations queued by Lua (`AddMapTrap`, `ClearMapTrap`, `ClearMapNpc`, `ClearMapObj`).
+    pub map_ops: Vec<MapOp>,
 }
 
 impl ScriptOutcome {
@@ -1019,23 +509,55 @@ pub enum MissionOp {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NpcOp {
-    Add {
-        template_id: i32,
-        level: i32,
+pub enum BattleOp {
+    SetType2Task { world_id: i32, data_type: i32, task_id: i32 },
+    SetGameData { world_id: i32, data_type: i32, val: i32 },
+    SetTypeBonus { world_id: i32, data_type: i32, camp: i32, bonus: i32 },
+    SetBattleName { world_id: i32, name: String },
+    SetMissionName { world_id: i32, name: String },
+    SetMissionDesc { world_id: i32, desc: String },
+    SetRestTime { world_id: i32, sec: i32 },
+    SetView { world_id: i32, data_type: i32 },
+    SortLadder { world_id: i32, entry: crate::battle::BattleLadderEntry },
+    LeaveBattle { world_id: i32, name: String },
+    UpdateMemberCount { world_id: i32, camp1: i32, camp2: i32 },
+    ReportResult { world_id: i32, win_camp: i32 },
+    SetGlbValue { id: i32, val: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapOp {
+    AddTrap {
         world_id: i32,
         mps_x: i32,
         mps_y: i32,
+        script_id: u32,
+        script_path: Option<String>,
+    },
+    ClearTraps { world_id: i32 },
+    ClearObjs { world_id: i32 },
+    ClearNpcs { world_id: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NpcOp {
+    Add {
+        pending_id: u32,
+        template_id: i32,
+        level: i32,
+        series: i32,
+        world_id: i32,
+        mps_x: i32,
+        mps_y: i32,
+        no_revive: bool,
         is_boss: i32,
         name: String,
     },
     Del { npc_id: u32 },
     RevivalAll { world_id: i32 },
-    ClearMapNpc { world_id: i32 },
-    ClearMapTrap { world_id: i32 },
-    ClearMapObj { world_id: i32 },
     SetCurCamp { npc_id: u32, camp: i32 },
     SetScript { npc_id: u32, script: String },
+    SetDeathScript { npc_id: u32, script: String },
     Hide { world_id: i32, name: String, frames: u64 },
     SetParam { npc_id: i32, idx: i32, val: i32 },
     DropRateItem {
@@ -1085,6 +607,14 @@ pub struct LuaWorldSnapshot {
     pub world_mission_strings: HashMap<i32, HashMap<i32, String>>,
     /// `(world_id, revive_id) -> (mps_x, mps_y)` from `RevivePos.ini` (`GetRevivalPosFromId`).
     pub revive_positions: HashMap<(i32, i32), (i32, i32)>,
+    /// Per-SubWorld `KBattle` state (`BT_*` APIs).
+    pub battle_worlds: HashMap<i32, crate::battle::BattleWorldState>,
+    /// Global integer slots `0..=5000` (`GetGlbValue` / `SetGlbValue`).
+    pub glb_values: HashMap<i32, i32>,
+    /// `world_id -> <id>_MapInfo` from `\settings\MapList.ini` (`GetMapInfoFile`).
+    pub map_info_files: HashMap<i32, String>,
+    /// `npc_id -> (mps_x, mps_y, world_id)` for `GetNpcPos` (`0x0813ec60`).
+    pub npc_positions: HashMap<u32, (i32, i32, i32)>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1097,6 +627,10 @@ impl Default for LuaWorldSnapshot {
             world_mission_values: HashMap::new(),
             world_mission_strings: HashMap::new(),
             revive_positions: HashMap::new(),
+            battle_worlds: HashMap::new(),
+            glb_values: HashMap::new(),
+            map_info_files: HashMap::new(),
+            npc_positions: HashMap::new(),
         }
     }
 }
@@ -1206,6 +740,9 @@ struct ScriptCtx<'a> {
     world_broadcasts: Vec<BroadcastOp>,
     world_mission_ops: Vec<MissionOp>,
     world_npc_ops: Vec<NpcOp>,
+    world_battle_ops: Vec<BattleOp>,
+    world_map_ops: Vec<MapOp>,
+    next_pending_npc_id: u32,
     return_int: Option<i64>,
     /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
     str_stack: Vec<String>,
@@ -1253,6 +790,12 @@ impl<'a> ScriptCtx<'a> {
 
     pub(super) fn caller_view(&self) -> &ScriptPlayerView {
         &self.players.get(&self.caller_pid).expect("caller slot").view
+    }
+
+    pub(super) fn alloc_pending_npc_id(&mut self) -> u32 {
+        let id = self.next_pending_npc_id;
+        self.next_pending_npc_id = self.next_pending_npc_id.saturating_add(1);
+        id
     }
 
     pub(super) fn caller_slot_mut(&mut self) -> &mut PlayerSlot {
@@ -1351,6 +894,8 @@ fn register_jx_api(st: &LuaState) {
         ("GetMateName", cb_get_mate_name),
         ("SearchPlayer", cb_search_player),
         ("DoMarry", cb_do_marry),
+        ("SwearBrother", cb_swear_brother),
+        ("MakeEnemy", cb_lua_make_enemy),
         ("UnMarry", cb_un_marry),
         ("GetCurServerTime", cb_get_cur_server_time),
         ("GetCash", cb_get_cash),
@@ -1382,10 +927,41 @@ fn register_jx_api(st: &LuaState) {
         ("DisabledStall", cb_noop_zero),
         ("SetPunish", cb_set_punish),
         ("SetLogoutRV", cb_set_logout_rv),
-        ("SetPKFlag", cb_noop_zero),
+        ("SetPKFlag", cb_set_pk_flag),
         ("ForbidChangePK", cb_forbid_change_pk),
         ("ForbidEnmity", cb_forbid_enmity),
         ("SetCreateTeam", cb_set_create_team),
+        ("GetLife", cb_get_life),
+        ("GetSkillState", cb_get_skill_state),
+        ("RemoveSkillState", cb_remove_skill_state),
+        ("RestoreOwnFeature", cb_noop_zero),
+        ("GetGlbValue", cb_get_glb_value),
+        ("SetGlbValue", cb_set_glb_value),
+        ("GetMapInfoFile", cb_get_map_info_file),
+        ("FileName2Id", cb_filename2id),
+        ("AddMapTrap", cb_add_map_trap),
+        ("ClearMapTrap", cb_clear_map_trap),
+        ("ClearMapObj", cb_clear_map_obj),
+        ("ClearMapNpc", cb_clear_map_npc),
+        ("AddNpcEx", cb_add_npc_ex),
+        ("SetNpcDeathScript", cb_set_npc_death_script),
+        ("GetNpcPos", cb_get_npc_pos),
+        ("GetTripMode", cb_get_trip_mode),
+        ("GetCityOwner", cb_get_city_owner),
+        ("GetIP", cb_get_ip),
+        ("GetStringTask", cb_get_string_task),
+        ("TabFile_UnLoad", cb_tabfile_unload),
+        ("CreateChannel", cb_noop_zero),
+        ("DeleteChannel", cb_noop_zero),
+        ("EnterChannel", cb_noop_zero),
+        ("LeaveChannel", cb_noop_zero),
+        ("Title_AddTitle", cb_noop_zero),
+        ("Title_ActiveTitle", cb_noop_zero),
+        ("Title_RemoveTitle", cb_noop_zero),
+        ("Ladder_ClearLadder", cb_noop_zero),
+        ("RightFillString", cb_right_fill_string),
+        ("LeftFillString", cb_left_fill_string),
+        ("AroundFillString", cb_around_fill_string),
         ("SetChatFlag", cb_set_chat_flag),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
@@ -1395,6 +971,7 @@ fn register_jx_api(st: &LuaState) {
         ("CalcItemCount", cb_calc_item_count),
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
+        ("Msg2Team", cb_msg2team),
         ("Msg2SubWorld", cb_msg2subworld),
         ("AddGlobalNews", cb_add_global_news),
         ("AddGlobalCountNews", cb_add_global_count_news),
@@ -1454,9 +1031,6 @@ fn register_jx_api(st: &LuaState) {
         ("AddNpc", cb_add_npc),
         ("DelNpc", cb_del_npc),
         ("RevivalAllNpc", cb_revival_all_npc),
-        ("ClearMapNpc", cb_clear_map_npc),
-        ("ClearMapTrap", cb_clear_map_trap),
-        ("ClearMapObj", cb_clear_map_obj),
         ("HideNpc", cb_hide_npc),
         ("NpcIdx2PIdx", cb_npc_idx2pidx),
         ("SetNpcCurCamp", cb_set_npc_cur_camp),
@@ -1492,9 +1066,36 @@ fn register_jx_api(st: &LuaState) {
         ("Ladder_NewLadder", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
-        ("BT_LeaveBattle", cb_noop_zero),
-        ("BT_SetType2Task", cb_noop_zero),
-        ("BT_GetGameData", cb_noop_zero),
+        ("BT_LeaveBattle", cb_bt_leave_battle),
+        ("BT_SetType2Task", cb_bt_set_type2task),
+        ("BT_GetData", cb_bt_get_data),
+        ("BT_SetData", cb_bt_set_data),
+        ("BT_ClearPlayerData", cb_bt_clear_player_data),
+        ("BT_GetGameData", cb_bt_get_game_data),
+        ("BT_SetGameData", cb_bt_set_game_data),
+        ("BT_SetTypeBonus", cb_bt_set_type_bonus),
+        ("BT_GetTypeBonus", cb_bt_get_type_bonus),
+        ("BT_GetBattleName", cb_bt_get_battle_name),
+        ("BT_SetBattleName", cb_bt_set_battle_name),
+        ("BT_SetMissionName", cb_bt_set_mission_name),
+        ("BT_SetMissionDesc", cb_bt_set_mission_desc),
+        ("BT_SetRestTime", cb_bt_set_rest_time),
+        ("BT_SetView", cb_bt_set_view),
+        ("BT_GetBattleParam", cb_bt_get_battle_param),
+        ("BT_SortLadder", cb_bt_sort_ladder),
+        ("BT_GetTopTenInfo", cb_bt_get_top_ten_info),
+        ("BT_UpdateMemberCount", cb_bt_update_member_count),
+        ("BT_ReportResult", cb_bt_report_result),
+        ("BT_SortWorldLadder", cb_noop_zero),
+        ("BT_BroadSelf", cb_noop_zero),
+        ("BT_BroadView", cb_noop_zero),
+        ("BT_BroadGameData", cb_noop_zero),
+        ("BT_BroadBattleDesc", cb_noop_zero),
+        ("BT_BroadAllLadder", cb_noop_zero),
+        ("BT_ViewBattleStart", cb_noop_zero),
+        ("BT_SendMemberCount", cb_noop_zero),
+        ("BT_SendLadderNo", cb_noop_zero),
+        ("BT_ChangeMiniMap", cb_noop_zero),
         ("AddNote", cb_add_note),
         ("GetLastFactionNumber", cb_get_last_faction_number),
         ("SetLastFactionNumber", cb_set_last_faction_number),
@@ -1531,10 +1132,10 @@ fn register_jx_api(st: &LuaState) {
         ("SetCurDurability", cb_set_cur_durability),
         ("AddSkillState", cb_add_skill_state),
         ("AddPlayerEvent", cb_add_player_event),
-        ("BT_GetData", cb_bt_get_data),
         ("GiveItemUI", cb_give_item_ui),
         ("GetGiveItemUnit", cb_get_give_item_unit),
         ("GetItemProp", cb_get_item_prop),
+        ("GetItemStackCount", cb_get_item_stack_count),
         ("GetItemMagicAttrib", cb_get_item_magic_attrib),
         ("RemoveItemByIndex", cb_remove_item_by_index),
         ("Prise", cb_prise),
@@ -1611,6 +1212,8 @@ pub fn script_may_switch_player_index(root: &DataRoot, script_vpath: &str) -> bo
         if code.contains("PlayerIndex")
             || code.contains("SearchPlayer")
             || code.contains("DoMarry")
+            || code.contains("SwearBrother")
+            || code.contains("Msg2Team")
             || code.contains("UnMarry")
         {
             return true;
@@ -1775,6 +1378,34 @@ pub fn run_script_in_subworld(
     player_id: u32,
     player: &mut ScriptPlayerView,
 ) -> Result<ScriptOutcome, String> {
+    run_script_in_subworld_multi(
+        root,
+        tables,
+        loaded_worlds,
+        script_vpath,
+        func_name,
+        mission_world,
+        args,
+        player_id,
+        player,
+        HashMap::new(),
+    )
+    .map(|m| m.caller)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_script_in_subworld_multi(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    mission_world: i32,
+    args: &[i64],
+    player_id: u32,
+    player: &mut ScriptPlayerView,
+    other_players: HashMap<u32, ScriptPlayerView>,
+) -> Result<MultiScriptOutcome, String> {
     let call_expr = if args.is_empty() {
         func_name.to_string()
     } else {
@@ -1810,11 +1441,10 @@ pub fn run_script_in_subworld(
             0,
             player_id,
             player,
-            HashMap::new(),
+            other_players,
             reload_script,
             Some(mission_world),
         )
-        .map(|m| m.caller)
     })
 }
 
@@ -1864,6 +1494,9 @@ fn run_loaded_script_multi(
         world_broadcasts: Vec::new(),
         world_mission_ops: Vec::new(),
         world_npc_ops: Vec::new(),
+        world_battle_ops: Vec::new(),
+        world_map_ops: Vec::new(),
+        next_pending_npc_id: 0x7000_0001,
         return_int: None,
         str_stack: Vec::new(),
         rand_seed: 1,
@@ -1948,6 +1581,8 @@ fn run_loaded_script_multi(
     caller_slot.outcome.broadcasts = ctx.world_broadcasts;
     caller_slot.outcome.mission_ops = ctx.world_mission_ops;
     caller_slot.outcome.npc_ops = ctx.world_npc_ops;
+    caller_slot.outcome.battle_ops = ctx.world_battle_ops;
+    caller_slot.outcome.map_ops = ctx.world_map_ops;
 
     let mut others = HashMap::new();
     for (pid, slot) in ctx.players {

@@ -38,7 +38,7 @@ static NEXT_MISSILE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 /// A trap on the ground: the `mnew` line without its times, and the time it was laid.
 #[derive(Clone, Debug)]
 pub(crate) struct LaidTrap {
-    pub(super) world_id: i32,
+    world_id: i32,
     line: String,
     laid_at: u64,
     delay: u32,
@@ -110,6 +110,7 @@ pub(crate) struct ActiveMissile {
     pub vy: f64,
     pub speed: f64,
     pub move_kind: i32,
+    pub relative_pos_type: i32,
     pub angle: f64,
     pub orbit_radius: f64,
     pub rolled_back: bool,
@@ -182,15 +183,22 @@ pub(super) fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<Stri
             },
         );
         let _npc_info_guard = crate::lua_vm::push_npc_info(npc_info);
-        if let Ok((outcome, snap)) = run_role_script(world, &ev.acct, &ev.script, "OnDeath") {
+        // The script gets the index of the dead NPC (`KNpc::OnDeathProcess`, `0x0809dad0`).
+        let ran = run_role_script_arg(world, &ev.acct, &ev.script, "OnDeath", ev.npc_id as i64);
+        if let Ok((mut outcome, snap)) = ran {
             script_announced_news = outcome.has_global_news();
             // `run_role_script` already forwards `outcome.broadcasts` via `apply_mission_and_npc_ops_depth`.
-            death_msgs = outcome.messages;
+            death_msgs = std::mem::take(&mut outcome.messages);
             death_skills_changed = outcome.skills_changed;
             let other_deliveries = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
                     role.stats = snap.stats;
+                    let mut said = String::new();
+                    if give_script_items(&outcome, role, &world.item_catalog, &world.next_uid, &mut said) {
+                        role.inv_dirty = true;
+                    }
+                    death_msgs.extend(said.lines().filter_map(|line| line.strip_prefix("msg ")).map(str::to_string));
                     for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
                         .iter()
                         .enumerate()
@@ -1320,7 +1328,9 @@ fn spawn_skill_missiles_inner(
                 let half = if side == 1 { 0 } else { side as i32 * 32 / 2 };
                 let px = (rx - half + (i % side) as i32 * 32) as f64;
                 let py = (ry - half + (i / side) as i32 * 32) as f64;
-                (px, py, base_angle, px, py, 0.0)
+                // `KMissle::OnFly` (`MISSLE_MMK_Circle`, `KMissle.c:1244`): orbit radius = `nMoveSpeed + 50` px.
+                let r = if sdef.missle_move_kind == 3 { speed + 50.0 } else { 0.0 };
+                (px, py, base_angle, px, py, r)
             }
             // 0: SKILL_MF_Wall — perpendicular wall across aim direction
             0 => {
@@ -1363,7 +1373,7 @@ fn spawn_skill_missiles_inner(
                 let ang = std::f64::consts::TAU * (i as f64 / count as f64);
                 let (sa, ca) = ang.sin_cos();
                 let r = if sdef.missle_move_kind == 3 {
-                    first_step.max(48.0)
+                    speed + 50.0
                 } else {
                     first_step
                 };
@@ -1401,7 +1411,7 @@ fn spawn_skill_missiles_inner(
                 base_angle,
                 origin_x as f64,
                 origin_y as f64,
-                first_step,
+                if sdef.missle_move_kind == 3 { speed + 50.0 } else { first_step },
             ),
             _ => (
                 origin_x as f64 + base_angle.cos() * first_step,
@@ -1413,6 +1423,14 @@ fn spawn_skill_missiles_inner(
             ),
         };
         let (sa, ca) = angle.sin_cos();
+        let relative_pos_type = if sdef.missle_relative_pos_type != 0 {
+            sdef.missle_relative_pos_type
+        } else if sdef.missles_form == 7 && sdef.missle_move_kind == 3 {
+            // `AtFirer` orbit missile tracks launcher live position (`KMissle::GetRelativePos`, `0x0808c030`).
+            2
+        } else {
+            0
+        };
         let mid = if drawn { NEXT_MISSILE_ID.fetch_add(1, Ordering::Relaxed) } else { 0 };
         if drawn {
             let line = format!(
@@ -1423,9 +1441,14 @@ fn spawn_skill_missiles_inner(
                 sa * speed,
                 sdef.missle_move_kind,
             );
-            // What the client needs to fly the same path: whom to follow, or how fast to rise.
-            // Positive `arg` tracks an NPC id; negative `arg` encodes `-(fnv1a(target_acct))` for a player.
+            // What the client needs to fly the same path: whom to follow, orbit radius (+ = live caster),
+            // or how fast to rise.
+            // Positive `arg` for `MOVE_FOLLOW` tracks an NPC id; negative `arg` encodes `-(fnv1a(target_acct))`.
             let arg = match sdef.missle_move_kind {
+                3 => {
+                    let r = orbit_r.round().max(1.0) as i64;
+                    if relative_pos_type == 2 { r } else { -r }
+                }
                 MOVE_FOLLOW => {
                     if let Some(tid) = target_npc_id {
                         tid as i64
@@ -1472,6 +1495,7 @@ fn spawn_skill_missiles_inner(
             vy: sa * speed,
             speed,
             move_kind: sdef.missle_move_kind,
+            relative_pos_type,
             angle,
             orbit_radius: orbit_r,
             rolled_back: false,
@@ -1882,7 +1906,7 @@ pub(super) fn spawn_ring_missiles(
 /// `KMissle::CheckBeyondRegion` (`0x0808c1d0`): returns `false` when `(x, y)` lies outside
 /// every loaded region of `world_id`.
 pub(super) fn is_in_loaded_region(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -2092,6 +2116,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 );
                 ends.extend(missile_end(&m, at_x, at_y, "expire"));
                 continue;
+            }
+
+            // `KMissle::GetRelativePos` (`0x0808c030`): `RelativePosType == 2` tracks launcher's live position.
+            if m.relative_pos_type == 2 {
+                m.center_x = role_x as f64;
+                m.center_y = role_y as f64;
             }
 
             // `WaitTime` / `StartLifeTime`: wait before activating movement & collision.
@@ -2671,6 +2701,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
         }
         drop(npcs);
+        let mut pvp_death_scripts: Vec<(String, String)> = Vec::new();
         // Resolve queued PvP missile hits using `pk::strike` (`q32w` mitigation/status/reflect).
         for (
             a_acct,
@@ -2754,10 +2785,16 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ));
                 if attacker.stats.is_dead() {
                     crate::pk::settle_death(world, &mut accounts, &a_acct, &t_acct, now);
+                    pvp_death_scripts.push((a_acct.clone(), t_acct.clone()));
                 } else if target.stats.is_dead() {
                     crate::pk::settle_death(world, &mut accounts, &t_acct, &a_acct, now);
+                    pvp_death_scripts.push((t_acct.clone(), a_acct.clone()));
                 }
             }
+        }
+        drop(accounts);
+        for (victim, killer) in &pvp_death_scripts {
+            commands::run_player_death_script(world, victim, killer, now);
         }
     }
     for (wid, line) in &world_pushes {

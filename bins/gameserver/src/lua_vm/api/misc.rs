@@ -4,7 +4,17 @@ lua_cb!(cb_get_last_faction_number, |ctx, lib, l| {
     if (lib.gettop)(l) != 0 {
         (lib.pushinteger)(l, -1);
     } else if let Some(p) = ctx.cur_player(l) {
-        (lib.pushinteger)(l, p.stats.last_faction as i64);
+        // Legacy characters may have graduated from Nga My before last_faction
+        // was persisted. The SHXT check_faction script identifies them by task 1.
+        let task = p.stats.tasks.get(&1).copied().unwrap_or(0);
+        let last = if p.stats.last_faction == -1 && p.stats.faction.is_empty()
+            && task >= 70 * 256 && task != 75 * 256
+        {
+            4
+        } else {
+            p.stats.last_faction
+        };
+        (lib.pushinteger)(l, last as i64);
     } else {
         (lib.pushinteger)(l, -1);
     }
@@ -241,14 +251,6 @@ lua_cb!(cb_forbid_change_pk, |ctx, lib, l| {
     0
 });
 
-lua_cb!(cb_forbid_enmity, |ctx, lib, l| {
-    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(slot) = ctx.cur_slot_mut(l) {
-        slot.view.stats.forbid_enmity = flag != 0;
-    }
-    0
-});
-
 lua_cb!(cb_set_create_team, |ctx, lib, l| {
     let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     if let Some(slot) = ctx.cur_slot_mut(l) {
@@ -297,9 +299,9 @@ lua_cb!(cb_inifile_load, |ctx, lib, l| {
         (lib.pushnumber)(l, 0.0);
         return 1;
     };
-    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let key = crate::battle::normalize_jx_path(&path).to_ascii_lowercase();
     let alias = read_str(lib, l, 2)
-        .map(|s| s.trim().replace('/', "\\").to_ascii_lowercase())
+        .map(|s| crate::battle::normalize_jx_path(&s).to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     if ctx.ini_files.contains_key(&key) || alias.as_ref().is_some_and(|a| ctx.ini_files.contains_key(a)) {
         if let Some(data) = ctx
@@ -336,7 +338,7 @@ lua_cb!(cb_inifile_load, |ctx, lib, l| {
 
 lua_cb!(cb_inifile_get_data, |ctx, lib, l| {
     let key = read_str(lib, l, 1)
-        .map(|s| s.trim().replace('/', "\\").to_ascii_lowercase())
+        .map(|s| crate::battle::normalize_jx_path(&s).to_ascii_lowercase())
         .unwrap_or_default();
     let sect = read_str(lib, l, 2)
         .map(|s| s.trim().to_ascii_lowercase())
@@ -359,7 +361,7 @@ lua_cb!(cb_inifile_set_data, |ctx, lib, l| {
     let Some(path) = read_str(lib, l, 1) else {
         return 0;
     };
-    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let key = crate::battle::normalize_jx_path(&path).to_ascii_lowercase();
     let sect = read_str(lib, l, 2)
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
@@ -384,7 +386,7 @@ lua_cb!(cb_inifile_save, |_ctx, lib, l| {
 
 lua_cb!(cb_inifile_unload, |ctx, lib, l| {
     if let Some(path) = read_str(lib, l, 1) {
-        let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+        let key = crate::battle::normalize_jx_path(&path).to_ascii_lowercase();
         ctx.ini_files.remove(&key);
     }
     0
@@ -395,9 +397,9 @@ lua_cb!(cb_tabfile_load, |ctx, lib, l| {
         (lib.pushnumber)(l, 0.0);
         return 1;
     };
-    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let key = crate::battle::normalize_jx_path(&path).to_ascii_lowercase();
     let alias = read_str(lib, l, 2)
-        .map(|s| s.trim().replace('/', "\\").to_ascii_lowercase())
+        .map(|s| crate::battle::normalize_jx_path(&s).to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     if ctx.tab_files.contains_key(&key) || alias.as_ref().is_some_and(|a| ctx.tab_files.contains_key(a)) {
         if let Some(data) = ctx.tab_files.get(&key).cloned().or_else(|| {
@@ -436,7 +438,7 @@ lua_cb!(cb_tabfile_get_row_count, |ctx, lib, l| {
         (lib.pushnumber)(l, 0.0);
         return 1;
     };
-    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let key = crate::battle::normalize_jx_path(&path).to_ascii_lowercase();
     let count = ctx.tab_files.get(&key).map(|t| t.rows.len()).unwrap_or(0);
     (lib.pushnumber)(l, count as f64);
     1
@@ -448,7 +450,7 @@ lua_cb!(cb_tabfile_get_cell, |ctx, lib, l| {
         return 1;
     };
     let row_idx = (lib.tointegerx)(l, 2, ptr::null_mut());
-    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let key = crate::battle::normalize_jx_path(&path).to_ascii_lowercase();
     let col_name = if (lib.lua_type)(l, 3) == LUA_TSTRING {
         read_str(lib, l, 3)
     } else {
@@ -487,7 +489,9 @@ lua_cb!(cb_tabfile_get_cell, |ctx, lib, l| {
 
 // `TabFile_Search(file, column, value, first_row = 2)` (`0x0815f8b0`): the first row, or -1.
 lua_cb!(cb_tabfile_search, |ctx, lib, l| {
-    let key = read_str(lib, l, 1).unwrap_or_default().trim().replace('/', "\\").to_ascii_lowercase();
+    let key = read_str(lib, l, 1)
+        .map(|s| crate::battle::normalize_jx_path(&s).to_ascii_lowercase())
+        .unwrap_or_default();
     let want = read_str(lib, l, 3).unwrap_or_default();
     let want_num = ((lib.lua_type)(l, 3) == LUA_TNUMBER).then(|| (lib.tonumberx)(l, 3, ptr::null_mut()) as i64);
     let first = if (lib.gettop)(l) >= 4 { (lib.tointegerx)(l, 4, ptr::null_mut()).max(1) } else { 2 };
@@ -645,16 +649,21 @@ lua_cb!(cb_add_skill_state, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     let skill_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let level = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-    let frames = if top >= 4 {
-        (lib.tointegerx)(l, 4, ptr::null_mut()) as i32
+    let (state_type, frames, keep_on_death) = if top >= 4 {
+        let st = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+        let fr = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+        let keep = top >= 5 && (lib.tointegerx)(l, 5, ptr::null_mut()) != 0;
+        (st, fr, keep)
     } else {
-        (lib.tointegerx)(l, 3, ptr::null_mut()) as i32
+        (0, (lib.tointegerx)(l, 3, ptr::null_mut()) as i32, false)
     };
     let Some(slot) = ctx.cur_slot_mut(l) else {
         (lib.pushnumber)(l, 0.0);
         return 1;
     };
-    slot.outcome.skill_states.push((skill_id, level, frames));
+    slot.outcome
+        .skill_states
+        .push((skill_id, level, frames, state_type, keep_on_death));
     slot.outcome.skills_changed = true;
     (lib.pushnumber)(l, 1.0);
     1
@@ -669,16 +678,6 @@ lua_cb!(cb_add_player_event, |ctx, lib, l| {
     };
     slot.outcome.player_events.push((ev_type, cb));
     (lib.pushnumber)(l, 1.0);
-    1
-});
-
-lua_cb!(cb_bt_get_data, |ctx, lib, l| {
-    let key = (lib.tointegerx)(l, 1, ptr::null_mut());
-    let val = ctx
-        .cur_player(l)
-        .and_then(|p| p.stats.tasks.get(&(9000 + key as i32)).copied())
-        .unwrap_or(0);
-    (lib.pushnumber)(l, val as f64);
     1
 });
 
