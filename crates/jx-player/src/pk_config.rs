@@ -2,6 +2,30 @@
 
 use jx_data::{DataRoot, IniFile, TabFile};
 
+/// `NPCCAMP` in `GameDataDef.h`.
+pub const CAMP_BEGIN: i32 = 0;
+pub const CAMP_FREE: i32 = 4;
+pub const CAMP_EVENT: i32 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+    None,
+    Ally,
+    Enemy,
+}
+
+pub fn camp_relation(a: i32, b: i32) -> Relation {
+    if a == CAMP_EVENT || b == CAMP_EVENT {
+        Relation::None
+    } else if a == CAMP_BEGIN || b == CAMP_BEGIN {
+        Relation::Ally
+    } else if a == CAMP_FREE || b == CAMP_FREE || a != b {
+        Relation::Enemy
+    } else {
+        Relation::Ally
+    }
+}
+
 /// `MAX_DEATH_PUNISH_PK_VALUE`.
 pub const MAX_PK_VALUE: i32 = 10;
 

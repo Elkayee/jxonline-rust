@@ -2401,6 +2401,7 @@ name = "gameserver"
 version = "0.1.0"
 dependencies = [
  "jx-auto",
+ "jx-combat",
  "jx-data",
  "jx-events",
  "jx-item",
@@ -2897,6 +2898,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "jx-combat"
+version = "0.1.0"
+dependencies = [
+ "jx-data",
+ "jx-item",
+ "jx-lua",
+ "jx-player",
 ]
 
 [[package]]
