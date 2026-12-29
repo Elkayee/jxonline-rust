@@ -1011,12 +1011,20 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    let win_size = win
+    let (win_size, phys_size) = win
         .iter()
         .next()
-        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
-        .unwrap_or(Vec2::new(options.size.0 as f32, options.size.1 as f32));
-    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size);
+        .map(|w| {
+            (
+                Vec2::new(w.width().max(1.0), w.height().max(1.0)),
+                Vec2::new(w.physical_width().max(1) as f32, w.physical_height().max(1) as f32),
+            )
+        })
+        .unwrap_or_else(|| {
+            let s = Vec2::new(options.size.0 as f32, options.size.1 as f32);
+            (s, s)
+        });
+    virtual_res::setup(&mut commands, &mut images, &mut vres, options.virtual_size, win_size, phys_size);
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -3114,7 +3122,9 @@ fn walk(
 
     if !nav.dialog.open && p.jump.is_none() {
         // With an item on the mouse the right button only lets go of it.
+        // Ignore right-clicks on letterbox bars where `cursor_screen` is `None`.
         let right_click = !ui_pointer.pointer_over_ui
+            && cursor_screen.is_some()
             && nav.inv.held.is_none()
             && mouse.just_pressed(MouseButton::Right);
         // Ctrl+right-click on another player opens the player menu instead of casting.
