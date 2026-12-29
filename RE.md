@@ -1606,6 +1606,25 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
 | Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
 
+### Lịch chạy thuyền, API dọn map và khóa cừu sát (`#552`)
+
+Đối chiếu disassembly trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng ký hiệu `re/dump/core_functions.txt`, `re/dump/lua_functions.txt`:
+
+| Hàm | Địa chỉ | Kết luận (`jx_linux_y`) | Cài đặt Rust |
+|---|---|---|---|
+| `InitSystemTimeTask` | `0x08067360` | Nạp `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT`), gọi `time()` + `localtime()` (`0x080673cd`) lấy giờ/phút cục bộ (`tm_hour` tại `+0x8`, `tm_min` tại `+0x4`). | `crates/jx-events/src/mission.rs` (`load_system_time_tasks`, `local_day_hour_min`, `MissionManager::system_time_tasks`) |
+| `g_GetNextSystemTimeTask` | `0x08112c90` | Gọi `time()` + `localtime()` (`0x08112d03`) so khớp mốc `(ngày, giờ, phút)` cục bộ, mỗi mốc chạy tối đa 1 lần; caller tại `0x0811126e` gọi `g_ExecuteScript(script, "main", ...)` (`0x082657e5`). Riêng `fldmap_boat1.lua` dùng chuẩn S3Relay (`fenglingdu_main`) nên dispatcher gọi `"fenglingdu_main"` cho script này và `"main"` cho các script còn lại. | `MissionManager::take_due_system_time_tasks` / `take_due_system_time_tasks_at`, `bins/gameserver/src/listen/commands.rs` (`tick_system_time_tasks`) |
+| `LuaClearMapNpc` (`ClearMapNpc`) | `0x0811a2f0` | Xóa toàn bộ NPC trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_npc` (`lua_vm/api/battle.rs`), `MapOp::ClearNpcs` (`listen/commands.rs`) |
+| `LuaClearMapTrap` (`ClearMapTrap`) | `0x0811a0a0` | Xóa bẫy trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_trap` (`lua_vm/api/battle.rs`), `MapOp::ClearTraps` (`listen/commands.rs`) |
+| `LuaClearMapObj` (`ClearMapObj`) | `0x0811a120` | Xóa vật phẩm rơi trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_obj` (`lua_vm/api/battle.rs`), `MapOp::ClearObjs` (`listen/commands.rs`) |
+| `LuaForbidEnmity` (`ForbidEnmity`) | `0x0811fd20` | Bật/tắt cờ cấm mở cừu sát (`KPlayerPK::EnmityPKOpen`) cho người chơi hiện tại (`flag == 1`, đã cài từ `#529`). | `CharacterStats::forbid_enmity`, `cb_forbid_enmity` (`lua_vm/api/battle.rs`), `bins/gameserver/src/pk.rs` (`open_revenge`) |
+| `LuaGetItemStackCount` (`GetItemStackCount`) | `0x08115fd0` | Yêu cầu đúng 1 tham số (`lua_gettop == 1`), trả `-1` nếu index không hợp lệ/không tìm thấy, ngược lại trả `m_nStackNum` (`+0x218`, tối thiểu `1`). | `cb_get_item_stack_count` (`lua_vm/api/item.rs`), đăng ký `GetItemStackCount` trong `lua_vm/mod.rs` |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Đã cài từ `#525`. | `CharacterStats::allow_create_team`, `cb_set_create_team` |
+
+*Chi tiết đồng bộ hành vi:*
+- `OpenMission`/`CloseMission`/`RunMission` được chạy tuần tự theo đúng thứ tự op trong `apply_mission_and_npc_ops_depth` để `InitMission()` chạy ngay tại `OpenMission(15)` và không ghi đè `SetMissionV(MS_STATE, 1)` của `fldmap_boat1.lua`.
+- Lệnh `dlg_give` (`GiveItemUI`) cập nhật `role.world/x/y`, `on_map_change`, `trigger_mission_on_leave_world`, và tôn trọng `outcome.fight_state_set` để `fld_TakeBoat` chuyển người chơi lên thuyền `337`/`338`/`339` với `fight_state = 0` trong 10 phút chờ xuất phát.
+
 ---
 
 ## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
@@ -1886,3 +1905,137 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 Theo kết quả đối chiếu gốc từ `re/dump/jx_linux_y` đã ghi trong issue #728, `LuaSwearBrother` (`0x08142690`) kiểm tra tổ đội và quan hệ phu thê trước khi gọi `KPlayerChat::MakeBrother` (`0x081e0580`). Lua `MakeEnemy` (`0x081153e0`) là stub trả `0` và không thay đổi danh sách; hàm C++ `KPlayerChat::MakeEnemy` (`0x081de8e0`) vẫn được dùng riêng khi xử lý chết trong PK.
 
 Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng bộ danh sách (`friend_entry brother <name> - 1`) cho người chơi và từ chối cả nhóm nếu có cặp phu thê.
+
+---
+
+## Phần 33 - Quan hệ Hảo hữu / Cừu nhân khi PK & Kết thúc cừu sát (`#806`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y`, `s3relay_y` (phía S3Relay xử lý DB quan hệ bạn bè/cừu nhân) và client SHXT 2006 (`re/dump/game_y_unpacked.exe`):
+
+| Thành phần | Hàm / Địa chỉ gốc | Hành vi xác minh |
+|---|---|---|
+| Mở cừu sát | `KPlayerPK::EnmityPKOpen` (`0x080daee0`, `jx_linux_y`) | Không kiểm tra hảo hữu, không xóa hảo hữu và chưa thêm cừu nhân. |
+| Phạt chết PK & cừu sát bị giết ngược | `KNpc::DeathCalcPKValue` (`0x08094aa1..0x08094ae7`) → `KNpc::DeathPunish` (`0x08098305..0x0809833d`) → `KPlayer::PkPunish` (`0x080cd5f9`) → `KPlayerChat::MakeEnemy` (`0x081de8e0`) | Chỉ khi `nMode == 2` (`DEATH_MODE_PKBATTLE`, có phạt chết PK) mới chạy `PkPunish` và gửi gói `friend_c2s_associate` (`"PR_Enemy\n"`, nạn nhân → kẻ giết) sang S3Relay. Kể cả người chủ động cừu sát (`m_bIsEnmityPKLauncher == 1`) bị đối phương (`0`) giết ngược: đối phương không tăng điểm PK (`*pPKValue = 0`) nhưng vẫn trả `nMode == 2`, vẫn gọi `MakeEnemy(nạn_nhân, kẻ_giết)`. Khi `nMode == 1` (không phạt chết: Tống Kim / Lôi Đài / `SetDeathPunish(0)`) hoặc `nMode == 3` (Tỷ võ) thì không gọi `PkPunish` → không ghi cừu nhân. |
+| Ma trận chuyển đổi quan hệ | `CTongConnect::Proc1_Friend_Associate` (`0x081326f2`) → `KPlayerRelationMgr::AddARelation` (`0x080f482e`) → `KPlayerRelationMgr::RelationTransform` (`0x080efb06`, `s3relay_y`) | Mỗi cặp người chơi giữ 1 quan hệ duy nhất (`0`=none, `1`=Hảo hữu, `2`=Huynh đệ/`PR_Brother`, `3`=Phu thê/`PR_Mate`, `4`=Cừu nhân/`PR_Enemy`, `5`=chiều ngược của cừu nhân). Nếu `byNew == 4` (Cừu nhân) mà `byOld ∈ {1, 2, 3}` (Hảo hữu / Huynh đệ / Phu thê) → trả `FALSE` (giữ nguyên quan hệ cũ, **không** xóa hảo hữu và **không** thêm vào cừu nhân). Ngược lại, khi hai bên kết bạn (`byNew == 1`) mà `byOld ∈ {4, 5}` → trả `TRUE`, ghi đè Cừu nhân thành Hảo hữu (tự xóa khỏi Cừu nhân). |
+| Đóng cừu sát | `KPlayerPK::EnmityPKClose` (`0x080da6b0`), `KPlayerPK::CloseAll` (`0x080da7a0`) gọi từ `KNpc::SetFightMode` (`0x08094317`), `KNpc::KilledByNpc` (`0x0809e658`), `KPlayerSet::PrepareExchange` (`0x080dcb57`), `PrepareRemove` (`0x080dcebc`) | Đóng cừu sát cho cả 2 phía khi chết, đổi trạng thái chiến đấu (kể cả Thổ Địa Phù `UseTownPortal`/`ReturnFromTownPortal`), chuyển map/server, hoặc thoát game. |
+| Chuỗi thông báo SHXT 2006 | `re/dump/game_y_unpacked.exe` (`0x14021c`, `0x140240`, `0x14025c`, `0x140284`) | Kết thúc: `"Nhiệm vụ cừu sát của bạn kết thúc!"`; Mở: `"%s cùng với bạn cừu sát!"` + `"Sau 10 giây bắt đầu tiến hành cừu sát!"`; Bắt đầu: `"Bây giờ bắt đầu tiến hành cừu sát!"`. |
+
+---
+
+## Phần 34 - Audit kỹ năng 10 phái SHXT: `CastSpeedV`, `RangeDamageReturnP`, `MISSLE_MMK_Circle`, `ParseString2MagicAttrib` (`#780`)
+
+Đối chiếu trực tiếp `re/dump/src/KNpcAttribModify.c`, `re/dump/src/KNpc_combat.c`, `re/dump/src/KMissle.c`, `re/dump/src/KSkill.c` từ `re/dump/jx_linux_y`:
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & sửa trong Rust |
+|---|---|---|
+| Bùa giảm tốc độ xuất chiêu (`175` Khi Hàn Ngạo Tuyết) | `KNpcAttribModify::CastSpeedV` (`0x080ae680`) → `KNpc::DoMagic` (`0x08096e80`) | `CastSpeedV` cộng `pMagic->nValue[0]` (âm với bùa `175`) vào `m_CurrentCastSpeed_Yin`; `KNpc::DoMagic` tính `nTotalFrame = (m_CastFrame * 100) / (cast_speed + 100)` (>= 1). Nối `role.status.curse_cast_speed_v(now)` vào `CharacterStats::action_frames_with_curse` / `Role::action_frames` / `Role::commit_skill_timers` và toàn bộ điểm gọi `attack_interval_ms` trong `commands.rs`. |
+| Bùa giảm phản đòn tầm xa (`392` Thúc Phược Chú, `394` Túy Tiên Tá Cốt) | `KNpcAttribModify::RangeDamageReturnP` (`0x080adfb0`) → `KNpc::CalcDamage` (`0x0809e790`, `KNpc_combat.c:1153`) | `RangeDamageReturnP` cộng `pMagic->nValue[0]` vào `m_CurrentRangeDmgRetPercent`. Khi đòn đánh không phải cận chiến (`bIsMelee == 0`), phản đòn dùng `(dmg * m_CurrentRangeDmgRetPercent) / 100 + m_CurrentRangeDmgRet`. Nối `curse_range_return_p(now)` vào cả PvP (`pk.rs`) và PvE (`combat.rs`). |
+| Quỹ đạo đạn xoay trên client (`384` Bách Độc Xuyên Tâm) | `KMissle::OnFly` (`MISSLE_MMK_Circle`, `KMissle.c:1233`) & `KMissle::GetRelativePos` (`0x0808c030`) | Server gửi `mnew` với `move_kind = 3` và `arg = +orbit_r` (bám vị trí trực tiếp của người đánh khi `RelativePosType == 2`) hoặc `-orbit_r` (tâm cố định); client `server_missile.rs` bổ sung `MOVE_CIRCLE` quay đúng bán kính quanh người đánh. |
+| Khóa `skill_attackradiu` trong `skills.txt` (`105`, `119`) | `KSkill::ParseString2MagicAttrib` (`0x08102a70`) | Tra bảng `g_mapMagicName` bằng so khớp chính xác chuỗi; binary gốc chỉ có `"skill_attackradius"`, **không** có `"skill_attackradiu"`. Do đó giữ nguyên server bỏ qua `"skill_attackradiu"` (dùng `AttackRadius` tĩnh `300`/`240`) để khớp 100% `jx_linux_y`. |
+| Không có fallback hồi máu giả trong `cast` (`#306`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Bỏ nhánh hardcode skill hậu SHXT `712` và nhánh fallback hồi `10%` sinh lực + đầy thể lực trong `commands.rs` khi buff không có thuộc tính Lua hoặc bị từ chối ghi đè cấp thấp hơn. |
+
+---
+
+## Phần 35 - Lưu cấu hình Auto theo nhân vật, xuất/nhập và mặc định an toàn (`#675`)
+
+Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết kế giao diện và vòng đời cấu hình Auto bám theo bố cục `UiAutoPlay.ini` / `UiAutoConfig.ini` của VLOFFLINE và quy tắc lưu cấu hình người dùng tại `options::config_file`:
+
+- **Lưu tự động riêng theo tài khoản & nhân vật:** `<config_dir>/jxonline/auto/chars/<account>/<role>.json` (ghi nguyên tử qua `.tmp` + `rename`, mã hóa an toàn kèm hash FNV-1a cho tên tiếng Việt có dấu / khác chữ hoa-thường để không đụng file hay vượt thư mục).
+- **Xuất & nhập gói cấu hình có tên:** lưu tại `<config_dir>/jxonline/auto/presets/<name>.json`. Trước khi nhập (`import_preset`), luôn sao lưu cấu hình hiện tại của nhân vật sang `<role>.bak.json`.
+- **Chịu lỗi file hỏng / thiếu khóa (`parse_config_tolerant`):** không làm treo client; giữ nguyên mọi khóa hợp lệ, dùng `AutoConfig::safe_default()` cho khóa thiếu/sai kiểu và báo trực tiếp lên khung chat hệ thống.
+- **Mặc định an toàn & tắt khi vào game:** `AutoConfig::safe_default()` tắt mọi tùy chọn tiêu bạc/bán đồ/rời bãi rủi ro (`auto_portal = false`); `AutoPlayConfig::load_for_character` luôn ép `state.enabled = false` khi vào nhân vật.
+
+---
+
+## Phần 36 - Auto phục hồi, tự về thành và quay lại bãi (`#676`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 1: `Phục hồi`) của VLOFFLINE và `jx_linux_y`:
+
+- **Ngưỡng & thời gian chờ riêng (`Life*`, `Mana*`):** hỗ trợ đồng thời ngưỡng điểm (`life_val`/`mana_val`), ngưỡng phần trăm (`hp_pct`/`mp_pct`) và thời gian chờ độc lập (`life_cd_ms`/`mana_cd_ms`).
+- **Phối hợp 3 ô thuốc (`ComboLife`):** uống tuần tự 3 ô phím tắt (`combo_life_slots`, mặc định `[1, 3, 2]`) với khoảng cách `combo_life_gap_ms`, tự bỏ qua ô trống và dừng khi đạt `combo_life_stop_pct`.
+- **Giải độc (`OtherAntiPoisonCK`):** dùng ô phím tắt chứa thuốc giải độc khi bị trúng độc (cooldown `1.0s`).
+- **Điều kiện Thổ Địa Phù (`TP*`):** tách riêng từng công tắc trong `check_town_portal`: nguy kịch `HP <= 18%` hết thuốc, `TPLifeLessCK`, `TPManaLessCK`, `TPNotMedicineBloodCK`, `TPNotMedicineManaCK`, `TPHightMoneyCK` (đơn vị vạn = `10_000` lượng), `TPDamageEquipCK` (độ bền thấp nhất của trang bị sửa được), `TPNotEquipmentChecker` (ô trống hành trang `<= tp_bag_free_min`).
+- **Quay lại bãi (`OtherReturnFromPortalCK` / lệnh `return_portal`):** server thêm lệnh người chơi `return_portal` bám đúng `KPlayer::BackToTownPortal` (`0x080c22d0`) / `LuaReturnFromTownPortal` (`0x8128ab0`): tiêu thụ `role.stats.portal_pos` còn hạn (`remaining_frames > 0`), đưa người chơi về lại tọa độ cũ và đặt `fight_state = 1`. Khi `return_from_portal` bật, Auto giữ `state.enabled = true`, chờ đủ `return_from_portal_secs`, gửi `return_portal` và khôi phục tâm bãi cũ.
+
+---
+
+## Phần 37 - Auto chiến đấu: phạm vi, chọn mục tiêu và thứ tự chiêu (`#677`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 3: `Chiến đấu`) của VLOFFLINE:
+
+- **Phạm vi & di chuyển:** `kill_npc` (`KillNpcCK`), `radius` (`RadiusEdit`), `fight_near` / `fight_near_dist` (`FightNearCK` / `FightNearEdit` - ưu tiên quái gần người chơi), `keep_distance` (`DistanceEdit` - tự lùi giữ khoảng cách khi đánh xa), `follow_target` (`FollowTargetCK`), `anchor_radius_enabled` (`QuanhDiemCK` / `AnchorRadius` - chọn tâm quét là tâm bãi hay vị trí hiện tại).
+- **Bỏ qua mục tiêu bận (`OverTargetCK`):** khi bật, bỏ qua quái có `is_contested == true` (đã có người chơi khác đang đánh).
+- **Thứ tự chiêu (`VTCombat`):** tối đa 5 chiêu xoay vòng (`combat_skills: [u16; 5]`), cộng `opener_skill` (đánh 1 lần khi gặp mục tiêu mới) và `boss_skill` (ưu tiên khi `is_boss`). Mỗi chiêu đều giữ kiểm tra vũ khí và cưỡi ngựa; UI chỉ liệt kê kỹ năng chiến đấu đã học và `req_level <= 90` (phạm vi SHXT).
+- **Xử lý quái kẹt (`QuaiKet`):** khi máu quái không đổi đủ `4.0s` và `> 10%`, phát `AutoAction::ClearTarget` + `AutoAction::MoveAway` (lùi `120px` ngược hướng quái) rồi đưa vào blacklist `12s`; quái còn `<= 10%` máu thì tiếp tục đánh.
+
+---
+
+## Phần 38 - Auto buff, bùa và hào quang có thời gian lặp riêng (`#678`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 3: `Support1..3`, `Aura1..3`, `LifeReplenishCK`/`Edit`) của VLOFFLINE:
+
+- **3 ô buff/bùa & 3 ô hào quang độc lập:** `support_skills` / `support_repeat_ms` (`SupportRepeatMs*`) và `aura_skills` / `aura_repeat_ms` (`AuraRepeatMs*`) với bộ đếm cooldown riêng trong `AutoState` (`support_cds`, `aura_cds`, `aura_step`). Hào quang xoay vòng giữa các ô đã cấu hình.
+- **Bỏ qua buff còn hiệu lực:** `BuffCandidate.remaining_secs` đọc từ `stats.skill_states` (`remaining_secs`); không thi triển lại khi thời gian còn `> 3.0s` (`BUFF_REFRESH_MARGIN_SECS`).
+- **Chế độ (`BuffMode`):** `BuffThenFight` (buff trước rồi đánh) và `BuffOnly` (chỉ buff/bùa/hào quang/hồi máu đồng đội, không đánh quái).
+- **Hồi máu đồng đội (`LifeRep` / Nga My):** chọn đồng đội có `%HP` thấp nhất `<= life_rep_pct` trong `allies` và phát `AutoAction::HealAlly` (mặc định dùng kỹ năng `93` Từ Hàng Phổ Độ khi `life_rep_skill == 0`, cooldown `2.0s`).
+
+---
+
+## Phần 39 - Auto nhặt đồ và lọc theo thuộc tính (`#679`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 2: `Nhặt đồ`) của VLOFFLINE:
+
+- **Công tắc riêng:** `pick_money` (`PickMoneyChecker`), `pick_equip` (`PickChecker`), `pick_not_equip` (`PickNotEquipChecker`), `pick_kind` (`All` / `MagicOrBetter` / `GoldOnly`), `follow_pick` (`FollowPickCK`, tắt thì chỉ nhặt trong `160px`), `pick_fight_none` (`PickFightNoneCK` / `PickFN`, cho phép nhặt khi `fight_state == 0`), `save_jewelry` (`SaveJewelryCK`, giữ nhẫn `detail=3`, dây chuyền `detail=4`, ngọc bội `detail=9`).
+- **Bộ lọc thuộc tính (`FilterMagic`):** danh sách `MagicFilterRule { attrib_id, min_value }`; hàm `matches_magic_filter` yêu cầu thỏa mọi quy tắc trong danh sách (`all`).
+- **Bảo vệ đồ Hoàng Kim & dùng chung cho hậu cần (`#680`):** `should_pick_drop` và `should_keep_item` luôn nhặt và giữ đồ Hoàng Kim (`quality >= 2`), trang sức khi bật `save_jewelry`, và trang bị đạt bộ lọc `FilterMagic`.
+
+---
+
+## Phần 40 - Auto hậu cần: sửa đồ, bán rác và mua thuốc (`#680`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherRepairEqCK`, `OtherSellTrashCK`, `SaveTrashPrice`, `VTMuaThuoc*`) của VLOFFLINE:
+
+- **Mặc định an toàn:** toàn bộ công tắc `auto_repair`, `sell_trash`, `buy_hp_enabled`, `buy_mp_enabled` mặc định tắt (`false`).
+- **Bảo vệ tuyệt đối khi bán rác (`is_protected_from_sell`):** không bao giờ bán đồ đang mặc (`is_equipped`), đồ khóa (`is_locked`), vật phẩm nhiệm vụ (`is_quest`), đồ Hoàng Kim (`quality >= 2`), đồ khớp bộ lọc thuộc tính (`matches_filter`), vật phẩm không phải trang bị (`genre != 0`), và trang bị có `price > save_trash_price` khi bật.
+- **Sửa đồ (`plan_repairs`):** chỉ sửa trang bị đang mặc bị giảm độ bền (`durability < max_durability`).
+- **Mua thuốc (`plan_buy_potions`):** giới hạn số lượng giữ `1..=200`, chỉ mua khi dưới ngưỡng; thiếu bạc thì dừng bước mua và trả `MSG_LOGISTICS_NO_MONEY`, không lặp vô hạn.
+
+---
+
+## Phần 41 - Auto cất đồ, rút bạc và xếp hành trang (`#681`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherInventoryItemCK`, `OtherInventoryMoneyCK`, `RutTienBoxCK`, `SortEquipmentCK`) của VLOFFLINE:
+
+- **Không lưu mật khẩu rương:** `AutoConfig` tuyệt đối không chứa trường mật khẩu rương. Khi rương đang khóa (`stash_locked == true`), `plan_stash` dừng toàn bộ thao tác và trả `MSG_STASH_LOCKED`.
+- **Cất đồ & cất/rút bạc (`plan_stash`):** cất vật phẩm theo chỗ trống còn lại (dừng và báo `MSG_STASH_FULL` khi đầy); cất bạc vượt `stash_keep_money` hoặc rút bạc lên tối đa `withdraw_target_money` (bảo toàn tổng bạc giữa túi và rương).
+- **Xếp hành trang (`can_sort_bag`):** chỉ cho phép khi `fight_state == 0`, không giao dịch, không mở cửa sổ modal và hết cooldown.
+
+---
+
+## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
+
+- Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.
+- Mỗi cạnh (`MapEdge`) biểu diễn hành động thật của người chơi: `Trap { x, y }`, `XaPhu { npc_name, option_idx }`, hoặc `Portal`, kèm `cost_silver` và `hop_weight`.
+- `WorldGraph::find_route(from, to, max_silver)` dùng Dijkstra tối ưu `(total_weight, total_silver)` và không bao giờ vượt quá ngân sách bạc `max_silver`.
+- `TripTracker` theo dõi tiến trình chuyến đi: bị chặn đủ `3` lần (`MAX_BLOCKED_ATTEMPTS`) thì dừng với `TripStatus::FailedBlocked`; người chơi tự di chuyển thì hủy chuyến (`TripStatus::Cancelled`).
+
+---
+
+## Phần 44 - Auto Dã Tẩu: vòng nhận/trả và nhiệm vụ mua vật phẩm (`jx-auto::datau`, `#684`)
+
+- Đặt bộ lập kế hoạch Dã Tẩu thuần Rust trong `crates/jx-auto/src/datau.rs` (dùng lại cho Simbot `#665`).
+- Giới hạn `DATAU_DAILY_LIMIT = 40` lần/ngày và yêu cầu `DATAU_REQUIRED_FREE_CELLS = 5` ô trống khi trả hoặc chọn thưởng.
+- Thứ tự ưu tiên 6 loại thưởng (`DaTauRewardKind`): `Exp`, `Item`, `Ore`, `Money`, `ReputeOrLuck`, `Random`.
+- Nhiệm vụ mua vật phẩm (`BuyItem`) kiểm tra cả ngân sách `budget_van` (`10_000` lượng/vạn) và bạc hiện có; mặc định `auto_cancel = false` (không tự hủy làm mất chuỗi), chuyển sang `FallbackToTrain` khi không làm được.
+
+---
+
+## Phần 45 - Auto Dã Tẩu: tìm/xem vật phẩm, địa đồ chí, EXP, mảnh SHXT (`#685`)
+
+- **Tìm & xem vật phẩm (`FindItem`, `ViewItem`):** dùng đồ có sẵn trong hành trang (`TurnInBagItem`), không bao giờ nộp đồ khớp bộ lọc giữ lại hoặc đồ Hoàng Kim khi `allow_turnin_protected == false`; nếu thiếu nhưng cửa hàng có bán trong ngân sách thì mua (`BuyQuestItem`).
+- **Địa đồ chí (`MapShard`):** chuyển sang `FarmMapForShard { map_id }`.
+- **Tăng EXP & mảnh Sơn Hà Xã Tắc (`GainExp`, `ShxtPiece`):** luyện cấp tại bãi riêng `bai_spot` (`BaiMap`, `BaiX`, `BaiY`) nếu có chọn, ngược lại dùng bãi luyện hiện tại.
+- **Mục tiêu thủ công (`ManualObjective`: danh vọng, phúc duyên, PK, Tống Kim):** báo cho người chơi và quay về bãi luyện cấp (`FallbackToTrain`).
+
+
+
