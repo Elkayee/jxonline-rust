@@ -14,6 +14,8 @@ use crate::{AnimCache, Files, Form, NpcAction, NpcMark, RemotePlayers};
 const LOST_AFTER_SECS: f32 = 1.0;
 /// `MISSLE_MMK_Stand` (`KMissle::StepFly`, `0x0808cbd0`): stationary missile.
 const MOVE_STAND: i32 = 0;
+/// `MISSLE_MMK_Helix` (`KMissle::StepFly`, `0x0808cbd0`): spiral around origin (e.g. rose circles 688-691).
+const MOVE_HELIX: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndReason {
@@ -60,6 +62,14 @@ impl NewMissile {
     fn position(&self, ticks: f32) -> Vec2 {
         if self.move_kind == MOVE_STAND {
             return self.start;
+        }
+        if self.move_kind == MOVE_HELIX {
+            let flown = self.flown(ticks);
+            let base_angle = self.vel.y.atan2(self.vel.x);
+            let speed = self.vel.length().max(4.0);
+            let angle = base_angle + flown * 0.25;
+            let radius = 24.0 + flown * (speed * 0.25);
+            return self.start + Vec2::new(angle.cos() * radius, angle.sin() * radius);
         }
         let mut flown = self.flown(ticks);
         if self.move_kind == MOVE_ROLL_BACK && flown > self.turn() {
@@ -581,5 +591,17 @@ mod tests {
         assert_eq!(m.position(0.0), Vec2::new(1000.0, 1000.0));
         assert_eq!(m.position(10.0), Vec2::new(1000.0, 1000.0));
         assert_eq!(m.position(20.0), Vec2::new(1000.0, 1000.0));
+    }
+
+    #[test]
+    fn a_helix_missile_spirals_outward_from_start() {
+        // Vòng tròn hoa hồng (688-691, missiles 261/262): MoveKind=4.
+        let m = new("mnew 30 1 688 1 1000 1000 10.00 0.00 4 0 100 0");
+        assert_eq!(m.move_kind, MOVE_HELIX);
+        let p0 = m.position(0.0);
+        let p10 = m.position(10.0);
+        let p20 = m.position(20.0);
+        assert!(p10.distance(m.start) > p0.distance(m.start));
+        assert!(p20.distance(m.start) > p10.distance(m.start));
     }
 }
