@@ -261,6 +261,13 @@ pub struct ChatState {
 
 impl Default for ChatState {
     fn default() -> Self {
+        Self::welcome("Võ Lâm Truyền Kỳ")
+    }
+}
+
+impl ChatState {
+    /// An empty chat with a greeting in the name of the game.
+    pub fn welcome(game: &str) -> Self {
         let mut state = Self {
             typing: false,
             draft: String::new(),
@@ -285,7 +292,7 @@ impl Default for ChatState {
             moved: Vec2::ZERO,
             drag: None,
         };
-        state.push_sys("Chào mừng đến với Võ Lâm Truyền Kỳ!");
+        state.push_sys(&format!("Chào mừng đến với {game}!"));
         state
     }
 }
