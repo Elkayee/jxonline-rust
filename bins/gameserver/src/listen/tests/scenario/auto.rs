@@ -27,6 +27,11 @@ fn snapshot_player(sc: &ScenarioWorld, acct: &str) -> AutoPlayer {
         mp_max: role.stats.mana_max,
         fight_state: role.stats.fight_state.clamp(0, 255) as u8,
         potions: [quick_count(0), quick_count(1), quick_count(2)],
+        is_poisoned: false,
+        anti_poison_slot: None,
+        money: role.stats.cash,
+        min_equip_durability: None,
+        bag_free_cells: 60,
         is_jumping: false,
         attack_cd: 0.0,
         attack_target: None,
@@ -49,6 +54,8 @@ fn snapshot_npcs(sc: &ScenarioWorld) -> Vec<AutoNpc> {
             hp_max: n.hp_max,
             alive: n.hp > 0,
             is_monster: true,
+            is_boss: false,
+            is_contested: false,
         })
         .collect()
 }

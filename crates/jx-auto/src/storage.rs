@@ -157,45 +157,91 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             },
         }
     };
+    let parse_f32_range = |key: &'static str, min: f32, max: f32, out: &mut f32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_f64() {
+                Some(r) if r.is_finite() && (r as f32) >= min && (r as f32) <= max => *out = r as f32,
+                Some(r) if r.is_finite() => {
+                    *out = (r as f32).clamp(min, max);
+                    invalid.push(key);
+                }
+                _ => invalid.push(key),
+            },
+        }
+    };
+    let parse_u16 = |key: &'static str, out: &mut u16, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_u64() {
+                Some(n) if n <= u16::MAX as u64 => *out = n as u16,
+                _ => invalid.push(key),
+            },
+        }
+    };
+    let parse_i32_range = |key: &'static str, min: i32, max: i32, out: &mut i32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_i64() {
+                Some(n) if n >= min as i64 && n <= max as i64 => *out = n as i32,
+                Some(n) => {
+                    *out = (n as i32).clamp(min, max);
+                    invalid.push(key);
+                }
+                None => invalid.push(key),
+            },
+        }
+    };
+    let parse_u32_range = |key: &'static str, min: u32, max: u32, out: &mut u32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_u64() {
+                Some(n) if n >= min as u64 && n <= max as u64 => *out = n as u32,
+                Some(n) => {
+                    *out = (n as u32).clamp(min, max);
+                    invalid.push(key);
+                }
+                None => invalid.push(key),
+            },
+        }
+    };
 
-    match obj.get("radius") {
-        None => missing.push("radius"),
-        Some(v) => match v.as_f64() {
-            Some(r) if r.is_finite() && (r as f32) >= MIN_RADIUS && (r as f32) <= MAX_RADIUS => {
-                cfg.radius = r as f32;
-            }
-            Some(r) if r.is_finite() => {
-                cfg.radius = (r as f32).clamp(MIN_RADIUS, MAX_RADIUS);
-                invalid.push("radius");
-            }
-            _ => invalid.push("radius"),
+    parse_f32_range("radius", MIN_RADIUS, MAX_RADIUS, &mut cfg.radius, &mut missing, &mut invalid);
+    parse_bool("kill_npc", &mut cfg.kill_npc, &mut missing, &mut invalid);
+    parse_bool("fight_near", &mut cfg.fight_near, &mut missing, &mut invalid);
+    parse_f32_range("fight_near_dist", 0.0, 1500.0, &mut cfg.fight_near_dist, &mut missing, &mut invalid);
+    parse_f32_range("keep_distance", 0.0, 1000.0, &mut cfg.keep_distance, &mut missing, &mut invalid);
+    parse_bool("follow_target", &mut cfg.follow_target, &mut missing, &mut invalid);
+    parse_bool("anchor_radius_enabled", &mut cfg.anchor_radius_enabled, &mut missing, &mut invalid);
+    parse_bool("over_target", &mut cfg.over_target, &mut missing, &mut invalid);
+    match obj.get("combat_skills") {
+        None => missing.push("combat_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 5]>(v.clone()) {
+            Ok(skills) => cfg.combat_skills = skills,
+            Err(_) => invalid.push("combat_skills"),
         },
     }
+    parse_u16("opener_skill", &mut cfg.opener_skill, &mut missing, &mut invalid);
+    parse_u16("boss_skill", &mut cfg.boss_skill, &mut missing, &mut invalid);
 
-    match obj.get("hp_pct") {
-        None => missing.push("hp_pct"),
-        Some(v) => match v.as_i64() {
-            Some(p) if p >= MIN_PCT as i64 && p <= MAX_PCT as i64 => cfg.hp_pct = p as i32,
-            Some(p) => {
-                cfg.hp_pct = (p as i32).clamp(MIN_PCT, MAX_PCT);
-                invalid.push("hp_pct");
-            }
-            None => invalid.push("hp_pct"),
+    parse_bool("life_enabled", &mut cfg.life_enabled, &mut missing, &mut invalid);
+    parse_i32_range("life_val", 0, 999_999, &mut cfg.life_val, &mut missing, &mut invalid);
+    parse_i32_range("hp_pct", MIN_PCT, MAX_PCT, &mut cfg.hp_pct, &mut missing, &mut invalid);
+    parse_u32_range("life_cd_ms", 100, 60_000, &mut cfg.life_cd_ms, &mut missing, &mut invalid);
+    parse_bool("mana_enabled", &mut cfg.mana_enabled, &mut missing, &mut invalid);
+    parse_i32_range("mana_val", 0, 999_999, &mut cfg.mana_val, &mut missing, &mut invalid);
+    parse_i32_range("mp_pct", MIN_PCT, MAX_PCT, &mut cfg.mp_pct, &mut missing, &mut invalid);
+    parse_u32_range("mana_cd_ms", 100, 60_000, &mut cfg.mana_cd_ms, &mut missing, &mut invalid);
+    parse_bool("combo_life_enabled", &mut cfg.combo_life_enabled, &mut missing, &mut invalid);
+    parse_i32_range("combo_life_stop_pct", MIN_PCT, 100, &mut cfg.combo_life_stop_pct, &mut missing, &mut invalid);
+    parse_u32_range("combo_life_gap_ms", 50, 10_000, &mut cfg.combo_life_gap_ms, &mut missing, &mut invalid);
+    match obj.get("combo_life_slots") {
+        None => missing.push("combo_life_slots"),
+        Some(v) => match serde_json::from_value::<[u8; 3]>(v.clone()) {
+            Ok(slots) if slots.iter().all(|&s| (1..=3).contains(&s)) => cfg.combo_life_slots = slots,
+            _ => invalid.push("combo_life_slots"),
         },
     }
-
-    match obj.get("mp_pct") {
-        None => missing.push("mp_pct"),
-        Some(v) => match v.as_i64() {
-            Some(p) if p >= MIN_PCT as i64 && p <= MAX_PCT as i64 => cfg.mp_pct = p as i32,
-            Some(p) => {
-                cfg.mp_pct = (p as i32).clamp(MIN_PCT, MAX_PCT);
-                invalid.push("mp_pct");
-            }
-            None => invalid.push("mp_pct"),
-        },
-    }
-
     parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
     match obj.get("support_skills") {
         None => missing.push("support_skills"),
@@ -233,24 +279,10 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
         },
     }
     parse_bool("life_rep_enabled", &mut cfg.life_rep_enabled, &mut missing, &mut invalid);
-    match obj.get("life_rep_pct") {
-        None => missing.push("life_rep_pct"),
-        Some(v) => match v.as_i64() {
-            Some(p) if p >= MIN_PCT as i64 && p <= MAX_PCT as i64 => cfg.life_rep_pct = p as i32,
-            Some(p) => {
-                cfg.life_rep_pct = (p as i32).clamp(MIN_PCT, MAX_PCT);
-                invalid.push("life_rep_pct");
-            }
-            None => invalid.push("life_rep_pct"),
-        },
-    }
-    match obj.get("life_rep_skill") {
-        None => missing.push("life_rep_skill"),
-        Some(v) => match v.as_u64() {
-            Some(n) if n <= u16::MAX as u64 => cfg.life_rep_skill = n as u16,
-            _ => invalid.push("life_rep_skill"),
-        },
-    }
+    parse_i32_range("life_rep_pct", MIN_PCT, MAX_PCT, &mut cfg.life_rep_pct, &mut missing, &mut invalid);
+    parse_u16("life_rep_skill", &mut cfg.life_rep_skill, &mut missing, &mut invalid);
+    parse_bool("anti_poison", &mut cfg.anti_poison, &mut missing, &mut invalid);
+    parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
 
     match obj.get("pickup") {
         None => missing.push("pickup"),
@@ -260,21 +292,22 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
         },
     }
 
-    match obj.get("return_to_anchor") {
-        None => missing.push("return_to_anchor"),
-        Some(v) => match v.as_bool() {
-            Some(b) => cfg.return_to_anchor = b,
-            None => invalid.push("return_to_anchor"),
-        },
-    }
-
-    match obj.get("auto_portal") {
-        None => missing.push("auto_portal"),
-        Some(v) => match v.as_bool() {
-            Some(b) => cfg.auto_portal = b,
-            None => invalid.push("auto_portal"),
-        },
-    }
+    parse_bool("return_to_anchor", &mut cfg.return_to_anchor, &mut missing, &mut invalid);
+    parse_bool("auto_portal", &mut cfg.auto_portal, &mut missing, &mut invalid);
+    parse_bool("tp_life_less", &mut cfg.tp_life_less, &mut missing, &mut invalid);
+    parse_i32_range("tp_life_val", 0, 999_999, &mut cfg.tp_life_val, &mut missing, &mut invalid);
+    parse_bool("tp_mana_less", &mut cfg.tp_mana_less, &mut missing, &mut invalid);
+    parse_i32_range("tp_mana_val", 0, 999_999, &mut cfg.tp_mana_val, &mut missing, &mut invalid);
+    parse_bool("tp_no_blood", &mut cfg.tp_no_blood, &mut missing, &mut invalid);
+    parse_bool("tp_no_mana", &mut cfg.tp_no_mana, &mut missing, &mut invalid);
+    parse_bool("tp_high_money", &mut cfg.tp_high_money, &mut missing, &mut invalid);
+    parse_i32_range("tp_high_money_van", 0, 100_000, &mut cfg.tp_high_money_van, &mut missing, &mut invalid);
+    parse_bool("tp_damage_equip", &mut cfg.tp_damage_equip, &mut missing, &mut invalid);
+    parse_i32_range("tp_damage_dur", 0, 999, &mut cfg.tp_damage_dur, &mut missing, &mut invalid);
+    parse_bool("tp_bag_full", &mut cfg.tp_bag_full, &mut missing, &mut invalid);
+    parse_i32_range("tp_bag_free_min", 0, 60, &mut cfg.tp_bag_free_min, &mut missing, &mut invalid);
+    parse_bool("return_from_portal", &mut cfg.return_from_portal, &mut missing, &mut invalid);
+    parse_u32_range("return_from_portal_secs", 0, 300, &mut cfg.return_from_portal_secs, &mut missing, &mut invalid);
 
     let mut warnings = Vec::new();
     if !missing.is_empty() {
