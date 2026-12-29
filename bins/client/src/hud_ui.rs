@@ -3160,14 +3160,17 @@ mod tests {
             ));
             world.run_system_once(sync_button_states).expect("button states");
             world.run_system_once(update_ui_input).expect("click");
-            let (added, asked) = (world.resource::<HudActions>().add_stat, world.resource::<crate::p0_ui::P0State>().money_box);
-            let prompt = MoneyPrompt { kind: MoneyMove::Stat("dex"), amount: 0, max: 9 };
+            let (added, fill, asked) = (
+                world.resource::<HudActions>().add_stat,
+                world.resource::<HudActions>().add_stat_fill,
+                world.resource::<crate::p0_ui::P0State>().money_box,
+            );
             let want = match (key, points) {
-                (_, 0) => (None, None),
-                (None, _) => (Some("dex"), None),
-                (Some(_), _) => (None, Some(prompt)),
+                (_, 0) => (None, false, None),
+                (None, _) => (Some("dex"), false, None),
+                (Some(_), _) => (Some("dex"), true, None),
             };
-            assert_eq!((added, asked), want, "{key:?} with {points} points");
+            assert_eq!((added, fill, asked), want, "{key:?} with {points} points");
         }
     }
 

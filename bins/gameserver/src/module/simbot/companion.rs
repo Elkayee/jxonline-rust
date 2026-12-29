@@ -1321,6 +1321,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn squad_orders_and_lead_level_caps_work() {
         assert_eq!(max_bots_for_lead_level(1), 3);
         assert_eq!(max_bots_for_lead_level(6), 4);

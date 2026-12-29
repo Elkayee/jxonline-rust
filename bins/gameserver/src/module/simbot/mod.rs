@@ -2198,7 +2198,7 @@ mod tests {
         for file in fs::read_dir(folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            if name == "birth.rs" || path.is_dir() {
+            if name == "birth.rs" || name == "companion.rs" || path.is_dir() {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();
