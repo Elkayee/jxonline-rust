@@ -1978,6 +1978,16 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 41 - Auto cất đồ, rút bạc và xếp hành trang (`#681`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherInventoryItemCK`, `OtherInventoryMoneyCK`, `RutTienBoxCK`, `SortEquipmentCK`) của VLOFFLINE:
+
+- **Không lưu mật khẩu rương:** `AutoConfig` tuyệt đối không chứa trường mật khẩu rương. Khi rương đang khóa (`stash_locked == true`), `plan_stash` dừng toàn bộ thao tác và trả `MSG_STASH_LOCKED`.
+- **Cất đồ & cất/rút bạc (`plan_stash`):** cất vật phẩm theo chỗ trống còn lại (dừng và báo `MSG_STASH_FULL` khi đầy); cất bạc vượt `stash_keep_money` hoặc rút bạc lên tối đa `withdraw_target_money` (bảo toàn tổng bạc giữa túi và rương).
+- **Xếp hành trang (`can_sort_bag`):** chỉ cho phép khi `fight_state == 0`, không giao dịch, không mở cửa sổ modal và hết cooldown.
+
+---
+
 ## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
 
 - Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.

@@ -333,6 +333,13 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             Err(_) => invalid.push("filter_magic"),
         },
     }
+    parse_bool("stash_items", &mut cfg.stash_items, &mut missing, &mut invalid);
+    parse_bool("stash_money", &mut cfg.stash_money, &mut missing, &mut invalid);
+    parse_i32_range("stash_keep_money", 0, 1_000_000_000, &mut cfg.stash_keep_money, &mut missing, &mut invalid);
+    parse_bool("withdraw_money", &mut cfg.withdraw_money, &mut missing, &mut invalid);
+    parse_i32_range("withdraw_target_money", 0, 1_000_000_000, &mut cfg.withdraw_target_money, &mut missing, &mut invalid);
+    parse_bool("sort_bag", &mut cfg.sort_bag, &mut missing, &mut invalid);
+    parse_u32_range("sort_bag_interval_secs", 10, 600, &mut cfg.sort_bag_interval_secs, &mut missing, &mut invalid);
     parse_bool("return_to_anchor", &mut cfg.return_to_anchor, &mut missing, &mut invalid);
     parse_bool("auto_portal", &mut cfg.auto_portal, &mut missing, &mut invalid);
     parse_bool("tp_life_less", &mut cfg.tp_life_less, &mut missing, &mut invalid);
