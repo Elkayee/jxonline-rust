@@ -55,6 +55,7 @@ mod tianren_30_50;
 mod tianren_90;
 mod tianren_disciple;
 mod tianren_graduation;
+mod tianren_journey;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
