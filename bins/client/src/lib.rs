@@ -2199,6 +2199,8 @@ fn network(
             f.phase = char_ui::LoginPhase::InGame;
             f.in_game = true;
             char_ui.busy = false;
+            p0.auto.load_for_character(&f.account, &f.role, &mut chat);
+            p0.ui_dirty = true;
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());

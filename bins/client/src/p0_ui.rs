@@ -35,11 +35,169 @@ const TEXT_MUTED: Color = Color::srgb(0.72, 0.68, 0.60);
 
 pub use jx_auto::{AutoAction, AutoConfig, AutoState, PickupFilter};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AutoPlayConfig {
     pub settings_open: bool,
     pub config: AutoConfig,
     pub state: AutoState,
+    pub active_account: String,
+    pub active_role: String,
+    pub preset_name: String,
+    pub preset_editing: bool,
+    pub last_notice: String,
+    pub custom_base_dir: Option<std::path::PathBuf>,
+}
+
+impl Default for AutoPlayConfig {
+    fn default() -> Self {
+        Self {
+            settings_open: false,
+            config: AutoConfig::safe_default(),
+            state: AutoState::default(),
+            active_account: String::new(),
+            active_role: String::new(),
+            preset_name: "mac_dinh".to_string(),
+            preset_editing: false,
+            last_notice: String::new(),
+            custom_base_dir: None,
+        }
+    }
+}
+
+impl AutoPlayConfig {
+    pub fn base_dir(&self) -> Option<std::path::PathBuf> {
+        self.custom_base_dir
+            .clone()
+            .or_else(|| crate::options::config_file("auto"))
+    }
+
+    /// Loads this character's Auto config upon entering game, always starting with Auto OFF (#675).
+    pub fn load_for_character(&mut self, account: &str, role: &str, chat: &mut ChatState) {
+        self.active_account = account.to_string();
+        self.active_role = role.to_string();
+        self.state.enabled = false;
+        self.state.reset_tracking();
+        self.preset_editing = false;
+        if self.preset_name.trim().is_empty() {
+            self.preset_name = "mac_dinh".to_string();
+        }
+        let Some(dir) = self.base_dir() else {
+            self.config = AutoConfig::safe_default();
+            self.last_notice = "Dùng mặc định an toàn.".to_string();
+            return;
+        };
+        let outcome = jx_auto::storage::load_character(&dir, account, role);
+        self.config = outcome.config;
+        for w in &outcome.warnings {
+            chat.push_sys(w);
+        }
+        if let Some(first_warn) = outcome.warnings.first() {
+            self.last_notice = first_warn.clone();
+        } else if outcome.found {
+            self.last_notice = format!("Đã nạp cấu hình của {role}.");
+        } else {
+            self.last_notice = format!("Mặc định an toàn ({role}).");
+        }
+    }
+
+    /// Auto-saves the active character's Auto config whenever any option changes (#675).
+    pub fn save_current(&mut self, chat: &mut ChatState) {
+        if self.active_role.is_empty() {
+            return;
+        }
+        let Some(dir) = self.base_dir() else {
+            return;
+        };
+        match jx_auto::storage::save_character(
+            &dir,
+            &self.active_account,
+            &self.active_role,
+            &self.config,
+        ) {
+            Ok(_) => {
+                self.last_notice = format!("Đã tự động lưu ({}).", self.active_role);
+            }
+            Err(e) => {
+                chat.push_sys(&format!("Auto: {e}"));
+                self.last_notice = e;
+            }
+        }
+    }
+
+    /// Exports current config to a named preset file under `<auto_dir>/presets/`.
+    pub fn export_named(&mut self, chat: &mut ChatState) {
+        let Some(dir) = self.base_dir() else {
+            let msg = "Auto: Không xác định được thư mục cấu hình.".to_string();
+            chat.push_sys(&msg);
+            self.last_notice = msg;
+            return;
+        };
+        let name = self.preset_name.trim().to_string();
+        match jx_auto::storage::export_preset(&dir, &name, &self.config) {
+            Ok(path) => {
+                let msg = format!("Auto: Đã xuất cấu hình \"{name}\" tại {}.", path.display());
+                chat.push_sys(&msg);
+                self.last_notice = format!("Đã xuất gói \"{name}\".");
+            }
+            Err(e) => {
+                chat.push_sys(&format!("Auto: {e}"));
+                self.last_notice = e;
+            }
+        }
+    }
+
+    /// Imports a named preset file, automatically backing up the previous character config first.
+    pub fn import_named(&mut self, chat: &mut ChatState) {
+        let Some(dir) = self.base_dir() else {
+            let msg = "Auto: Không xác định được thư mục cấu hình.".to_string();
+            chat.push_sys(&msg);
+            self.last_notice = msg;
+            return;
+        };
+        let name = self.preset_name.trim().to_string();
+        let role = if self.active_role.is_empty() {
+            "mac_dinh"
+        } else {
+            self.active_role.as_str()
+        };
+        match jx_auto::storage::import_preset(
+            &dir,
+            &self.active_account,
+            role,
+            &name,
+            &self.config,
+        ) {
+            Ok(imp) => {
+                self.config = imp.load.config;
+                self.state.enabled = false;
+                self.state.reset_tracking();
+                for w in &imp.load.warnings {
+                    chat.push_sys(w);
+                }
+                chat.push_sys(&format!(
+                    "Auto: Đã nhập cấu hình \"{name}\" (đã sao lưu bản cũ tại {}).",
+                    imp.backup_path.display()
+                ));
+                self.last_notice = format!("Đã nhập \"{name}\" (có sao lưu).");
+            }
+            Err(e) => {
+                chat.push_sys(&format!("Auto: {e}"));
+                self.last_notice = e;
+            }
+        }
+    }
+
+    /// Resets Auto to safe defaults (all silver-spending / selling / risky-exit options OFF)
+    /// and persists immediately (#675).
+    pub fn reset_safe(&mut self, chat: &mut ChatState) {
+        self.config = AutoConfig::safe_default();
+        self.state.enabled = false;
+        self.state.reset_tracking();
+        self.save_current(chat);
+        let msg = "Auto: Đã đặt lại về mặc định an toàn (tắt mọi tùy chọn rủi ro).";
+        chat.push_sys(msg);
+        self.last_notice = "Đã Reset về mặc định an toàn.".to_string();
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -135,7 +293,11 @@ pub struct P0State {
 
 impl P0State {
     pub fn blocks_keyboard(&self) -> bool {
-        self.money_prompt().is_some() || self.split.is_some() || self.trade.has_keyboard() || self.ktc.has_keyboard()
+        (self.auto.settings_open && self.auto.preset_editing)
+            || self.money_prompt().is_some()
+            || self.split.is_some()
+            || self.trade.has_keyboard()
+            || self.ktc.has_keyboard()
     }
 
     /// The shown number box. The ones for money need the open chest.
@@ -159,6 +321,7 @@ impl P0State {
 
     pub fn close_modals(&mut self) {
         self.auto.settings_open = false;
+        self.auto.preset_editing = false;
         self.close_box();
         self.split = None;
         self.datau.open = false;
@@ -397,6 +560,10 @@ pub enum P0Btn {
     AutoCyclePickup,
     AutoToggleReturn,
     AutoTogglePortal,
+    AutoFocusPresetInput,
+    AutoExportConfig,
+    AutoImportConfig,
+    AutoResetConfig,
     // Dã Tẩu
     DaTauAccept,
     DaTauComplete,
@@ -885,6 +1052,49 @@ pub fn rebuild_p0_panels(
                     AutoPlayTab::Other => {
                         page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
                         row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
+
+                        page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
+                        let preset_display = if a.preset_editing {
+                            format!("{}|", a.preset_name)
+                        } else if a.preset_name.is_empty() {
+                            "(nhập tên)".to_string()
+                        } else {
+                            a.preset_name.clone()
+                        };
+                        row_item(
+                            page,
+                            "Tên file cấu hình:",
+                            preset_display,
+                            P0Btn::AutoFocusPresetInput,
+                            a.preset_editing,
+                        );
+                        page.spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            spawn_btn(r, "Xuất cấu hình", P0Btn::AutoExportConfig, BTN_GOLD, TEXT_MAIN, 11.5);
+                            spawn_btn(r, "Nhập cấu hình", P0Btn::AutoImportConfig, BTN_ACTIVE, TEXT_MAIN, 11.5);
+                        });
+                        page.spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            r.spawn(BitmapText::label("Khôi phục mặc định:", 12.0, Color::srgb_u8(232, 230, 214)));
+                            spawn_btn(r, "Reset auto", P0Btn::AutoResetConfig, BTN_DANGER, TEXT_MAIN, 11.5);
+                        });
+                        if !a.last_notice.is_empty() {
+                            page.spawn(
+                                BitmapText::label(a.last_notice.clone(), 11.0, TEXT_GOLD)
+                                    .wrapped(al.page.w - 24.0),
+                            );
+                        }
                     }
                 }
 
@@ -1316,7 +1526,11 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::AutoToggleBuff
         | P0Btn::AutoCyclePickup
         | P0Btn::AutoToggleReturn
-        | P0Btn::AutoTogglePortal => Some(UiSurfaceKind::AutoSettingsPanel),
+        | P0Btn::AutoTogglePortal
+        | P0Btn::AutoFocusPresetInput
+        | P0Btn::AutoExportConfig
+        | P0Btn::AutoImportConfig
+        | P0Btn::AutoResetConfig => Some(UiSurfaceKind::AutoSettingsPanel),
         P0Btn::DaTauAccept
         | P0Btn::DaTauComplete
         | P0Btn::DaTauCancel
@@ -1395,6 +1609,37 @@ pub fn handle_p0_buttons_and_keys(
                 p0.ui_dirty = true;
             }
         }
+    } else if p0.auto.settings_open && p0.auto.preset_editing {
+        for ev in kb.read() {
+            if !ev.state.is_pressed() {
+                continue;
+            }
+            match &ev.logical_key {
+                Key::Enter | Key::Escape => {
+                    p0.auto.preset_editing = false;
+                    p0.ui_dirty = true;
+                }
+                Key::Backspace => {
+                    if p0.auto.preset_name.pop().is_some() {
+                        p0.ui_dirty = true;
+                    }
+                }
+                _ => {
+                    if let Some(t) = &ev.text {
+                        let mut changed = false;
+                        for ch in t.chars().filter(|c| !c.is_control() && *c != '/' && *c != '\\') {
+                            if p0.auto.preset_name.chars().count() < 28 {
+                                p0.auto.preset_name.push(ch);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            p0.ui_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
     } else {
         kb.clear();
     }
@@ -1445,11 +1690,15 @@ pub fn handle_p0_buttons_and_keys(
             P0Btn::ToggleAuto => toggle_auto(&mut p0, player.pos, &mut chat),
             P0Btn::OpenAutoSettings => {
                 p0.auto.settings_open = !p0.auto.settings_open;
+                if !p0.auto.settings_open {
+                    p0.auto.preset_editing = false;
+                }
                 p0.ui_dirty = true;
             }
             P0Btn::CloseModals => {
                 if surf == UiSurfaceKind::AutoSettingsPanel {
                     p0.auto.settings_open = false;
+                    p0.auto.preset_editing = false;
                 } else if surf == UiSurfaceKind::DaTauPanel {
                     p0.datau.open = false;
                     let _ = net.tx.send("dialog_close".into());
@@ -1458,6 +1707,7 @@ pub fn handle_p0_buttons_and_keys(
             }
             P0Btn::AutoTab(tab) => {
                 p0.auto_tab = tab;
+                p0.auto.preset_editing = false;
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleRadius => {
@@ -1466,6 +1716,7 @@ pub fn handle_p0_buttons_and_keys(
                     501..=900 => 1100.0,
                     _ => 450.0,
                 };
+                p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleHpPct => {
@@ -1474,6 +1725,7 @@ pub fn handle_p0_buttons_and_keys(
                     56..=72 => 80,
                     _ => 50,
                 };
+                p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleMpPct => {
@@ -1482,22 +1734,46 @@ pub fn handle_p0_buttons_and_keys(
                     36..=52 => 60,
                     _ => 30,
                 };
+                p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::AutoToggleBuff => {
                 p0.auto.config.auto_buff = !p0.auto.config.auto_buff;
+                p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCyclePickup => {
                 p0.auto.config.pickup = p0.auto.config.pickup.next();
+                p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::AutoToggleReturn => {
                 p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
+                p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::AutoTogglePortal => {
                 p0.auto.config.auto_portal = !p0.auto.config.auto_portal;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFocusPresetInput => {
+                p0.auto.preset_editing = !p0.auto.preset_editing;
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoExportConfig => {
+                p0.auto.preset_editing = false;
+                p0.auto.export_named(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoImportConfig => {
+                p0.auto.preset_editing = false;
+                p0.auto.import_named(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoResetConfig => {
+                p0.auto.preset_editing = false;
+                p0.auto.reset_safe(&mut chat);
                 p0.ui_dirty = true;
             }
             P0Btn::DaTauAccept => {
@@ -1906,5 +2182,81 @@ mod tests {
         assert!(!app.world().resource::<P0State>().auto.state.enabled);
         assert_eq!(rx.try_recv().ok().as_deref(), Some("use_portal"));
         assert!(app.world().resource::<ChatState>().sys_text().contains("Thổ Địa Phù"));
+    }
+
+    #[test]
+    fn auto_config_per_character_persistence_corrupt_tolerance_and_export_import_675() {
+        let dir = std::env::temp_dir().join(format!(
+            "jx_client_auto_675_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut chat = ChatState::default();
+        let mut auto = AutoPlayConfig {
+            custom_base_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+
+        // 1. Character A enters -> Auto starts OFF with safe defaults.
+        auto.state.enabled = true;
+        auto.load_for_character("acc_huy", "NgaMi", &mut chat);
+        assert!(!auto.state.enabled, "Auto must always be OFF on character entry");
+        assert_eq!(auto.config, AutoConfig::safe_default());
+
+        // 2. Character A changes options & auto-saves.
+        auto.config.radius = 1100.0;
+        auto.config.hp_pct = 80;
+        auto.config.mp_pct = 60;
+        auto.config.auto_buff = false;
+        auto.config.pickup = PickupFilter::GoldAndMoney;
+        auto.config.auto_portal = true;
+        auto.save_current(&mut chat);
+
+        // 3. Export named preset from Character A.
+        auto.preset_name = "train_9x".to_string();
+        auto.export_named(&mut chat);
+        assert!(chat.sys_text().contains("Đã xuất cấu hình \"train_9x\""));
+
+        // 4. Character B enters -> isolated from Character A and starts OFF.
+        auto.state.enabled = true;
+        auto.load_for_character("acc_huy", "ThieuLam", &mut chat);
+        assert!(!auto.state.enabled);
+        assert_eq!(auto.config, AutoConfig::safe_default());
+
+        // 5. Character B imports preset -> gets A's settings and backs up B's old config.
+        auto.preset_name = "train_9x".to_string();
+        auto.import_named(&mut chat);
+        assert_eq!(auto.config.radius, 1100.0);
+        assert_eq!(auto.config.hp_pct, 80);
+        assert!(auto.config.auto_portal);
+        assert!(jx_auto::storage::character_backup_path(&dir, "acc_huy", "ThieuLam").exists());
+
+        // 6. Reset auto -> safe defaults (auto_portal OFF), enabled OFF, persisted to disk.
+        auto.state.enabled = true;
+        auto.reset_safe(&mut chat);
+        assert!(!auto.state.enabled);
+        assert!(!auto.config.auto_portal);
+        assert_eq!(auto.config, AutoConfig::safe_default());
+
+        // Re-entering Character A still preserves A's saved config and keeps Auto OFF.
+        auto.state.enabled = true;
+        auto.load_for_character("acc_huy", "NgaMi", &mut chat);
+        assert!(!auto.state.enabled);
+        assert_eq!(auto.config.radius, 1100.0);
+        assert_eq!(auto.config.pickup, PickupFilter::GoldAndMoney);
+
+        // 7. Corrupt file for Character C never panics and notifies player in chat.
+        let corrupt_path = jx_auto::storage::character_path(&dir, "acc_huy", "CorruptChar");
+        std::fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
+        std::fs::write(&corrupt_path, "{broken").unwrap();
+        let mut chat_c = ChatState::default();
+        auto.load_for_character("acc_huy", "CorruptChar", &mut chat_c);
+        assert!(!auto.state.enabled);
+        assert_eq!(auto.config, AutoConfig::safe_default());
+        assert!(chat_c.sys_text().contains("bị hỏng"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

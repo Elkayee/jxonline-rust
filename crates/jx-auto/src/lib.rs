@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod storage;
+
 pub const MSG_EMERGENCY_PORTAL: &str =
     "Auto: Sinh lực nguy kịch & hết thuốc — tự dùng Thổ Địa Phù hồi thành!";
 pub const MSG_SAFE_ZONE: &str =
@@ -59,6 +61,14 @@ pub struct AutoConfig {
     pub pickup: PickupFilter,
     pub return_to_anchor: bool,
     pub auto_portal: bool,
+}
+
+impl AutoConfig {
+    /// Safe default configuration used on first launch and Reset Auto (#675):
+    /// all silver-spending, item-selling, or risky auto-exit toggles are OFF.
+    pub fn safe_default() -> Self {
+        Self::default()
+    }
 }
 
 impl Default for AutoConfig {
