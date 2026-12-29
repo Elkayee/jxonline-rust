@@ -4,6 +4,7 @@
 #[cfg(unix)]
 mod admin;
 mod aura;
+mod battle;
 mod bishop_link;
 mod boot;
 mod combat;

@@ -987,6 +987,16 @@ pub(crate) struct World {
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
     pub(crate) missions: Mutex<crate::mission::MissionManager>,
+    /// Per-SubWorld `KBattle` state and `GlbValue` slots (`BT_*`, `GetGlbValue`/`SetGlbValue`).
+    pub(crate) battles: Mutex<crate::battle::BattleManager>,
+    /// `world_id -> <id>_MapInfo` from `\settings\MapList.ini` (`GetMapInfoFile`, `0x08119ae0`).
+    pub(crate) map_info_files: HashMap<i32, String>,
+    /// Dynamic traps installed via `AddMapTrap` (`0x08119d00`) keyed by `(world_id, gx, gy)`.
+    pub(crate) dynamic_traps: Mutex<HashMap<(i32, i32, i32), u32>>,
+    /// Script paths for dynamic traps installed via `AddMapTrap`.
+    pub(crate) dynamic_trap_scripts: Mutex<HashMap<u32, String>>,
+    /// Worlds whose static traps were cleared via `ClearMapTrap` (`0x0811a0a0`).
+    pub(crate) cleared_trap_worlds: Mutex<HashSet<i32>>,
     /// Per-NPC script parameters (`1..=10`), matching `KNpc::m_nScriptParam`
     /// (`Lua_GetNpcScriptParam` `0x081d5890`, `Lua_SetNpcScriptParam` `0x081d5350`).
     pub(crate) npc_script_params: Mutex<HashMap<u32, [i32; 11]>>,
@@ -1207,6 +1217,9 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
         }
     }
     drop(accounts);
+    for (victim, killer) in &pk_kills {
+        commands::run_player_death_script(world, victim, killer, now);
+    }
     for (sw, sline) in sflag_pushes {
         push_to_world_others(world, "", sw, &sline);
     }
@@ -1400,6 +1413,7 @@ fn build_world(
     let mut root = root;
     let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
+    let map_info_files = crate::battle::load_map_info_files(&root);
     Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
@@ -1445,6 +1459,11 @@ fn build_world(
         next_uid: AtomicU32::new(1),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
+        battles: Default::default(),
+        map_info_files,
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         npc_script_params: Mutex::new(npc_script_params),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),

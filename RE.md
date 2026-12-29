@@ -1837,3 +1837,32 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 
 
 
+---
+
+## Phần 31 - Hệ thống Tống Kim Sơ/Trung/Cao (`BattleSpace::KBattle`, map/trap/PK Lua APIs, `#529`)
+
+Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `TLua_Funcs` (`re/dump/lua_functions.txt`):
+
+| Lua API | Hàm C++ gốc (`jx_linux_y`) | Địa chỉ | Hành vi xác minh & cài đặt Rust |
+|---|---|---|---|
+| `BT_SetType2Task` | `Lua_BT_SetType2Task` → `KBattlePlayerData::SetType2TaskID` | `0x081dbeb0` / `0x0815df30` | Chỉ số `type` hợp lệ là **`1..=49`** (`type - 1 <= 0x30`), ánh xạ `type -> task_id` trên `SubWorld` hiện tại (`battle.rs`, `lua_vm/api/battle.rs`). |
+| `BT_GetData` / `BT_SetData` | `Lua_BT_GetData` / `Lua_BT_SetData` → `KBattlePlayerData::GetDataOnType` / `SetDataOnType` | `0x081dbbc0` / `0x081dbcd0` (`0x0815e800` / `0x0815e6f0`) | Tra `task_id = type2task[type]` (`1..=49`) của `SubWorld` hiện tại để đọc/ghi `KPlayer::m_cTask` (thay thế placeholder `tasks[9000 + key]` cũ). |
+| `BT_ClearPlayerData` | `Lua_BT_ClearPlayerData` | `0x081dbe30` | Duyệt `0..=49`, đặt về `0` mọi `type` **trừ `40..=49` (`0x28..=0x31`)** để giữ nguyên `PL_BATTLEID(41)`..`PL_ROUND(48)` và `PL_BATTLEPOINT(47)`. |
+| `BT_LeaveBattle` | `Lua_BT_LeaveBattle` → `KBattle::ClearPlayerBattle` | `0x081db630` / `0x0815e0d0` | Xóa người chơi khỏi bảng xếp hạng `KBattle` hiện tại của `SubWorld` mà không xóa `PL_BATTLEPOINT`. |
+| `BT_GetGameData` / `BT_SetGameData` | `Lua_BT_GetGameData` / `Lua_BT_SetGameData` → `KBattleGameData::GetDataOnType` / `SetDataOnType` | `0x081db580` / `0x081dbf60` (`0x0815df60` / `0x0815df80`) | Dịch chỉ số `+0x33` (`0x34..=0x41`), tức **`1..=14`** (`GAME_KEY`..`GAME_ROUND`) lưu riêng theo từng `SubWorld`. |
+| `BT_SetTypeBonus` / `BT_GetTypeBonus` | `Lua_BT_SetTypeBonus` / `Lua_BT_GetTypeBonus` | `0x081daa00` / `0x081dafe0` | Bảng điểm thưởng theo `(type 1..=49, camp 1..=2)` trên `SubWorld`. |
+| `BT_GetBattleName` / `BT_SetBattleName` | `Lua_BT_GetBattleName` / `Lua_BT_SetBattleName` | `0x081dae80` / `0x081db4b0` | Tên chiến dịch trên `SubWorld` (tối đa 32 byte). |
+| `BT_SetMissionName` / `BT_SetMissionDesc` / `BT_SetRestTime` / `BT_SetView` / `BT_GetBattleParam` / `BT_UpdateMemberCount` / `BT_ReportResult` | `Lua_BT_*` | `0x081db3d0`, `0x081db360`, `0x081dbda0`, `0x081dab00`, `0x081dc150`, `0x081dabd0`, `0x081db210` | Quản lý siêu dữ liệu, cột hiển thị, thời gian còn lại, đếm quân số và kết quả chiến trường trên `BattleWorldState`. |
+| `BT_SortLadder` / `BT_GetTopTenInfo` | `Lua_BT_SortLadder` (`KBattle::SortLadder` → `ChangeLadder`) / `Lua_BT_GetTopTenInfo` | `0x081db940` (`0x0815eac0`, `0x0815e570`) / `0x081daee0` | Xếp hạng Top 10 giảm dần theo `PL_TOTALPOINT(1)`, lưu mảng `data[50]` cho các cột bật `BT_SetView`; `BT_GetTopTenInfo(rank 1..=10, type)` trả `(name, value)` hoặc `nil`. |
+| `GetGlbValue` / `SetGlbValue` | `LuaGetGlbValue` / `LuaSetGlbValue` | `0x08116b70` / `0x08116bf0` | Mảng số nguyên toàn cục chỉ số **`0..=5000`** (`0x1388`), lưu bền trên `World::battles` (dùng cho `GLB_BATTLESTATE=30`, `GLB_FORBIDBATTLE=31`). |
+| `GetMapInfoFile` | `LuaGetMapInfoFile` (nạp tại `KSubWorld::LoadMap`) | `0x08119ae0` | Trả `SubWorld.m_szMapInfoFile` đọc từ `MapList.ini` `[List]` khóa `<id>_MapInfo`, hoặc `""` nếu map chưa nạp. |
+| `AddMapTrap` / `ClearMapTrap` / `ClearMapObj` / `ClearMapNpc` | `LuaAddMapTrap` (`KSubWorld::AddTrap`) / `LuaClearMap*` | `0x08119d00`, `0x0811a0a0`, `0x0811a120`, `0x0811a2f0` | Thêm/xóa trap động (nhận chuỗi đường dẫn hash qua `g_FileName2Id` hoặc ID số), xóa vật thể/NPC trên `SubWorld` (`MapOp`, `World::dynamic_traps`). |
+| `FileName2Id` | `LuaFileName2Id` (`g_FileName2Id`) | `0x081186c0` | Hash đường dẫn file theo chuẩn pak GBK (`jx_pak::file_name_to_id`). |
+| `AddNpcEx` / `SetNpcDeathScript` / `GetNpcPos` | `LuaAddNpcEx` / `LuaSetNpcDeathScript` / `LuaGetNpcPos` | `0x0812b900`, `0x08118d70`, `0x0813ec60` | Sinh NPC (trả ID dương để nối `SetNpcScript`/`SetNpcDeathScript`/`SetNpcCurCamp` trong cùng lần chạy), gắn script chết và đọc `(mps_x, mps_y, world_id)`. |
+| `SetPKFlag` | `LuaSetPKFlag` → `KPlayerPK::SetNormalPKState(flag, 1)` | `0x08122aa0` | Đặt cưỡng bức `pk_mode` (`0..=2`), bỏ qua khóa `ForbidChangePK`. |
+| `ForbidEnmity` | `LuaForbidEnmity` | `0x0811fd20` | Đặt `m_bForbidEnmity = (flag == 1)`, chặn mở cừu sát trong `pk.rs::open_revenge`. |
+| `GetLife` | `LuaGetPlayerLife` | `0x081253b0` | `0` = sinh lực hiện tại (`+0x117c`), `1` hoặc `2` = sinh lực tối đa (`+0x14e8`), khác = `nil`. |
+| `GetSkillState` / `RemoveSkillState` | `LuaGetSkillState` (`g_ReturnSkillState`) / `LuaRemoveSkillState` (`KNpc::RemoveStateSkillEffect`) | `0x08132800` / `0x08123650` | Trả cấp trạng thái kỹ năng đang hiệu lực hoặc `-1` nếu không có; xóa trạng thái khỏi `skill_states`. |
+| `CallPlayerFunction` | `LuaCallPlayerFunction` | `0x0813c420` | Tạm chuyển `PlayerIndex`, gọi hàm/tên hàm với đối số biến thiên, khôi phục `PlayerIndex` và giữ nguyên mọi giá trị trả về. |
+
+**Phạm vi SHXT & đường dẫn script:** Thư mục `data/server/script/missions/battle/` (maps `970-974`, `TRIP_MODE_SERVER`) là Tống Kim liên server ngoài phạm vi SHXT (`GetTripMode()` luôn trả `0`). Hệ thống Tống Kim Sơ/Trung/Cao (báo danh `323`/`324`/`325` → chiến trường `326-386`) nằm tại `data/server/script/battles/` (`battlemain.lua`, `battlejoin.lua`, `battlehead.lua`, `butcher/`, `marshal/`, `seizeflag/`, `seizegrain/`, `singlefight/`).

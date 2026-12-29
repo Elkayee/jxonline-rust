@@ -776,7 +776,38 @@ pub(super) fn run_role_script_arg_at(
             }
         }
     }
+    let has_mission_hook = multi.caller.mission_ops.iter().any(|op| {
+        matches!(
+            op,
+            crate::lua_vm::MissionOp::Join { .. }
+                | crate::lua_vm::MissionOp::DelPlayer { .. }
+                | crate::lua_vm::MissionOp::Open { .. }
+                | crate::lua_vm::MissionOp::Run { .. }
+                | crate::lua_vm::MissionOp::Close { .. }
+        )
+    });
+    if has_mission_hook {
+        // Flush the caller's pre-hook mutations (e.g. `BT_SetData(PL_BATTLECAMP, camp)`)
+        // before running `JoinMission` / `OnLeave` / `RunMission` / `EndMission`, then
+        // refresh `pv` from the post-hook role so callers don't clobber hook side effects.
+        let mut accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+            role.world = pv.world;
+            role.x = pv.x;
+            role.y = pv.y;
+            role.stats = pv.stats.clone();
+        }
+    }
     apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
+    if has_mission_hook {
+        let accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get(acct_name).and_then(|a| a.role.as_ref()) {
+            pv.world = role.world;
+            pv.x = role.x;
+            pv.y = role.y;
+            pv.stats = role.stats.clone();
+        }
+    }
     let mut others = Vec::with_capacity(multi.others.len());
     for (pid, (view, out)) in multi.others {
         if let Some(other_acct) = pid_to_acct.get(&pid) {
@@ -932,6 +963,14 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         let world_mission_strings = mgr.world_strings.clone();
         (missions, world_mission_values, world_mission_strings)
     };
+    let (battle_worlds, glb_values) = {
+        let bm = world.battles.lock().expect("battles");
+        (bm.worlds.clone(), bm.glb_values.clone())
+    };
+    let npc_positions: HashMap<u32, (i32, i32, i32)> = {
+        let npcs = world.npcs.lock().expect("npcs");
+        npcs.iter().map(|n| (n.id, (n.x, n.y, n.world))).collect()
+    };
     crate::lua_vm::LuaWorldSnapshot {
         player_count,
         server_name,
@@ -940,6 +979,43 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         world_mission_values,
         world_mission_strings,
         revive_positions: world.revive_positions.clone(),
+        battle_worlds,
+        glb_values,
+        map_info_files: world.map_info_files.clone(),
+        npc_positions,
+    }
+}
+
+/// Runs a player's `SetDeathScript` (`OnDeath(Launcher)`) after PvP death, passing
+/// `Launcher = fnv1a(killer_acct)` so `NpcIdx2PIdx(Launcher)` resolves to the killer.
+pub(super) fn run_player_death_script(world: &World, victim_acct: &str, killer_acct: &str, now: u64) {
+    let script = {
+        let accounts = world.accounts.lock().expect("accounts");
+        accounts
+            .get(victim_acct)
+            .and_then(|a| a.role.as_ref())
+            .map(|r| r.stats.death_script.clone())
+            .unwrap_or_default()
+    };
+    if script.is_empty() {
+        return;
+    }
+    let launcher = crate::team::fnv1a(killer_acct) as i64;
+    if let Ok((_outcome, snap)) =
+        run_role_script_arg_at(world, victim_acct, &script, "OnDeath", launcher, now)
+    {
+        let other_deliveries = {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(role) = accounts.get_mut(victim_acct).and_then(|a| a.role.as_mut()) {
+                role.stats = snap.stats;
+                role.world = snap.world;
+                role.x = snap.x;
+                role.y = snap.y;
+                role.stat_dirty = true;
+            }
+            apply_other_script_players_locked(world, &mut accounts, &script, snap.others)
+        };
+        deliver_other_script_players(world, other_deliveries);
     }
 }
 
@@ -971,22 +1047,89 @@ pub(super) fn run_mission_script_hook(
         y: 0,
         stats: CharacterStats::new_wood(&world.player_tables),
     };
+    let (pid_to_acct, other_views) = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let teams = world.teams.lock().expect("teams");
+        let mut pid_to_acct = HashMap::new();
+        let mut other_views = HashMap::new();
+        for (other_acct, acc) in accounts.iter() {
+            if acc.active_session.is_none() {
+                continue;
+            }
+            let Some(other_role) = acc.role.as_ref() else {
+                continue;
+            };
+            let pid = crate::team::fnv1a(other_acct);
+            if pid == 0 {
+                continue;
+            }
+            let team = teams
+                .team_of(other_acct)
+                .map(|t| crate::lua_vm::ScriptTeamView {
+                    id: t.id,
+                    is_leader: t.leader == *other_acct,
+                    members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
+                })
+                .unwrap_or_default();
+            pid_to_acct.insert(pid, other_acct.clone());
+            other_views.insert(
+                pid,
+                ScriptPlayerView {
+                    name: other_role.name.clone(),
+                    team,
+                    world: other_role.world,
+                    x: other_role.x,
+                    y: other_role.y,
+                    stats: other_role.stats.clone(),
+                },
+            );
+        }
+        (pid_to_acct, other_views)
+    };
     let world_snap = build_lua_world_snapshot(world, "");
-    let outcome = {
+    let multi = {
         let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
         let root = world.root.lock().expect("root");
-        crate::lua_vm::run_script_with_arg(
+        crate::lua_vm::run_script_in_subworld_multi(
             &root,
             &world.player_tables,
             &world.loaded_worlds,
             script,
             func,
+            world_id,
+            &[],
             0,
             &mut pv,
+            other_views,
         )
     };
-    if let Ok(out) = outcome {
-        apply_mission_and_npc_ops_depth(world, "", &out, now, depth + 1);
+    match multi {
+        Ok(multi) => {
+            let mut others = Vec::with_capacity(multi.others.len());
+            for (pid, (view, out)) in multi.others {
+                if let Some(other_acct) = pid_to_acct.get(&pid) {
+                    others.push(OtherPlayerScriptUpdate {
+                        acct: other_acct.clone(),
+                        world: view.world,
+                        x: view.x,
+                        y: view.y,
+                        stats: view.stats,
+                        outcome: out,
+                    });
+                }
+            }
+            if !others.is_empty() {
+                let deliveries = {
+                    let mut accounts = world.accounts.lock().expect("accounts");
+                    apply_other_script_players_locked(world, &mut accounts, script, others)
+                };
+                deliver_other_script_players(world, deliveries);
+            }
+            apply_mission_and_npc_ops_depth(world, "", &multi.caller, now, depth + 1);
+        }
+        Err(err) => {
+            eprintln!("[mission hook] {script}::{func} (world={world_id}) failed: {err}");
+        }
     }
 }
 
@@ -1115,12 +1258,14 @@ pub(super) fn run_mission_player_hook(
             role.x = pv.x;
             role.y = pv.y;
             role.stats = pv.stats;
-            let _ = sync_world_transition_fight_state(
-                &world.safe_zones,
-                prev_world,
-                prev_fight,
-                role,
-            );
+            if !out.fight_state_set {
+                let _ = sync_world_transition_fight_state(
+                    &world.safe_zones,
+                    prev_world,
+                    prev_fight,
+                    role,
+                );
+            }
             let mut push = String::new();
             emit_script_outcome_inner(
                 script.to_string(),
@@ -1162,6 +1307,111 @@ pub(super) fn apply_mission_and_npc_ops_depth(
 ) {
     if !outcome.broadcasts.is_empty() {
         broadcast_script_ops(world, &outcome.broadcasts);
+    }
+
+    // Apply `KBattle` and `GlbValue` mutations BEFORE deferred mission hooks
+    // (`InitMission`, `RunMission`, `JoinMission`) so hooks immediately see
+    // values set by `battlemain.lua` (`GAME_LEVEL`, `GAME_MAPID`, `GAME_KEY`, etc.).
+    if !outcome.battle_ops.is_empty() {
+        let mut bm = world.battles.lock().expect("battles");
+        for op in &outcome.battle_ops {
+            match op {
+                crate::lua_vm::BattleOp::SetType2Task { world_id, data_type, task_id } => {
+                    bm.world_mut(*world_id).set_type2task(*data_type, *task_id);
+                }
+                crate::lua_vm::BattleOp::SetGameData { world_id, data_type, val } => {
+                    bm.world_mut(*world_id).set_game_data(*data_type, *val);
+                }
+                crate::lua_vm::BattleOp::SetTypeBonus { world_id, data_type, camp, bonus } => {
+                    bm.world_mut(*world_id).set_type_bonus(*data_type, *camp, *bonus);
+                }
+                crate::lua_vm::BattleOp::SetBattleName { world_id, name } => {
+                    bm.world_mut(*world_id).set_battle_name(name);
+                }
+                crate::lua_vm::BattleOp::SetMissionName { world_id, name } => {
+                    bm.world_mut(*world_id).mission_name = name.clone();
+                }
+                crate::lua_vm::BattleOp::SetMissionDesc { world_id, desc } => {
+                    bm.world_mut(*world_id).mission_desc = desc.clone();
+                }
+                crate::lua_vm::BattleOp::SetRestTime { world_id, sec } => {
+                    bm.world_mut(*world_id).rest_time = *sec;
+                }
+                crate::lua_vm::BattleOp::SetView { world_id, data_type } => {
+                    bm.world_mut(*world_id).set_view(*data_type);
+                }
+                crate::lua_vm::BattleOp::SortLadder { world_id, entry } => {
+                    bm.world_mut(*world_id).sort_ladder(entry.clone());
+                }
+                crate::lua_vm::BattleOp::LeaveBattle { world_id, name } => {
+                    bm.world_mut(*world_id).remove_from_ladder(name);
+                }
+                crate::lua_vm::BattleOp::UpdateMemberCount { world_id, camp1, camp2 } => {
+                    bm.world_mut(*world_id).member_counts = [camp1 + camp2, *camp1, *camp2];
+                }
+                crate::lua_vm::BattleOp::ReportResult { world_id, win_camp } => {
+                    bm.world_mut(*world_id).last_result = *win_camp;
+                }
+                crate::lua_vm::BattleOp::SetGlbValue { id, val } => {
+                    bm.set_glb(*id, *val);
+                }
+            }
+        }
+    }
+
+    if !outcome.map_ops.is_empty() {
+        for op in &outcome.map_ops {
+            match op {
+                crate::lua_vm::MapOp::AddTrap {
+                    world_id,
+                    mps_x,
+                    mps_y,
+                    script_id,
+                    script_path,
+                } => {
+                    let gx = mps_x.div_euclid(32);
+                    let gy = mps_y.div_euclid(32);
+                    world
+                        .dynamic_traps
+                        .lock()
+                        .expect("dynamic_traps")
+                        .insert((*world_id, gx, gy), *script_id);
+                    if let Some(p) = script_path {
+                        world
+                            .dynamic_trap_scripts
+                            .lock()
+                            .expect("dynamic_trap_scripts")
+                            .insert(*script_id, p.clone());
+                    }
+                }
+                crate::lua_vm::MapOp::ClearTraps { world_id } => {
+                    world
+                        .cleared_trap_worlds
+                        .lock()
+                        .expect("cleared_trap_worlds")
+                        .insert(*world_id);
+                    world
+                        .dynamic_traps
+                        .lock()
+                        .expect("dynamic_traps")
+                        .retain(|(w, _, _), _| *w != *world_id);
+                }
+                crate::lua_vm::MapOp::ClearObjs { world_id } => {
+                    world
+                        .ground_items
+                        .lock()
+                        .expect("ground_items")
+                        .retain(|g| g.world != *world_id);
+                }
+                crate::lua_vm::MapOp::ClearNpcs { world_id } => {
+                    world
+                        .npcs
+                        .lock()
+                        .expect("npcs")
+                        .retain(|n| n.world != *world_id);
+                }
+            }
+        }
     }
 
     if !outcome.mission_ops.is_empty() {
@@ -1404,11 +1654,14 @@ pub(super) fn apply_mission_and_npc_ops_depth(
             .unwrap_or(0);
         let mut remaining_script_news = outcome.global_news_count();
         let mut missing_boss_spawns: Vec<(i32, String)> = Vec::new();
+        let mut pending_id_map: HashMap<u32, u32> = HashMap::new();
         let mut npcs = world.npcs.lock().expect("npcs");
         for op in &outcome.npc_ops {
+            let resolve_npc_id = |id: u32, map: &HashMap<u32, u32>| map.get(&id).copied().unwrap_or(id);
             match op {
                 crate::lua_vm::NpcOp::Del { npc_id } => {
-                    npcs.retain(|n| n.id != *npc_id);
+                    let real_id = resolve_npc_id(*npc_id, &pending_id_map);
+                    npcs.retain(|n| n.id != real_id);
                 }
                 crate::lua_vm::NpcOp::RevivalAll { world_id } => {
                     for n in npcs.iter_mut() {
@@ -1422,12 +1675,15 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     }
                 }
                 crate::lua_vm::NpcOp::SetCurCamp { npc_id, camp } => {
-                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                    let real_id = resolve_npc_id(*npc_id, &pending_id_map);
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == real_id) {
                         n.cur_camp = Some(*camp);
                     }
                 }
-                crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
-                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                crate::lua_vm::NpcOp::SetScript { npc_id, script }
+                | crate::lua_vm::NpcOp::SetDeathScript { npc_id, script } => {
+                    let real_id = resolve_npc_id(*npc_id, &pending_id_map);
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == real_id) {
                         n.script = script.clone();
                     }
                 }
@@ -1532,15 +1788,21 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     }
                 }
                 crate::lua_vm::NpcOp::Add {
+                    pending_id,
                     template_id,
                     level,
+                    series,
                     world_id,
                     mps_x,
                     mps_y,
+                    no_revive,
                     is_boss,
                     name,
                 } => {
                     let next_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
+                    if *pending_id > 0 {
+                        pending_id_map.insert(*pending_id, next_id);
+                    }
                     let lv = (*level).clamp(1, i16::MAX as i32) as i16;
                     let proto = npcs
                         .iter()
@@ -1641,6 +1903,12 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     spawned.world = *world_id;
                     spawned.template = *template_id;
                     spawned.level = lv;
+                    if (0..=4).contains(series) {
+                        spawned.series = *series as u8;
+                    }
+                    if *no_revive {
+                        spawned.revive_ticks = 0;
+                    }
                     if !name.is_empty() {
                         spawned.name = name.clone();
                         spawned.base_name = name.clone();
@@ -1740,31 +2008,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
         let Some(script) = script_opt else {
             continue;
         };
-        let mut pv = ScriptPlayerView {
-            name: String::new(),
-            team: Default::default(),
-            world: fire.world_id,
-            x: 0,
-            y: 0,
-            stats: CharacterStats::new_wood(&world.player_tables),
-        };
-        let world_snap = build_lua_world_snapshot(world, "");
-        let outcome = {
-            let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
-            let root = world.root.lock().expect("root");
-            crate::lua_vm::run_script_with_arg(
-                &root,
-                &world.player_tables,
-                &world.loaded_worlds,
-                &script,
-                "OnTimer",
-                0,
-                &mut pv,
-            )
-        };
-        if let Ok(outcome) = outcome {
-            apply_mission_and_npc_ops(world, "", &outcome, now);
-        }
+        run_mission_script_hook(world, fire.world_id, &script, "OnTimer", now, 0);
     }
 }
 
@@ -3230,6 +3474,12 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
         }
     }
     drop(accounts);
+    if a_dead {
+        run_player_death_script(world, attacker_name, &target_key, now);
+    }
+    for acct in &dead {
+        run_player_death_script(world, acct, attacker_name, now);
+    }
     if a_dead || !dead.is_empty() {
         for acct in dead.iter().map(|a| a.as_str()).chain([attacker_name, target_key.as_str()]) {
             save_account_snapshot(world, acct);
@@ -3653,12 +3903,27 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
 
                 let has_safe_zone = world.safe_zones.contains_key(&role.world);
+                let cleared_static = world
+                    .cleared_trap_worlds
+                    .lock()
+                    .expect("cleared_trap_worlds")
+                    .contains(&role.world);
+                let dyn_traps = world.dynamic_traps.lock().expect("dynamic_traps");
+                let lookup_trap = |w: i32, gx: i32, gy: i32| -> Option<u32> {
+                    if let Some(&tid) = dyn_traps.get(&(w, gx, gy)) {
+                        return Some(tid);
+                    }
+                    if !cleared_static {
+                        return world.traps.get(&(w, gx, gy)).copied();
+                    }
+                    None
+                };
                 let steps = ((x - old_x).abs().max((y - old_y).abs()) / 16).max(1);
                 let mut hit_trap: Option<u32> = None;
                 for i in 0..=steps {
                     let sx = old_x + (x - old_x) * i / steps;
                     let sy = old_y + (y - old_y) * i / steps;
-                    if let Some(&tid) = world.traps.get(&(role.world, sx.div_euclid(32), sy.div_euclid(32))) {
+                    if let Some(tid) = lookup_trap(role.world, sx.div_euclid(32), sy.div_euclid(32)) {
                         if has_safe_zone && world.toggle_gate_tids.contains(&tid) {
                             continue;
                         }
@@ -3677,7 +3942,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     ] {
                         let nx = gx + dx;
                         let ny = gy + dy;
-                        let Some(&tid) = world.traps.get(&(role.world, nx, ny)) else {
+                        let Some(tid) = lookup_trap(role.world, nx, ny) else {
                             continue;
                         };
                         if has_safe_zone && world.toggle_gate_tids.contains(&tid) {
@@ -3694,10 +3959,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
+                drop(dyn_traps);
                 let vpath = if let Some(tid) = hit_trap {
                     if tid != role.last_trap_id {
                         role.last_trap_id = tid;
-                        world.trap_scripts.get(&tid).cloned()
+                        world
+                            .dynamic_trap_scripts
+                            .lock()
+                            .expect("dynamic_trap_scripts")
+                            .get(&tid)
+                            .cloned()
+                            .or_else(|| world.trap_scripts.get(&tid).cloned())
                     } else {
                         None
                     }

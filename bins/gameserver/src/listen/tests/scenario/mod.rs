@@ -168,6 +168,9 @@ impl ScenarioWorld {
                 obstacles.insert((world_id, rx + dx, ry + dy), Box::new([0u8; 512]));
             }
         }
+        let map_info_files = crate::battle::load_map_info_files(&root);
+        let mut root = root;
+        let mission_mgr = crate::mission::MissionManager::load(&mut root);
         let world = World {
             accounts: Default::default(),
             spawn_world: world_id,
@@ -201,7 +204,12 @@ impl ScenarioWorld {
             next_uid: AtomicU32::new(1),
             obstacles: obstacles.into(),
             teams: Default::default(),
-            missions: Default::default(),
+            missions: Mutex::new(mission_mgr),
+            battles: Default::default(),
+            map_info_files,
+            dynamic_traps: Default::default(),
+            dynamic_trap_scripts: Default::default(),
+            cleared_trap_worlds: Default::default(),
             npc_script_params: Default::default(),
             projectiles: Default::default(),
             missiles: Default::default(),
