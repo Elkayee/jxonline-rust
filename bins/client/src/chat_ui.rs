@@ -9,7 +9,7 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{text_columns, BitmapText};
+use crate::bitmap_font::{text_columns, BitmapText, UiFont};
 use crate::chat_emotes::{
     load_quick_phrases, ChatEmoteCatalog, ChatLine, ChatSegment, FacePickerConfig,
     QUICK_PHRASE_COUNT, SHXT_EMOTE_COUNT,
@@ -21,7 +21,7 @@ use crate::ui::{load_spr_frames, Ini, Rect4, H};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
-const FONT: u32 = 12;
+const FONT: u32 = UiFont::XS;
 const LINE_H: f32 = 13.0;
 const CHAR_W: f32 = 6.0;
 /// Visual size of an inline emote icon (`16 px` + `1 px` margin each side = `18 px` = `3 * CHAR_W`).
@@ -38,7 +38,32 @@ const HEIGHT_MAX: f32 = ROWS_MAX as f32 * LINE_H;
 const LINES_MAX: usize = 120;
 /// `MaxLen` of `InputEdit`
 const DRAFT_MAX: usize = 80;
-const MENU_ROW: Vec2 = Vec2::new(110.0, 22.0);
+const MENU_ROW: Vec2 = Vec2::new(134.0, 22.0);
+const CHECK_BTN_SIZE: f32 = 16.0;
+const TAB_H: f32 = 14.0;
+/// Authentic SHXT 2006 `[ChatTab]` bar from `tieu_tuc_tap_hop_dien_ban_ta.ini`.
+const CHAT_TABS: [(&str, f32); 5] = [
+    ("Tất cả", 46.0),
+    ("Mật", 32.0),
+    ("Phòng tán gẫu", 88.0),
+    ("Bang phái", 64.0),
+    ("Khác", 38.0),
+];
+const TAB_COLOR_ACTIVE: Color = Color::srgb_u8(230, 220, 53);   // SpecialColor
+const TAB_COLOR_INACTIVE: Color = Color::srgb_u8(50, 220, 173); // Color
+const TAB_COLOR_OVER: Color = Color::srgb_u8(255, 255, 255);    // OverColor
+const TAB_BG: Color = Color::srgba(0.0, 0.0, 0.0, 0.45);
+
+fn tab_matches_channel(tab: usize, channel: usize) -> bool {
+    match tab {
+        0 => true,                               // Tất cả
+        1 => channel == 4,                       // Mật
+        2 => false,                              // Phòng tán gẫu
+        3 => channel == 5,                       // Bang phái
+        4 => matches!(channel, 0 | 1 | 2 | 3),   // Khác (Thế giới, Gần, Tổ đội, Phái)
+        _ => true,
+    }
+}
 const SHADE: Color = Color::srgba(0.0, 0.0, 0.0, 0.55);
 const DIM: Color = Color::srgb(0.5, 0.5, 0.5);
 
@@ -61,20 +86,44 @@ pub struct Channel {
     label: &'static str,
     /// The label on the button, at most five characters.
     short: &'static str,
-    /// Section of `消息集合面板_左.ini` with the colours.
+    /// Section of `tieu_tuc_tap_hop_dien_ban_ta.ini` with the colours.
     ini: &'static str,
     icon: &'static str,
     /// The server refuses the other ones.
     open: bool,
 }
 
-pub const CHANNELS: [Channel; 5] = [
-    Channel { key: "all", label: "Thế giới", short: "Chung", ini: "CH_WORLD", icon: "世界", open: true },
-    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "队伍", open: true },
-    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "门派", open: true },
-    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_NEARBY", icon: "密人", open: false },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "城市", open: false },
+pub const CHANNELS: [Channel; 6] = [
+    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", icon: "the_gioi", open: true },
+    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", icon: "phu_can", open: true },
+    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "doi_ngu", open: true },
+    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "mon_phai", open: true },
+    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", icon: "mat_nhan", open: true },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "thanh_thi", open: false },
 ];
+
+/// Color tone for private (`whisper`) lines in `[MSNRoom]` (`KUiMsgCentrePad::MSNMessageArrival`,
+/// `0x4363b0..0x436488` in `game_y_unpacked.exe`):
+/// - `SelfSent`: outgoing whisper (`TextColorSelf` yellow `(255,226,168)`, border `(204,88,0)`).
+/// - `FriendRecv`: incoming whisper from a friend (`TextColorFriend` pink `(255,202,255)`, border `(167,0,146)`).
+/// - `StrangerRecv`: incoming whisper from a non-friend (`TextColorUnknown` magenta-pink `(252,151,255)`, border `(80,17,117)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhisperTone {
+    #[default]
+    None,
+    SelfSent,
+    FriendRecv,
+    StrangerRecv,
+}
+
+/// One wrapped row of player chat with optional clickable sender name for quick `/<name> ` whisper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChatRow {
+    sender: Option<String>,
+    prefix_cols: usize,
+    whisper_tone: WhisperTone,
+    line: ChatLine,
+}
 
 /// Lines of one list, the newest last.
 struct Log<T> {
@@ -92,9 +141,14 @@ impl<T> Default for Log<T> {
 impl<T> Log<T> {
     /// A reader who scrolled up keeps the lines they look at.
     fn push_lines(&mut self, channel: usize, lines: impl IntoIterator<Item = T>) {
+        self.push_lines_filtered(channel, lines, true);
+    }
+
+    /// Like [`Self::push_lines`], only shifting `back` when the pushed channel is visible in the current tab.
+    fn push_lines_filtered(&mut self, channel: usize, lines: impl IntoIterator<Item = T>, visible: bool) {
         for line in lines {
             self.lines.push_back((channel, line));
-            if self.back > 0 {
+            if visible && self.back > 0 {
                 self.back += 1;
             }
         }
@@ -112,6 +166,7 @@ impl<T> Log<T> {
         self.max_top(rows).saturating_sub(self.back)
     }
 
+    #[cfg(test)]
     fn set_top(&mut self, top: usize, rows: usize) {
         self.back = self.max_top(rows).saturating_sub(top);
     }
@@ -124,6 +179,37 @@ impl<T> Log<T> {
     fn row(&self, row: usize, rows: usize) -> Option<&(usize, T)> {
         let empty = rows.saturating_sub(self.lines.len());
         self.lines.get(self.top(rows) + row.checked_sub(empty)?)
+    }
+
+    fn filtered_len(&self, pred: impl Fn(usize) -> bool) -> usize {
+        self.lines.iter().filter(|(ch, _)| pred(*ch)).count()
+    }
+
+    fn max_top_filtered(&self, rows: usize, pred: impl Fn(usize) -> bool) -> usize {
+        self.filtered_len(pred).saturating_sub(rows)
+    }
+
+    fn top_filtered(&self, rows: usize, pred: impl Fn(usize) -> bool) -> usize {
+        let max_t = self.max_top_filtered(rows, pred);
+        max_t.saturating_sub(self.back.min(max_t))
+    }
+
+    fn set_top_filtered(&mut self, top: usize, rows: usize, pred: impl Fn(usize) -> bool) {
+        let max_t = self.max_top_filtered(rows, pred);
+        self.back = max_t.saturating_sub(top.min(max_t));
+    }
+
+    fn scroll_filtered(&mut self, up: i32, rows: usize, pred: impl Fn(usize) -> bool) {
+        let max_t = self.max_top_filtered(rows, pred);
+        let cur = self.back.min(max_t);
+        self.back = cur.saturating_add_signed(up as isize).min(max_t);
+    }
+
+    fn row_filtered(&self, row: usize, rows: usize, pred: impl Fn(usize) -> bool) -> Option<&(usize, T)> {
+        let total = self.filtered_len(&pred);
+        let empty = rows.saturating_sub(total);
+        let idx = self.top_filtered(rows, &pred) + row.checked_sub(empty)?;
+        self.lines.iter().filter(|(ch, _)| pred(*ch)).nth(idx)
     }
 }
 
@@ -146,13 +232,21 @@ enum Drag {
 pub struct ChatState {
     pub typing: bool,
     pub draft: String,
+    /// Last message sent, restored if the server rejects it for cooldown.
+    last_sent_draft: String,
+    /// Active recipient when the `whisper` channel is selected without a leading `/<name>`.
+    whisper_target: String,
     channel: usize,
+    /// Active `[ChatTab]` index (`0`=Tất cả, `1`=Mật, `2`=Phòng tán gẫu, `3`=Bang phái, `4`=Khác).
+    active_tab: usize,
+    /// Whether each channel in `CHANNELS` is enabled for receiving (`CheckOnImage`/`CheckOffImage`).
+    enabled_channels: [bool; CHANNELS.len()],
     menu: bool,
     face_picker: bool,
     face_expanded: bool,
     emotes: ChatEmoteCatalog,
     emotes_synced: bool,
-    chat: Log<ChatLine>,
+    chat: Log<ChatRow>,
     system: Log<RichLine>,
     system_open: bool,
     shade: bool,
@@ -167,7 +261,11 @@ impl Default for ChatState {
         let mut state = Self {
             typing: false,
             draft: String::new(),
+            last_sent_draft: String::new(),
+            whisper_target: String::new(),
             channel: 0,
+            active_tab: 0,
+            enabled_channels: [true; CHANNELS.len()],
             menu: false,
             face_picker: false,
             face_expanded: false,
@@ -182,7 +280,6 @@ impl Default for ChatState {
             drag: None,
         };
         state.push_sys("Chào mừng đến với Võ Lâm Truyền Kỳ!");
-        state.push_sys("Enter: Chat, Alt+0..9: Câu nhanh, H: Lên ngựa, G: Bản đồ, I: Hành trang, 1-9: Uống thuốc");
         state
     }
 }
@@ -234,13 +331,102 @@ impl ChatState {
         true
     }
 
+    /// Authentic SHXT 2006 `KUiPlayerBar::InputNameMsg` (`0x417960` in `game_y_unpacked.exe`):
+    /// prefills `/<target> ` into the chat input box (replacing any existing `/<old> ` prefix while
+    /// preserving the trailing draft text) and focuses the input.
+    pub fn prefill_whisper(&mut self, target_name: &str) {
+        let target = target_name.trim().trim_start_matches("->").trim();
+        if target.is_empty() {
+            return;
+        }
+        let target_tok = target.replace(' ', "_");
+        let existing_body = if let Some(rest) = self.draft.strip_prefix('/') {
+            rest.split_once(' ').map(|(_, tail)| tail).unwrap_or("")
+        } else {
+            self.draft.as_str()
+        };
+        let next = if existing_body.is_empty() {
+            format!("/{target_tok} ")
+        } else {
+            format!("/{target_tok} {existing_body}")
+        };
+        self.draft = next.chars().take(DRAFT_MAX).collect();
+        self.whisper_target = target_tok;
+        self.typing = true;
+    }
+
+    pub fn clear_last_draft(&mut self) {
+        self.last_sent_draft.clear();
+    }
+
+    /// Checks whether the currently selected channel is enabled for receiving; if not, warns the player.
+    fn ensure_channel_enabled(&mut self) -> bool {
+        if !self.enabled_channels[self.channel] {
+            self.push_sys(format!("Bạn đang tắt nhận kênh {}!", CHANNELS[self.channel].label));
+            return false;
+        }
+        true
+    }
+
+    /// Restores the last submitted chat message when rejected by a server cooldown.
+    pub fn restore_last_draft(&mut self) {
+        let bare_whisper = !self.whisper_target.is_empty()
+            && self.draft == format!("/{} ", self.whisper_target);
+        if (self.draft.is_empty() || bare_whisper) && !self.last_sent_draft.is_empty() {
+            self.draft = std::mem::take(&mut self.last_sent_draft);
+            self.typing = true;
+        }
+    }
+
     /// What a player said. Colour tags in their text do nothing; SHXT emote shortcuts become icons.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
+        self.push_with_friend(key, sender, body, false);
+    }
+
+    /// Like [`Self::push`], additionally tagging incoming whispers with whether `sender` is a friend
+    /// so `[MSNRoom]` applies authentic SHXT 2006 colors (`SelfSent` yellow, `FriendRecv` / `StrangerRecv` pink).
+    pub fn push_with_friend(&mut self, key: &str, sender: &str, body: &str, is_friend: bool) {
+        let key = if key == "all" { "world" } else { key };
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
-        let tag = if channel == 0 { String::new() } else { format!("[{}] ", CHANNELS[channel].label) };
-        let prefix = format!("{tag}{sender}: ");
+        if !self.enabled_channels[channel] {
+            return;
+        }
+        let tag = format!("[{}] ", CHANNELS[channel].label);
+        let (prefix, click_sender, whisper_tone) = if channel == 4 {
+            if let Some(peer) = sender.strip_prefix("->") {
+                let peer_disp = peer.replace('_', " ");
+                (
+                    format!("{tag}Gửi tới {peer_disp}: "),
+                    (!peer.is_empty()).then(|| peer.to_string()),
+                    WhisperTone::SelfSent,
+                )
+            } else {
+                let disp = sender.replace('_', " ");
+                let tone = if is_friend {
+                    WhisperTone::FriendRecv
+                } else {
+                    WhisperTone::StrangerRecv
+                };
+                (format!("{tag}{disp}: "), (!sender.is_empty()).then(|| sender.to_string()), tone)
+            }
+        } else {
+            let disp = sender.replace('_', " ");
+            (format!("{tag}{disp}: "), (!sender.is_empty()).then(|| sender.to_string()), WhisperTone::None)
+        };
+        let prefix_cols = text_columns(&prefix);
         let lines = self.emotes.wrap_player_message(&prefix, body, LIST_COLUMNS);
-        self.chat.push_lines(channel, lines);
+        let rows: Vec<ChatRow> = lines
+            .into_iter()
+            .enumerate()
+            .map(|(idx, line)| ChatRow {
+                sender: (idx == 0).then(|| click_sender.clone()).flatten(),
+                prefix_cols: if idx == 0 { prefix_cols } else { 0 },
+                whisper_tone,
+                line,
+            })
+            .collect();
+        let visible = tab_matches_channel(self.active_tab, channel);
+        self.chat.push_lines_filtered(channel, rows, visible);
     }
 
     pub fn push_sys(&mut self, msg: impl AsRef<str>) {
@@ -268,7 +454,7 @@ impl ChatState {
     }
 }
 
-/// `消息集合面板_左.ini`, `Ui/ui3/表情符号选择窗口.ini`, `Ui/autoexec.lua`, and the input row of
+/// `tieu_tuc_tap_hop_dien_ban_ta.ini`, `Ui/ui3/bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini`, `Ui/autoexec.lua`, and the input row of
 /// `UiPlayerBar.ini`, for a window of 800×600.
 #[derive(Resource, Clone)]
 pub struct ChatLayout {
@@ -294,6 +480,11 @@ pub struct ChatLayout {
     input_color: Color,
     focus_color: Color,
     channel_colors: Vec<(Color, Color)>,
+    /// Authentic SHXT 2006 `[MSNRoom]` colors from `tieu_tuc_tap_hop_dien_ban_ta.ini` (`0x4363b0..0x436488`):
+    /// self-sent (yellow), incoming friend (pink), incoming stranger (magenta-pink).
+    msn_self_color: (Color, Color),
+    msn_friend_color: (Color, Color),
+    msn_unknown_color: (Color, Color),
     picker: FacePickerConfig,
     emotes: ChatEmoteCatalog,
     emote_frames: Vec<Vec<Handle<Image>>>,
@@ -313,14 +504,15 @@ impl ChatLayout {
     }
 
     fn load_geometry(files: &Files) -> Self {
-        let pad = Ini::load(files, "消息集合面板_左");
+        let pad = Ini::load(files, "tieu_tuc_tap_hop_dien_ban_ta");
         let bar = Ini::load(files, "UiPlayerBar");
         let mut main = pad.rect("Main");
         let mut system = pad.rect("SysRoom");
         let input = bar.rect("InputEdit");
         // The ini puts the system messages over the input row. Both lists go up to clear it.
+        // Lift the chat room an extra `TAB_H` to leave room for the `[ChatTab]` bar above `SysRoom`.
         let up = (system.y + system.h - (input.y - 3.0)).max(0.0);
-        main.y -= up;
+        main.y -= up + TAB_H;
         system.y -= up;
         let scroll = pad.rect("ChatRoom_Scroll");
         let room = pad.rect("ChatRoom");
@@ -328,6 +520,30 @@ impl ChatLayout {
         if face_btn.w <= 0.0 || face_btn.h <= 0.0 {
             face_btn = Rect4 { x: 281.0, y: 520.0, w: 20.0, h: 20.0 };
         }
+        let msn_color = |key: &str, border_key: &str, fb_fg: Color, fb_bg: Color| -> (Color, Color) {
+            let sec = pad.find("MSNRoom");
+            let fg = sec.and_then(|s| s.color(key)).unwrap_or(fb_fg);
+            let bg = sec.and_then(|s| s.color(border_key)).unwrap_or(fb_bg);
+            (fg, bg)
+        };
+        let msn_self_color = msn_color(
+            "TextColorSelf",
+            "TextBorderColorSelf",
+            Color::srgb_u8(255, 226, 168),
+            Color::srgb_u8(204, 88, 0),
+        );
+        let msn_friend_color = msn_color(
+            "TextColorFriend",
+            "TextBorderColorFriend",
+            Color::srgb_u8(255, 202, 255),
+            Color::srgb_u8(167, 0, 146),
+        );
+        let msn_unknown_color = msn_color(
+            "TextColorUnknown",
+            "TextBorderColorUnknown",
+            Color::srgb_u8(252, 151, 255),
+            Color::srgb_u8(80, 17, 117),
+        );
         Self {
             main,
             list: Rect4 { x: room.x, ..pad.rect("ChatRoom_List") },
@@ -351,12 +567,34 @@ impl ChatLayout {
             focus_color: bar.color("InputEdit", "FocusBKColor").with_alpha(0.7),
             channel_colors: CHANNELS
                 .iter()
-                .map(|c| (pad.color(c.ini, "TextColor"), pad.color(c.ini, "TextBorderColor")))
+                .map(|c| {
+                    if c.key == "whisper" {
+                        msn_friend_color
+                    } else {
+                        (pad.color(c.ini, "TextColor"), pad.color(c.ini, "TextBorderColor"))
+                    }
+                })
                 .collect(),
+            msn_self_color,
+            msn_friend_color,
+            msn_unknown_color,
             picker: FacePickerConfig::load(files),
             emotes: ChatEmoteCatalog::load(files),
             emote_frames: Vec::new(),
             phrases: load_quick_phrases(files),
+        }
+    }
+
+    fn row_colors(&self, channel: usize, tone: WhisperTone) -> (Color, Color) {
+        match tone {
+            WhisperTone::SelfSent => self.msn_self_color,
+            WhisperTone::FriendRecv => self.msn_friend_color,
+            WhisperTone::StrangerRecv => self.msn_unknown_color,
+            WhisperTone::None => self
+                .channel_colors
+                .get(channel)
+                .copied()
+                .unwrap_or((Color::WHITE, Color::BLACK)),
         }
     }
 
@@ -418,6 +656,7 @@ impl ChatLayout {
 
         Parts {
             list: Rect4 { h: state.height, ..at(self.list, top) },
+            tab_bar: Rect4 { x: self.list.x + low.x, y: self.list.y + low.y + self.list.h, w: self.list.w, h: TAB_H },
             size_btn: at(self.size_btn, top),
             shade_btn: at(self.shade_btn, low),
             move_btn: at(self.move_btn, low),
@@ -471,6 +710,7 @@ impl ChatLayout {
 struct Parts {
     top: Vec2,
     list: Rect4,
+    tab_bar: Rect4,
     size_btn: Rect4,
     shade_btn: Rect4,
     move_btn: Rect4,
@@ -497,6 +737,17 @@ struct Parts {
 }
 
 impl Parts {
+    fn tab_rect(&self, i: usize) -> Rect4 {
+        let mut x = self.tab_bar.x + 2.0;
+        for (idx, &(_, w)) in CHAT_TABS.iter().enumerate() {
+            if idx == i {
+                return Rect4 { x, y: self.tab_bar.y, w, h: self.tab_bar.h };
+            }
+            x += w + 2.0;
+        }
+        self.tab_bar
+    }
+
     fn menu_row(&self, i: usize) -> Rect4 {
         Rect4 { y: self.menu.y + i as f32 * MENU_ROW.y, h: MENU_ROW.y, ..self.menu }
     }
@@ -559,6 +810,9 @@ pub enum ChatPart {
     MenuRow(usize),
     MenuIcon(usize),
     MenuLabel(usize),
+    MenuCheck(usize),
+    TabBar,
+    Tab(usize),
     FacePicker,
     FaceCell(usize),
     FaceIcon(usize),
@@ -574,7 +828,7 @@ pub struct ChatFrames(Vec<Handle<Image>>);
 /// Tracks what `ChatPart::Line(i)` currently displays so children are only rebuilt on change.
 #[derive(Component, Default)]
 pub struct ChatLineView {
-    shown: Option<(usize, ChatLine)>,
+    shown: Option<(usize, ChatRow)>,
 }
 
 /// Dynamically spawned inline emote icon inside a chat line (animated in `sync_chat_ui`).
@@ -588,11 +842,12 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
     for part in [ChatPart::List, ChatPart::SystemList] {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(0), part));
     }
-    for part in [ChatPart::Handles, ChatPart::SystemHandles, ChatPart::InputRow, ChatPart::Menu] {
+    for part in [ChatPart::Handles, ChatPart::SystemHandles, ChatPart::TabBar, ChatPart::InputRow, ChatPart::Menu] {
         // Only these take the pointer: a click on a message goes to the game world.
         let above = if part == ChatPart::Menu { 30 } else { 0 };
         let back = match part {
             ChatPart::InputRow => Color::srgba(0.0, 0.0, 0.0, 0.45),
+            ChatPart::TabBar => TAB_BG,
             // `MenuBkColor`
             ChatPart::Menu => Color::srgb_u8(32, 32, 32),
             _ => Color::NONE,
@@ -605,7 +860,7 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
             part,
         ));
     }
-    // Emote picker popup surface (`Ui/ui3/表情符号选择窗口.ini`).
+    // Emote picker popup surface (`Ui/ui3/bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini`).
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -654,28 +909,48 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
         ));
     };
     for (part, name) in [
-        (ChatPart::Bar, "聊天条中部改"),
-        (ChatPart::Size, "聊天条底部改"),
-        (ChatPart::Shade, "聊天条阴影按钮"),
-        (ChatPart::Move, "聊天条顶部改"),
-        (ChatPart::SystemUp, "提示信息窗－上"),
-        (ChatPart::SystemDown, "提示信息窗－下"),
-        (ChatPart::SystemOpen, "提示信息窗－开关"),
+        (ChatPart::Bar, "lieu_thien_dieu_trung_bo_cai"),
+        (ChatPart::Size, "lieu_thien_dieu_de_bo_cai"),
+        (ChatPart::Shade, "lieu_thien_dieu_am_anh_nut"),
+        (ChatPart::Move, "lieu_thien_dieu_dinh_bo_cai"),
+        (ChatPart::SystemUp, "de_thi_tin_tuc_song-thuong"),
+        (ChatPart::SystemDown, "de_thi_tin_tuc_song-ha"),
+        (ChatPart::SystemOpen, "de_thi_tin_tuc_song-khai_quan"),
     ] {
-        art(part, format!(r"\Spr\Ui3\聊天条\{name}.spr"), if part == ChatPart::Bar { 1 } else { 2 });
+        art(part, format!(r"\Spr\Ui3\lieu_thien_dieu\{name}.spr"), if part == ChatPart::Bar { 1 } else { 2 });
     }
-    art(ChatPart::Thumb, r"\Spr\Ui3\好友qq\通用拖动条.spr".into(), 3);
-    art(ChatPart::Face, r"\Spr\Ui3\表情\01.spr".into(), 1);
-    art(ChatPart::Send, r"\Spr\Ui3\主界面\主界面按钮-聊天发送.spr".into(), 1);
+    art(ChatPart::Thumb, r"\Spr\Ui3\hao_huu_qq\thong_dung_tha_dong_dieu.spr".into(), 3);
+    art(ChatPart::Face, r"\Spr\Ui3\bieu_tinh\01.spr".into(), 1);
+    art(ChatPart::Send, r"\Spr\Ui3\chu_gioi_dien\chu_gioi_dien_nut-lieu_thien_phat_tong.spr".into(), 1);
     for (i, channel) in CHANNELS.iter().enumerate() {
-        let path = format!(r"\Spr\Ui3\主界面\主界面按钮-{}频道选择.spr", channel.icon);
+        let path = format!(r"\Spr\Ui3\chu_gioi_dien\chu_gioi_dien_nut-{}_tan_dao_tuyen_trach.spr", channel.icon);
         art(ChatPart::MenuIcon(i), path, 32);
     }
     art(ChatPart::FaceMore, layout.picker.more_img.clone(), 32);
     art(ChatPart::FaceLess, layout.picker.less_img.clone(), 32);
+    for i in 0..CHAT_TABS.len() {
+        commands.spawn((node(), BitmapText::default(), BackgroundColor(Color::NONE), z(2), ChatPart::Tab(i)));
+    }
     for i in 0..=CHANNELS.len() {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::MenuRow(i)));
         commands.spawn((node(), BitmapText::default(), z(32), ChatPart::MenuLabel(i)));
+    }
+    let check_on = load_spr_frames(files, images, r"\Spr\Ui3\chu_gioi_dien\tan_dao_khai_du_quan_a.spr")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let check_off = load_spr_frames(files, images, r"\Spr\Ui3\chu_gioi_dien\tan_dao_khai_du_quan_b.spr")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    for i in 0..CHANNELS.len() {
+        commands.spawn((
+            node(),
+            ImageNode { image: check_on.clone(), ..default() },
+            ChatFrames(vec![check_on.clone(), check_off.clone()]),
+            z(32),
+            ChatPart::MenuCheck(i),
+        ));
     }
     let emote_count = layout.emotes.len().min(SHXT_EMOTE_COUNT);
     for i in 0..emote_count {
@@ -704,94 +979,113 @@ fn quick_phrase_command(chat: &ChatState, phrases: &[String; QUICK_PHRASE_COUNT]
     if phrase.is_empty() {
         return None;
     }
-    Some(format!("say {} {phrase}", CHANNELS[chat.channel].key))
+    let ch = CHANNELS[chat.channel].key;
+    if ch == "whisper" {
+        if chat.whisper_target.is_empty() {
+            return None;
+        }
+        return Some(format!("say whisper {} {phrase}", chat.whisper_target));
+    }
+    Some(format!("say {ch} {phrase}"))
 }
 
-/// Sends the draft, or runs it when it starts with `/`.
-fn submit(
-    chat: &mut ChatState,
-    net: &Net,
-    remote: &crate::RemotePlayers,
-    inv: &crate::inv_ui::InventoryState,
-) {
-    let msg = std::mem::take(&mut chat.draft).trim().to_string();
+/// Sends the draft using the active channel or authentic SHXT `/<name> <msg>` whisper syntax.
+fn submit(chat: &mut ChatState, net: &Net) {
+    submit_with_tx(chat, &net.tx);
+}
+
+/// Parses an authentic SHXT 2006 `/<target> <message>` whisper command (`KUiPlayerBar` `0x416571`).
+pub fn parse_whisper_slash(input: &str) -> Option<(String, String)> {
+    let rest = input.trim().strip_prefix('/')?;
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let target = parts.next()?.trim();
+    let body = parts.next()?.trim();
+    if target.is_empty() || body.is_empty() {
+        return None;
+    }
+    Some((target.to_string(), body.to_string()))
+}
+
+fn submit_with_tx(chat: &mut ChatState, tx: &std::sync::mpsc::Sender<String>) {
+    let msg = chat.draft.trim().to_string();
     chat.typing = false;
     chat.face_picker = false;
-    chat.chat.back = 0;
     if msg.is_empty() {
+        chat.draft.clear();
         return;
     }
-    let Some(rest) = msg.strip_prefix('/') else {
-        let _ = net.tx.send(format!("say {} {msg}", CHANNELS[chat.channel].key));
+    if msg.starts_with('/') {
+        let Some((target, body)) = parse_whisper_slash(&msg) else {
+            let target_only = msg.trim_start_matches('/').trim();
+            if target_only.is_empty() {
+                chat.push_sys("Dùng: /<tên nhân vật> <nội dung> để gửi mật ngữ.");
+            } else {
+                chat.draft = format!("/{target_only} ");
+            }
+            return;
+        };
+        if !chat.enabled_channels[4] {
+            chat.push_sys("Bạn đang tắt nhận kênh Mật!");
+            return;
+        }
+        // Authentic SHXT 2006 `KUiPlayerBar` (`0x416898..0x4168a2`):
+        // clear only the message body and keep `/<target> ` ready for the next line.
+        chat.draft = format!("/{target} ");
+        chat.chat.back = 0;
+        chat.whisper_target = target.clone();
+        chat.last_sent_draft = msg;
+        let _ = tx.send(format!("say whisper {target} {body}"));
         return;
-    };
-    let mut it = rest.split_whitespace();
-    let cmd = it.next().unwrap_or("").to_ascii_lowercase();
-    let target_name = rest.split_once(' ').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
-    match cmd.as_str() {
-        "giup" | "help" => {
-            chat.push_sys("Lệnh: /gd [tên] mở giao dịch · /tui xem túi đồ · /dua [uid] [sl] đưa đồ · /lay [uid] lấy lại · /tien [số] đưa tiền · /khoa khóa · /nhan đồng ý · /tu từ chối · /huy hủy");
-        }
-        "tui" => {
-            if inv.bag.is_empty() {
-                chat.push_sys("Hành trang trống.");
-            } else {
-                for it in inv.bag.iter().take(20) {
-                    chat.push_sys(format!("[{}] {} x{}", it.uid, it.name, it.count));
-                }
-            }
-        }
-        "gd" => {
-            let found = if let Ok(id) = target_name.parse::<u32>() {
-                Some((id, target_name.clone()))
-            } else {
-                remote.names.iter()
-                    .find(|(_, n)| n.eq_ignore_ascii_case(&target_name))
-                    .map(|(id, n)| (*id, n.clone()))
-            };
-            match found {
-                Some((id, name)) => {
-                    let _ = net.tx.send(format!("trade {id}"));
-                    chat.push_sys(format!("Đã gửi lời mời giao dịch tới [{name}]."));
-                }
-                None => chat.push_sys("Không thấy người chơi đó quanh đây. Hãy lại gần và thử lại."),
-            }
-        }
-        "nhan" => { let _ = net.tx.send("trade_accept".into()); }
-        "tu" => { let _ = net.tx.send("trade_decline".into()); }
-        "huy" => { let _ = net.tx.send("trade_cancel".into()); }
-        "khoa" => { let _ = net.tx.send("trade_lock".into()); }
-        "tien" => {
-            match it.next().and_then(|v| v.parse::<i32>().ok()) {
-                Some(n) if n >= 0 => { let _ = net.tx.send(format!("trade_cash {n}")); }
-                _ => chat.push_sys("Dùng: /tien [số lượng]"),
-            }
-        }
-        "dua" => {
-            match it.next().and_then(|v| v.parse::<u32>().ok()) {
-                Some(uid) => {
-                    let qty = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).max(1);
-                    let _ = net.tx.send(format!("trade_offer {uid} {qty}"));
-                }
-                None => chat.push_sys("Dùng: /dua [uid] [số lượng]"),
-            }
-        }
-        "lay" => {
-            match it.next().and_then(|v| v.parse::<u32>().ok()) {
-                Some(uid) => { let _ = net.tx.send(format!("trade_remove {uid}")); }
-                None => chat.push_sys("Dùng: /lay [uid]"),
-            }
-        }
-        _ => chat.push_sys("Lệnh không hợp lệ. Gõ /giup để xem hướng dẫn."),
     }
+    if !chat.ensure_channel_enabled() {
+        return;
+    }
+    let ch = CHANNELS[chat.channel].key;
+    if ch == "whisper" {
+        if chat.whisper_target.is_empty() {
+            chat.push_sys("Hãy gõ /<tên nhân vật> <nội dung> hoặc chọn bạn trong Hảo hữu (F6) để mật ngữ.");
+            return;
+        }
+        chat.draft.clear();
+        chat.chat.back = 0;
+        chat.last_sent_draft = msg.clone();
+        let _ = tx.send(format!("say whisper {} {msg}", chat.whisper_target));
+        return;
+    }
+    chat.draft.clear();
+    chat.chat.back = 0;
+    chat.last_sent_draft = msg.clone();
+    let _ = tx.send(format!("say {ch} {msg}"));
 }
 
 fn select_channel(chat: &mut ChatState, i: usize) {
     if CHANNELS[i].open {
         chat.channel = i;
+        if i != 4 && chat.draft.trim_start().starts_with('/') && parse_whisper_slash(&chat.draft).is_none() {
+            chat.draft.clear();
+        }
     } else {
         chat.push_sys(format!("Kênh {} chưa mở!", CHANNELS[i].label));
     }
+}
+
+fn menu_check_rect(row: Rect4) -> Rect4 {
+    Rect4 {
+        x: row.x + row.w - CHECK_BTN_SIZE - 4.0,
+        y: row.y + (row.h - CHECK_BTN_SIZE) * 0.5,
+        w: CHECK_BTN_SIZE,
+        h: CHECK_BTN_SIZE,
+    }
+}
+
+fn toggle_channel_filter(chat: &mut ChatState, i: usize) -> Option<String> {
+    let ch = CHANNELS.get(i)?;
+    if !ch.open {
+        return None;
+    }
+    chat.enabled_channels[i] = !chat.enabled_channels[i];
+    let flag = if chat.enabled_channels[i] { 1 } else { 0 };
+    Some(format!("chat_filter {} {flag}", ch.key))
 }
 
 fn select_menu(chat: &mut ChatState, team: &mut crate::team_ui::TeamState, i: usize) -> Option<&'static str> {
@@ -828,8 +1122,7 @@ pub fn update_chat_ui(
     res: ChatUiRes,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
-    remote: Res<crate::RemotePlayers>,
-    inv: Res<crate::inv_ui::InventoryState>,
+    friend: Res<crate::friend_ui::FriendState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
     let ChatUiRes { layout, metrics, windows, keys } = res;
@@ -854,11 +1147,14 @@ pub fn update_chat_ui(
     let system_rows = (parts.system_list.h / LINE_H) as usize;
     let cursor = ui_pointer.cursor_logical.filter(|_| ui_pointer.active_modal.is_none());
 
+    let tab = chat.active_tab;
+    let in_tab = |ch: usize| tab_matches_channel(tab, ch);
+
     // The wheel works over the messages, where the clicks go to the game world.
     if let Some(p) = cursor.filter(|_| notches != 0.0 && !ui_pointer.covers_chat()) {
         let up = if notches > 0.0 { 1 } else { -1 };
         if parts.list.contains(p) || parts.slider.bar.contains(p) {
-            chat.chat.scroll(up, rows);
+            chat.chat.scroll_filtered(up, rows, in_tab);
         } else if chat.system_open && parts.system_list.contains(p) {
             chat.system.scroll(up, system_rows);
         }
@@ -885,7 +1181,29 @@ pub fn update_chat_ui(
             }
             audio.play_ui(UiSound::OverOutgameBtn);
         } else {
+            let menu_check = (0..CHANNELS.len()).find(|&i| {
+                chat.menu && CHANNELS[i].open && menu_check_rect(parts.menu_row(i)).contains(p)
+            });
+            if let Some(i) = menu_check {
+                if let Some(cmd) = toggle_channel_filter(chat, i) {
+                    let _ = net.tx.send(cmd);
+                }
+                audio.play_ui(UiSound::OverOutgameBtn);
+                ui_pointer.consume_left();
+                return;
+            }
             let menu_row = (0..=CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
+            if menu_row.is_none() {
+                if let Some(i) = (0..CHAT_TABS.len()).find(|&i| parts.tab_rect(i).contains(p)) {
+                    chat.menu = false;
+                    chat.face_picker = false;
+                    chat.active_tab = i;
+                    chat.chat.back = 0;
+                    audio.play_ui(UiSound::OverOutgameBtn);
+                    ui_pointer.consume_left();
+                    return;
+                }
+            }
             let was_menu_open = std::mem::take(&mut chat.menu);
             let was_face_open = std::mem::take(&mut chat.face_picker);
             if let Some(i) = menu_row {
@@ -895,7 +1213,7 @@ pub fn update_chat_ui(
             } else if parts.face.contains(p) {
                 chat.face_picker = !was_face_open;
             } else if parts.send.contains(p) {
-                submit(chat, &net, &remote, &inv);
+                submit(chat, &net);
             } else if parts.input.contains(p) {
                 chat.typing = true;
             } else if parts.size_btn.contains(p) {
@@ -912,8 +1230,8 @@ pub fn update_chat_ui(
                 chat.system.scroll(-1, system_rows);
             } else {
                 match parts.slider.part_at(p) {
-                    Some(SliderPart::Up) => chat.chat.scroll(1, rows),
-                    Some(SliderPart::Down) => chat.chat.scroll(-1, rows),
+                    Some(SliderPart::Up) => chat.chat.scroll_filtered(1, rows, in_tab),
+                    Some(SliderPart::Down) => chat.chat.scroll_filtered(-1, rows, in_tab),
                     Some(SliderPart::Track) => chat.drag = Some(Drag::Scroll),
                     None => {}
                 }
@@ -923,6 +1241,27 @@ pub fn update_chat_ui(
     } else if pressed {
         chat.menu = false;
         chat.face_picker = false;
+        // Clicking a player's name prefix in the chat list prefills `/<name> ` for quick whisper,
+        // while clicks on empty space or message body still pass through to the game world.
+        if let Some(p) = cursor.filter(|_| !ui_pointer.covers_chat() && !ui_pointer.left_consumed) {
+            if parts.list.contains(p) {
+                let row = ((p.y - parts.list.y) / LINE_H).floor() as usize;
+                let clicked_sender = chat
+                    .chat
+                    .row_filtered(row, rows, in_tab)
+                    .filter(|_| row < rows)
+                    .and_then(|(_, r)| {
+                        let name = r.sender.as_ref()?;
+                        let hit_w = (r.prefix_cols as f32) * CHAR_W;
+                        (p.x <= parts.list.x + hit_w).then(|| name.clone())
+                    });
+                if let Some(name) = clicked_sender {
+                    chat.prefill_whisper(&name);
+                    ui_pointer.consume_left();
+                    audio.play_ui(UiSound::OverOutgameBtn);
+                }
+            }
+        }
     }
     if ui_pointer.allows(UiSurfaceKind::Chat) || chat.drag.is_some() {
         ui_pointer.consume_left();
@@ -931,26 +1270,37 @@ pub fn update_chat_ui(
         match drag {
             Drag::Move(grab) => chat.moved = (p - grab).round(),
             Drag::Size(grab) => chat.height = (chat.height + parts.top.y - (p.y - grab)).round(),
-            Drag::Scroll => chat.chat.set_top(parts.slider.top_at(p.y, chat.chat.max_top(rows)), rows),
+            Drag::Scroll => {
+                let top = parts.slider.top_at(p.y, chat.chat.max_top_filtered(rows, in_tab));
+                chat.chat.set_top_filtered(top, rows, in_tab);
+            }
         }
         layout.clamp(chat, win);
     }
 
     // Enter opens the input and Alt+0..9 send quick phrases; skip while another window takes the keyboard.
-    if dialog.open || minimap.blocks_keyboard() || p0.blocks_keyboard() || ui_pointer.active_modal.is_some() {
+    if dialog.open
+        || minimap.blocks_keyboard()
+        || p0.blocks_keyboard()
+        || friend.blocks_keyboard()
+        || ui_pointer.active_modal.is_some()
+    {
         kb.clear();
         return;
     }
     if let Some(idx) = pressed_quick_phrase(&keys) {
         if let Some(cmd) = quick_phrase_command(chat, &layout.phrases, idx) {
-            chat.chat.back = 0;
-            let _ = net.tx.send(cmd);
+            if chat.ensure_channel_enabled() {
+                chat.clear_last_draft();
+                chat.chat.back = 0;
+                let _ = net.tx.send(cmd);
+            }
         }
     }
     let alt_held = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     for ev in kb.read().filter(|ev| ev.state.is_pressed()) {
         match &ev.logical_key {
-            Key::Enter if chat.typing => submit(chat, &net, &remote, &inv),
+            Key::Enter if chat.typing => submit(chat, &net),
             Key::Enter => chat.typing = true,
             Key::Backspace if chat.typing => {
                 chat.draft.pop();
@@ -1015,7 +1365,11 @@ pub fn sync_chat_ui(
                 Some(parts.list)
             }
             ChatPart::Line(i) => {
-                let line = chat.chat.row(i, rows).filter(|_| i < rows && f.in_game);
+                let tab = chat.active_tab;
+                let line = chat
+                    .chat
+                    .row_filtered(i, rows, |ch| tab_matches_channel(tab, ch))
+                    .filter(|_| i < rows && f.in_game);
                 if let Some(mut view) = line_view {
                     if view.shown.as_ref() != line {
                         if let Ok(children) = children_q.get(entity) {
@@ -1024,13 +1378,10 @@ pub fn sync_chat_ui(
                             }
                         }
                         view.shown = line.cloned();
-                        if let Some((channel, chat_line)) = line {
-                            let (body_color, border_color) = layout
-                                .channel_colors
-                                .get(*channel)
-                                .copied()
-                                .unwrap_or((Color::WHITE, Color::BLACK));
-                            for seg in &chat_line.segments {
+                        if let Some((channel, chat_row)) = line {
+                            let (body_color, border_color) =
+                                layout.row_colors(*channel, chat_row.whisper_tone);
+                            for seg in &chat_row.line.segments {
                                 match seg {
                                     ChatSegment::Text(s) => {
                                         commands.spawn((
@@ -1075,11 +1426,18 @@ pub fn sync_chat_ui(
                 let top = parts.size_btn.y + parts.size_btn.h - 1.0;
                 Some(Rect4 { x: parts.size_btn.x, y: top, w: parts.size_btn.w, h: parts.shade_btn.y - top })
             }
-            ChatPart::Thumb => Some(Rect4 {
-                x: parts.slider.bar.x + layout.thumb.x,
-                y: parts.slider.thumb_y(chat.chat.top(rows), chat.chat.max_top(rows)),
-                ..layout.thumb
-            }),
+            ChatPart::Thumb => {
+                let tab = chat.active_tab;
+                let in_tab = |ch: usize| tab_matches_channel(tab, ch);
+                Some(Rect4 {
+                    x: parts.slider.bar.x + layout.thumb.x,
+                    y: parts.slider.thumb_y(
+                        chat.chat.top_filtered(rows, in_tab),
+                        chat.chat.max_top_filtered(rows, in_tab),
+                    ),
+                    ..layout.thumb
+                })
+            }
             ChatPart::Shade => Some(parts.shade_btn),
             ChatPart::Move => Some(parts.move_btn),
             ChatPart::SystemHandles => {
@@ -1150,7 +1508,26 @@ pub fn sync_chat_ui(
                 };
                 text = Some(BitmapText { text: CHANNELS.get(i).map_or("Người gần đó", |c| c.label).into(), size: FONT, color, ..default() });
                 let row = parts.menu_row(i);
-                chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 26.0, h: LINE_H })
+                chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 48.0, h: LINE_H })
+            }
+            ChatPart::TabBar => Some(parts.tab_bar),
+            ChatPart::Tab(i) => {
+                let r = parts.tab_rect(i);
+                let (label, _) = CHAT_TABS[i];
+                let color = if chat.active_tab == i {
+                    TAB_COLOR_ACTIVE
+                } else if cursor.is_some_and(|p| r.contains(p)) {
+                    TAB_COLOR_OVER
+                } else {
+                    TAB_COLOR_INACTIVE
+                };
+                text = Some(BitmapText { text: label.into(), size: FONT, color, ..default() });
+                Some(Rect4 { y: r.y + 1.0, h: LINE_H, ..r })
+            }
+            ChatPart::MenuCheck(i) => {
+                on = !chat.enabled_channels.get(i).copied().unwrap_or(true);
+                (chat.menu && CHANNELS.get(i).is_some_and(|c| c.open))
+                    .then(|| menu_check_rect(parts.menu_row(i)))
             }
             ChatPart::FacePicker => chat.face_picker.then_some(parts.face_picker),
             ChatPart::FaceCell(i) => {
@@ -1265,11 +1642,14 @@ mod tests {
         let (l, state) = (layout(), ChatState::default());
         let p = l.parts(&state, SMALL);
         assert_eq!((p.list.x, p.list.w, p.list.h), (15.0, 280.0, 140.0));
-        assert!(p.list.y + p.list.h <= p.system_list.y + 2.0, "the ini lets them touch by 2 px");
+        assert!(p.list.y + p.list.h <= p.tab_bar.y);
+        assert!(p.tab_bar.y + p.tab_bar.h <= p.system_list.y + 2.0, "the ini lets them touch by 2 px");
         assert!(p.system_list.y + p.system_list.h <= p.send.y);
         // The quick slots of the bar start at 545, and `[Face]` fits between InputEdit and SendBtn.
         assert!(p.send.y + p.send.h <= 545.0 && p.input.x + p.input.w < p.face.x && p.face.x + p.face.w < p.send.x);
-        assert_eq!(l.channel_colors[1].0, Color::srgb_u8(64, 190, 255));
+        assert_eq!(l.channel_colors[0].0, Color::srgb_u8(146, 255, 143)); // CH_WORLD
+        assert_eq!(l.channel_colors[1].0, Color::srgb_u8(255, 255, 255)); // CH_NEARBY
+        assert_eq!(l.channel_colors[2].0, Color::srgb_u8(64, 190, 255));  // CH_TEAM
         // The same distance from the bottom in a larger window.
         assert_eq!(l.parts(&state, Vec2::new(1920.0, 1080.0)).input.y, p.input.y + 480.0);
     }
@@ -1316,9 +1696,27 @@ mod tests {
             l.clamp(&mut state, SMALL);
             let p = l.parts(&state, SMALL);
             assert!(p.size_btn.x >= 0.0 && p.top.y >= 0.0 && p.list.x + p.list.w <= 800.0, "{moved}");
-            // The ini lets the last handle go 4 px over the system messages.
-            assert!(p.move_btn.y + p.move_btn.h <= p.system_up.y + 4.0, "{moved}");
+            // The ini lets the last handle go 4 px over the tab bar.
+            assert!(p.move_btn.y + p.move_btn.h <= p.tab_bar.y + 4.0, "{moved}");
         }
+    }
+
+    #[test]
+    fn chat_tabs_filter_messages_by_group() {
+        let mut state = ChatState::default();
+        state.push("world", "A", "msg_world");
+        state.push("near", "B", "msg_near");
+        state.push("whisper", "C", "msg_whisper");
+        state.push("tong", "D", "msg_tong");
+
+        let count = |tab: usize| {
+            state.chat.filtered_len(|ch| tab_matches_channel(tab, ch))
+        };
+        assert_eq!(count(0), 4); // Tất cả
+        assert_eq!(count(1), 1); // Mật
+        assert_eq!(count(2), 0); // Phòng tán gẫu
+        assert_eq!(count(3), 1); // Bang phái
+        assert_eq!(count(4), 2); // Khác (Thế giới + Gần)
     }
 
     #[test]
@@ -1344,9 +1742,9 @@ mod tests {
     fn players_cannot_colour_their_text_and_closed_channels_cannot_be_selected() {
         let mut state = ChatState::default();
         state.push("team", "A", "<color=red>x");
-        let (channel, line) = state.chat.lines.back().unwrap();
-        assert_eq!((*channel, line.text().as_str()), (1, "[Tổ đội] A: <color=red>x"));
-        assert!(!line.has_emotes());
+        let (channel, row) = state.chat.lines.back().unwrap();
+        assert_eq!((*channel, row.line.text().as_str()), (2, "[Tổ đội] A: <color=red>x"));
+        assert!(!row.line.has_emotes());
         for (i, channel) in CHANNELS.iter().enumerate() {
             state.channel = 0;
             select_channel(&mut state, i);
@@ -1358,11 +1756,142 @@ mod tests {
     fn player_emotes_render_for_sender_and_receiver_without_enabling_colour_tags() {
         let mut state = ChatState::default();
         state.push("all", "NguoiGui", "<color=red>Chào :) :D");
-        let (ch, line) = state.chat.lines.back().unwrap();
+        let (ch, row) = state.chat.lines.back().unwrap();
         assert_eq!(*ch, 0);
-        assert!(line.has_emotes());
-        assert_eq!(line.text(), "NguoiGui: <color=red>Chào  ");
-        assert_eq!(line.emote_indices(), vec![0, 1]);
+        assert!(row.line.has_emotes());
+        assert_eq!(row.line.text(), "[Thế giới] NguoiGui: <color=red>Chào  ");
+        assert_eq!(row.line.emote_indices(), vec![0, 1]);
+    }
+
+    #[test]
+    fn channel_filter_hides_muted_channel_and_draft_restores_on_cooldown() {
+        let mut state = ChatState::default();
+        assert_eq!(toggle_channel_filter(&mut state, 1), Some("chat_filter near 0".into()));
+        let before = state.chat.lines.len();
+        state.push("near", "B", "bi_an");
+        assert_eq!(state.chat.lines.len(), before);
+        assert_eq!(toggle_channel_filter(&mut state, 1), Some("chat_filter near 1".into()));
+        state.push("near", "B", "hien_lai");
+        assert_eq!(state.chat.lines.len(), before + 1);
+        assert_eq!(state.chat.lines.back().unwrap().1.line.text(), "[Gần] B: hien_lai");
+
+        // Whisper channel (4) is now open and filterable; Tong channel (5) remains closed.
+        assert_eq!(toggle_channel_filter(&mut state, 4), Some("chat_filter whisper 0".into()));
+        assert_eq!(toggle_channel_filter(&mut state, 4), Some("chat_filter whisper 1".into()));
+        assert_eq!(toggle_channel_filter(&mut state, 5), None);
+
+        // Cooldown rejection restores draft; clearing after `ok say` prevents stale restores.
+        state.last_sent_draft = "xin chao".into();
+        state.draft.clear();
+        state.restore_last_draft();
+        assert_eq!(state.draft, "xin chao");
+        assert!(state.typing);
+        state.last_sent_draft = "da gui xong".into();
+        state.draft.clear();
+        state.typing = false;
+        state.clear_last_draft();
+        state.restore_last_draft();
+        assert!(state.draft.is_empty());
+        assert!(!state.typing);
+    }
+
+    #[test]
+    fn muted_channel_blocks_submit_and_quick_phrase_and_keeps_draft() {
+        let mut state = ChatState::default();
+        state.enabled_channels[0] = false; // world muted
+        state.draft = "tin chua gui".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        submit_with_tx(&mut state, &tx);
+        assert!(rx.try_recv().is_err(), "submit must not send on muted channel");
+        assert_eq!(state.draft, "tin chua gui", "draft must be preserved when channel is muted");
+        assert!(!state.ensure_channel_enabled(), "quick phrases must also be blocked on muted channel");
+    }
+
+    #[test]
+    fn whisper_slash_syntax_and_prefill_follow_shxt_729() {
+        let mut state = ChatState::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        // `/huy hello huy` must send whisper and retain `/huy ` prefix (`KUiPlayerBar` 0x416898..0x4168a2).
+        state.draft = "/huy hello huy".into();
+        submit_with_tx(&mut state, &tx);
+        assert_eq!(rx.recv().unwrap(), "say whisper huy hello huy");
+        assert_eq!(state.whisper_target, "huy");
+        assert_eq!(state.draft, "/huy ");
+
+        // Cooldown rejection restores full `/huy hello huy` even while `/huy ` prefix is kept.
+        state.restore_last_draft();
+        assert_eq!(state.draft, "/huy hello huy");
+        state.draft = "/huy ".into();
+
+        // Submitting bare `/huy ` closes typing quietly without sending or pushing an error.
+        let sys_before = state.system.lines.len();
+        submit_with_tx(&mut state, &tx);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(state.system.lines.len(), sys_before);
+        assert_eq!(state.draft, "/huy ");
+
+        // Switching to a non-whisper channel clears the bare `/huy ` prefix.
+        select_channel(&mut state, 0);
+        assert!(state.draft.is_empty());
+
+        // Switching to `whisper` channel reuses `whisper_target` for plain messages.
+        select_channel(&mut state, 4);
+        assert_eq!(state.channel, 4);
+        state.draft = "tiep tuc".into();
+        submit_with_tx(&mut state, &tx);
+        assert_eq!(rx.recv().unwrap(), "say whisper huy tiep tuc");
+
+        // `prefill_whisper` (`InputNameMsg` 0x417960) replaces target while preserving message text.
+        state.draft = "/huy dang go do".into();
+        state.prefill_whisper("Bob");
+        assert_eq!(state.draft, "/Bob dang go do");
+        assert!(state.typing);
+
+        // Outgoing & incoming whisper formatting + clickable peer extraction.
+        state.push("whisper", "->Bob", "chao Bob");
+        let (ch_out, row_out) = state.chat.lines.back().unwrap();
+        assert_eq!(*ch_out, 4);
+        assert_eq!(row_out.line.text(), "[Mật] Gửi tới Bob: chao Bob");
+        assert_eq!(row_out.sender.as_deref(), Some("Bob"));
+
+        state.push("whisper", "Alice", "chao lai");
+        let (ch_in, row_in) = state.chat.lines.back().unwrap();
+        assert_eq!(*ch_in, 4);
+        assert_eq!(row_in.line.text(), "[Mật] Alice: chao lai");
+        assert_eq!(row_in.sender.as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn filtered_scroll_clamps_to_active_tab_and_ignores_hidden_tab_pushes() {
+        let mut log: Log<String> = Log::default();
+        let in_tong = |ch: usize| tab_matches_channel(3, ch); // tab 3 = Bang phái (channel 5 = tong)
+        for i in 0..10 {
+            log.push_lines_filtered(0, [format!("world {i}")], false);
+        }
+        for i in 0..4 {
+            log.push_lines_filtered(5, [format!("tong {i}")], true);
+        }
+        assert_eq!(log.filtered_len(in_tong), 4);
+        assert_eq!(log.max_top_filtered(2, in_tab_tong()), 2);
+
+        log.scroll_filtered(10, 2, in_tong);
+        assert_eq!(log.back, 2, "scroll must clamp to filtered max_top");
+        assert_eq!(log.top_filtered(2, in_tong), 0);
+
+        // New message on a hidden channel must NOT shift scroll position in the current tab.
+        log.push_lines_filtered(0, ["world hidden".into()], false);
+        assert_eq!(log.back, 2);
+
+        // New message on the visible channel shifts `back` so the reader stays on the same lines.
+        log.push_lines_filtered(5, ["tong 4".into()], true);
+        assert_eq!(log.back, 3);
+        assert_eq!(log.top_filtered(2, in_tong), 0);
+
+        fn in_tab_tong() -> impl Fn(usize) -> bool {
+            |ch| tab_matches_channel(3, ch)
+        }
     }
 
     #[test]
@@ -1385,7 +1914,7 @@ mod tests {
         assert_eq!(crate::hud_ui::pressed_quick_slot(&keys), None);
 
         let mut state = ChatState::default();
-        select_channel(&mut state, 1); // team
+        select_channel(&mut state, 2); // team
         let phrases = crate::chat_emotes::default_quick_phrases();
         let cmd = quick_phrase_command(&state, &phrases, 5).unwrap();
         assert_eq!(cmd, format!("say team {}", phrases[5]));
@@ -1396,6 +1925,33 @@ mod tests {
         let state = ChatState { draft: "một hai ba".into(), ..default() };
         assert_eq!(state.draft_tail(6), "hai ba");
         assert_eq!(state.draft_tail(50), "một hai ba");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn whisper_msnroom_colors_distinguish_self_yellow_and_peer_pink_754() {
+        let l = layout();
+        // Exact SHXT 2006 `[MSNRoom]` values in `tieu_tuc_tap_hop_dien_ban_ta.ini` (`0x4363b0..0x436488`).
+        assert_eq!(
+            l.row_colors(4, WhisperTone::SelfSent),
+            (Color::srgb_u8(255, 226, 168), Color::srgb_u8(204, 88, 0))
+        );
+        assert_eq!(
+            l.row_colors(4, WhisperTone::FriendRecv),
+            (Color::srgb_u8(255, 202, 255), Color::srgb_u8(167, 0, 146))
+        );
+        assert_eq!(
+            l.row_colors(4, WhisperTone::StrangerRecv),
+            (Color::srgb_u8(252, 151, 255), Color::srgb_u8(80, 17, 117))
+        );
+
+        let mut chat = ChatState::default();
+        chat.push_with_friend("whisper", "->Bob", "Chao Bob", true);
+        chat.push_with_friend("whisper", "Bob", "Chao lai", true);
+        chat.push_with_friend("whisper", "NguoiLa", "Alo", false);
+        assert_eq!(chat.chat.lines[0].1.whisper_tone, WhisperTone::SelfSent);
+        assert_eq!(chat.chat.lines[1].1.whisper_tone, WhisperTone::FriendRecv);
+        assert_eq!(chat.chat.lines[2].1.whisper_tone, WhisperTone::StrangerRecv);
     }
 }
 

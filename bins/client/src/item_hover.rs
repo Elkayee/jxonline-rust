@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::bag_layout::{item_rect, SCALE};
-use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText};
+use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
@@ -28,17 +28,17 @@ use crate::skill_tooltip::{SkillLevelCache, SkillTexts, SkillTipSource};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
 
-const FONT: f32 = 12.0;
-const LINE_H: f32 = FONT + 1.0;
-/// `弹出说明文字.ini`: `Indent` and the background of all parts.
+const FONT: f32 = UiFont::SM_F32;
+const LINE_H: f32 = FONT + 2.0;
+/// `dan_xuat_thuyet_minh_van_tu.ini`: `Indent` and the background of all parts.
 const INDENT: f32 = 6.0;
 const BACKGROUND: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.7);
 /// `INFO_MIN_LEN`, in half-width characters.
 const MIN_CHARS: usize = 26;
 /// Longer lines, such as the item story, wrap.
 const MAX_CHARS: usize = 40;
-/// `弹出说明文字.ini`: the strip along the top and the bottom, one tile wide.
-const BORDER_IMAGE: &str = r"\Spr\Ui\物品装备说明菜单\物品装备说明菜单边条3.spr";
+/// `dan_xuat_thuyet_minh_van_tu.ini`: the strip along the top and the bottom, one tile wide.
+const BORDER_IMAGE: &str = r"\Spr\Ui\vat_pham_trang_bi_thuyet_minh_thai_don\vat_pham_trang_bi_thuyet_minh_thai_don_bien_dieu_3.spr";
 const BORDER: Vec2 = Vec2::new(12.0, 9.0);
 const ICON_FRAME: Color = Color::srgb(0.0, 168.0 / 255.0, 120.0 / 255.0);
 const ICON_BACK: Color = Color::srgba(0.0, 70.0 / 255.0, 52.0 / 255.0, 0.8);
@@ -987,17 +987,21 @@ mod tests {
     #[test]
     fn the_popup_has_room_for_26_characters_and_the_picture() {
         let one = popup_layout(&[text("Kiếm")], Vec2::ZERO);
-        assert_eq!(one.size, Vec2::new(168.0, 13.0 + 18.0));
-        assert_eq!(one.text, Rect::new(6.0, 9.0, 162.0, 22.0));
+        let char_w = FONT / 2.0;
+        let expected_w = ((MIN_CHARS as f32 * char_w + INDENT * 2.0) / BORDER.x).ceil() * BORDER.x;
+        assert_eq!(one.size, Vec2::new(expected_w, LINE_H + BORDER.y * 2.0));
+        assert_eq!(one.text, Rect::new(INDENT, BORDER.y, expected_w - INDENT, BORDER.y + LINE_H));
         // A tall picture makes room for itself and the text stays in the middle.
         let sword = popup_layout(&[text("Kiếm"), text("b")], Vec2::new(32.0, 100.0));
-        assert_eq!(sword.size, Vec2::new(216.0, 102.0 + 18.0));
-        assert_eq!(sword.icon, Rect::new(6.0, 9.0, 40.0, 111.0));
-        assert_eq!((sword.text.min, sword.text.max.x), (Vec2::new(46.0, 47.0), 210.0));
+        let sword_w = ((MIN_CHARS as f32 * char_w + 32.0 + 2.0 + INDENT * 3.0) / BORDER.x).ceil() * BORDER.x;
+        assert_eq!(sword.size, Vec2::new(sword_w, 102.0 + BORDER.y * 2.0));
+        assert_eq!(sword.icon, Rect::new(INDENT, BORDER.y, INDENT + 34.0, BORDER.y + 102.0));
+        let expected_text_top = BORDER.y + (102.0 - 2.0 * LINE_H) / 2.0;
+        assert_eq!((sword.text.min, sword.text.max.x), (Vec2::new(46.0, expected_text_top), sword_w - INDENT));
         for n in 1..60 {
             let p = popup_layout(&[text(&"a".repeat(n))], Vec2::new(32.0, 32.0));
             assert_eq!(p.size.x % BORDER.x, 0.0);
-            assert!(p.text.width() >= n as f32 * 6.0 && p.text.min.x > p.icon.max.x);
+            assert!(p.text.width() >= n as f32 * char_w && p.text.min.x > p.icon.max.x);
         }
     }
 
