@@ -1910,4 +1910,15 @@ Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng b�
 | Khóa `skill_attackradiu` trong `skills.txt` (`105`, `119`) | `KSkill::ParseString2MagicAttrib` (`0x08102a70`) | Tra bảng `g_mapMagicName` bằng so khớp chính xác chuỗi; binary gốc chỉ có `"skill_attackradius"`, **không** có `"skill_attackradiu"`. Do đó giữ nguyên server bỏ qua `"skill_attackradiu"` (dùng `AttackRadius` tĩnh `300`/`240`) để khớp 100% `jx_linux_y`. |
 | Không có fallback hồi máu giả trong `cast` (`#306`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Bỏ nhánh hardcode skill hậu SHXT `712` và nhánh fallback hồi `10%` sinh lực + đầy thể lực trong `commands.rs` khi buff không có thuộc tính Lua hoặc bị từ chối ghi đè cấp thấp hơn. |
 
+---
+
+## Phần 35 - Lưu cấu hình Auto theo nhân vật, xuất/nhập và mặc định an toàn (`#675`)
+
+Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết kế giao diện và vòng đời cấu hình Auto bám theo bố cục `UiAutoPlay.ini` / `UiAutoConfig.ini` của VLOFFLINE và quy tắc lưu cấu hình người dùng tại `options::config_file`:
+
+- **Lưu tự động riêng theo tài khoản & nhân vật:** `<config_dir>/jxonline/auto/chars/<account>/<role>.json` (ghi nguyên tử qua `.tmp` + `rename`, mã hóa an toàn kèm hash FNV-1a cho tên tiếng Việt có dấu / khác chữ hoa-thường để không đụng file hay vượt thư mục).
+- **Xuất & nhập gói cấu hình có tên:** lưu tại `<config_dir>/jxonline/auto/presets/<name>.json`. Trước khi nhập (`import_preset`), luôn sao lưu cấu hình hiện tại của nhân vật sang `<role>.bak.json`.
+- **Chịu lỗi file hỏng / thiếu khóa (`parse_config_tolerant`):** không làm treo client; giữ nguyên mọi khóa hợp lệ, dùng `AutoConfig::safe_default()` cho khóa thiếu/sai kiểu và báo trực tiếp lên khung chat hệ thống.
+- **Mặc định an toàn & tắt khi vào game:** `AutoConfig::safe_default()` tắt mọi tùy chọn tiêu bạc/bán đồ/rời bãi rủi ro (`auto_portal = false`); `AutoPlayConfig::load_for_character` luôn ép `state.enabled = false` khi vào nhân vật.
+
 
