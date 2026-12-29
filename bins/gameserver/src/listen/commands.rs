@@ -874,7 +874,9 @@ pub(super) fn apply_other_script_players_locked(
         role.x = u.x;
         role.y = u.y;
         role.stats = u.stats;
-        let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        if !u.outcome.fight_state_set {
+            let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        }
         let mut push = String::new();
         emit_script_outcome_inner(
             script.to_string(),
@@ -1288,20 +1290,32 @@ pub(super) fn run_player_death_script(world: &World, victim_acct: &str, killer_a
         return;
     }
     let launcher = crate::team::fnv1a(killer_acct) as i64;
-    if let Ok((_outcome, snap)) =
+    if let Ok((outcome, snap)) =
         run_role_script_arg_at(world, victim_acct, &script, "OnDeath", launcher, now)
     {
-        let other_deliveries = {
+        let (victim_push, other_deliveries) = {
             let mut accounts = world.accounts.lock().expect("accounts");
+            let mut victim_push = String::new();
             if let Some(role) = accounts.get_mut(victim_acct).and_then(|a| a.role.as_mut()) {
                 role.stats = snap.stats;
                 role.world = snap.world;
                 role.x = snap.x;
                 role.y = snap.y;
                 role.stat_dirty = true;
+                for m in &outcome.messages {
+                    victim_push.push_str(&format!("msg {}\n", clean_line(m)));
+                }
+                if let Some((w, x, y)) = outcome.warped {
+                    victim_push.push_str(&format!("warp {w} {x} {y}\n"));
+                }
             }
-            apply_other_script_players_locked(world, &mut accounts, &script, snap.others)
+            let deliveries =
+                apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+            (victim_push, deliveries)
         };
+        if !victim_push.is_empty() {
+            push_to_account(world, victim_acct, &victim_push);
+        }
         deliver_other_script_players(world, other_deliveries);
     }
 }
@@ -2221,6 +2235,30 @@ pub(super) fn apply_mission_and_npc_ops_depth(
             }
         }
         drop(npcs);
+        if !pending_id_map.is_empty() {
+            // Remap temporary `AddNpc` pending IDs stored in `SetMissionV` during the same
+            // script call (e.g. `mission.lua:InitMission` storing `nNpcId` in `MissionV(2)`
+            // so `EndMission` can later `DelNpc(GetMissionV(2))`).
+            let mut mgr = world.missions.lock().expect("missions");
+            for arr in mgr.world_values.values_mut() {
+                for slot in arr.iter_mut() {
+                    if *slot > 0 {
+                        if let Some(&real_id) = pending_id_map.get(&(*slot as u32)) {
+                            *slot = real_id as i32;
+                        }
+                    }
+                }
+            }
+            for m in mgr.active.values_mut() {
+                for slot in m.values.iter_mut() {
+                    if *slot > 0 {
+                        if let Some(&real_id) = pending_id_map.get(&(*slot as u32)) {
+                            *slot = real_id as i32;
+                        }
+                    }
+                }
+            }
+        }
         for (wid, boss_name) in missing_boss_spawns {
             let msg = boss_spawn_news_msg(world, wid, &boss_name);
             broadcast_global_news(world, &msg);
@@ -4736,7 +4774,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .as_ref()
                 .and_then(|vp| run_role_script(world, &name, vp, "main").ok());
 
-            let (out, other_deliveries) = {
+            let (out, other_deliveries, left_world) = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -4745,9 +4783,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let mut tr_prev_world = role.world;
                 let mut tr_prev_fight = role.stats.fight_state;
                 let mut trap_others = Vec::new();
+                let mut trap_fight_state_set = false;
                 if let Some((outcome, snap)) = trap_result {
                     tr_prev_world = role.world;
                     tr_prev_fight = role.stats.fight_state;
+                    trap_fight_state_set = outcome.fight_state_set;
                     let keep_move = role.stats.move_state;
                     role.world = snap.world;
                     role.x = snap.x;
@@ -4773,8 +4813,62 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         out.push_str(&format!("warp {w} {wx} {wy}\n"));
                         out.push_str(&world.modules.status_lines(role));
                     }
+                    if let Some(dialog) = outcome.dialog {
+                        let script = trap_vpath.clone().unwrap_or_default();
+                        match dialog {
+                            LuaDialog::Talk { pages, callback } => {
+                                if let Some(first) = pages.first().cloned() {
+                                    let opt_label = if pages.len() == 1 && callback.is_empty() {
+                                        "Xác nhận"
+                                    } else {
+                                        "Tiếp tục đối thoại"
+                                    };
+                                    role.dialog = Some(ActiveDialog::Talk {
+                                        script,
+                                        pages,
+                                        cursor: 0,
+                                        callback,
+                                    });
+                                    out.push_str(&format!(
+                                        "dlg_text {}\ndlg_opt 0 {opt_label}\ndlg_end\n",
+                                        escape_dlg_text(&first)
+                                    ));
+                                }
+                            }
+                            LuaDialog::Select { text, options } => {
+                                out.push_str(&format!("dlg_text {}\n", escape_dlg_text(&text)));
+                                if options.is_empty() {
+                                    out.push_str("dlg_opt 0 Xác nhận\n");
+                                } else {
+                                    for (i, (label, _)) in options.iter().enumerate() {
+                                        out.push_str(&format!("dlg_opt {i} {}\n", clean_line(label)));
+                                    }
+                                }
+                                out.push_str("dlg_end\n");
+                                role.dialog = Some(ActiveDialog::Select { script, options });
+                            }
+                            LuaDialog::Prise { text, options } => {
+                                out.push_str(&format!("dlg_text {}\n", escape_dlg_text(&text)));
+                                if options.is_empty() {
+                                    out.push_str("dlg_opt 0 Xác nhận\n");
+                                } else {
+                                    for (i, (label, _, _)) in options.iter().enumerate() {
+                                        out.push_str(&format!("dlg_opt {i} {}\n", clean_line(label)));
+                                    }
+                                }
+                                out.push_str("dlg_end\n");
+                                let sel_opts = options.into_iter().map(|(l, cb, _)| (l, cb)).collect();
+                                role.dialog = Some(ActiveDialog::Select {
+                                    script,
+                                    options: sel_opts,
+                                });
+                            }
+                        }
+                    }
                 }
-                let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
+                if !trap_fight_state_set {
+                    let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
+                }
                 if role.stats.fight_state != 0 {
                     role.open_ktc = false;
                 }
@@ -4819,9 +4913,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     Vec::new()
                 };
                 push_to_world_others_locked(&accounts, world, &name, fworld, &push_line);
-                (out, other_deliveries)
+                (out, other_deliveries, map_changed.then_some(tr_prev_world))
             };
             deliver_other_script_players(world, other_deliveries);
+            if let Some(lw) = left_world {
+                let now = world.frames.load(Ordering::Relaxed);
+                trigger_mission_on_leave_world(world, &name, lw, now);
+                save_account_snapshot(world, &name);
+            }
             out
         }
         "stats" => {
