@@ -33,7 +33,7 @@ class SyncTests(unittest.TestCase):
                 p.write_bytes("--测试\n".encode("gbk"))
             first = sync.sync(data, client_src, server_src)
             self.assertTrue(all(n > 0 for n in first))
-            dest = server / sync.INCOMING[0]
+            dest = sync.find_ci(server, sync.INCOMING[0])
             self.assertTrue(dest.read_bytes().startswith(sync.BOM))
             dest.write_bytes(b"local")
             self.assertEqual(sync.sync(data, client_src, server_src), (0, 0, 0))

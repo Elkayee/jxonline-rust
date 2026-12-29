@@ -63,17 +63,17 @@ fn kiem_cac_known_incoming_traps() {
     let root = DataRoot::open(base.join("server")).unwrap();
     let worlds = load_worlds(&root);
     for (from, to, path) in [
-        (19, 5, "script/西南北区/剑阁西南/trap/剑阁西南to经皇洞.lua"),
-        (43, 6, "script/中原北区/剑阁中原/trap/剑阁中原to锁云洞.lua"),
+        (19, 5, "script/tay_nam_bac_khu/kiem_cac_tay_nam/trap/kiem_cac_tay_nam_to_kinh_hoang_dong.lua"),
+        (43, 6, "script/trung_nguyen_bac_khu/kiem_cac_trung_nguyen/trap/kiem_cac_trung_nguyen_to_toa_van_dong.lua"),
         (
             11,
             19,
-            "script/西南北区/成都/成都/连接trap/成都to剑阁西南.lua",
+            "script/tay_nam_bac_khu/thanh_do/thanh_do/lien_tiep_trap/thanh_do_to_kiem_cac_tay_nam.lua",
         ),
         (
             42,
             43,
-            "script/中原北区/伏牛山/天心洞迷宫/trap/天心洞4to剑阁中原.lua",
+            "script/trung_nguyen_bac_khu/phuc_nguu_son/thien_tam_dong_me_cung/trap/thien_tam_dong_4_to_kiem_cac_trung_nguyen.lua",
         ),
     ] {
         let script = root.read_text(path).expect("thiếu script trap");

@@ -910,8 +910,8 @@ Dùng `--check` để kiểm tra đăng ký map, vùng và cấp quái. Chạy l
 file đích đã có. Dữ liệu thực nằm ngoài Git.
 
 Client SHXT hiện có không chứa các script khu vực cần đồng bộ. Nguồn server
-6.0 cung cấp các cây script `script/西北南区/剑阁西北/锁云洞迷宫`,
-`script/西南北区/剑阁西南`, `script/中原北区/剑阁中原` và các trap liên kết
+6.0 cung cấp các cây script `script/tay_bac_nam_khu/kiem_cac_tay_bac/toa_van_dong_me_cung`,
+`script/tay_nam_bac_khu/kiem_cac_tay_nam`, `script/trung_nguyen_bac_khu/kiem_cac_trung_nguyen` và các trap liên kết
 trong Thành Đô và Thiên Tâm động được liệt kê tại `INCOMING`.
 Script mới được chuyển sang UTF-8 có BOM. Bản dữ liệu cục bộ đã kiểm tra
 chưa chứng minh đủ các lối đi hai chiều, đặc biệt lối 3 ↔ 5. Map 4 nằm ngoài
