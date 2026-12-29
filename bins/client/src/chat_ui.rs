@@ -99,7 +99,7 @@ pub const CHANNELS: [Channel; 6] = [
     Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "doi_ngu", open: true },
     Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "mon_phai", open: true },
     Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", icon: "mat_nhan", open: true },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "thanh_thi", open: false },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "thanh_thi", open: true },
 ];
 
 /// Color tone for private (`whisper`) lines in `[MSNRoom]` (`KUiMsgCentrePad::MSNMessageArrival`,
@@ -232,6 +232,7 @@ enum Drag {
 pub struct ChatState {
     pub typing: bool,
     pub draft: String,
+    pub tong_toggle: bool,
     draft_items: Vec<(u32, String)>,
     /// Last message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
@@ -263,6 +264,7 @@ impl Default for ChatState {
         let mut state = Self {
             typing: false,
             draft: String::new(),
+            tong_toggle: false,
             draft_items: Vec::new(),
             last_sent_draft: String::new(),
             last_sent_items: Vec::new(),
@@ -1119,6 +1121,11 @@ fn submit_with_tx(chat: &mut ChatState, tx: &std::sync::mpsc::Sender<String>) {
         return;
     }
     if msg.starts_with('/') {
+        if msg.eq_ignore_ascii_case("/bang") {
+            chat.draft.clear();
+            chat.tong_toggle = true;
+            return;
+        }
         let Some((target, body)) = parse_whisper_slash(&msg) else {
             let target_only = msg.trim_start_matches('/').trim();
             if target_only.is_empty() {
@@ -1902,10 +1909,19 @@ mod tests {
         assert_eq!(state.chat.lines.len(), before + 1);
         assert_eq!(state.chat.lines.back().unwrap().1.line.text(), "[Gần] B: hien_lai");
 
-        // Whisper channel (4) is now open and filterable; Tong channel (5) remains closed.
+        // Whisper (4) and Tong (5) channels are open and filterable.
         assert_eq!(toggle_channel_filter(&mut state, 4), Some("chat_filter whisper 0".into()));
         assert_eq!(toggle_channel_filter(&mut state, 4), Some("chat_filter whisper 1".into()));
-        assert_eq!(toggle_channel_filter(&mut state, 5), None);
+        assert_eq!(toggle_channel_filter(&mut state, 5), Some("chat_filter tong 0".into()));
+        assert_eq!(toggle_channel_filter(&mut state, 5), Some("chat_filter tong 1".into()));
+
+        // `/bang` toggles the guild window without interfering with `/<target> <msg>` whispers.
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.draft = "/bang".into();
+        submit_with_tx(&mut state, &tx);
+        assert!(state.tong_toggle);
+        assert!(state.draft.is_empty());
+        assert!(rx.try_recv().is_err());
 
         // Cooldown rejection restores draft; clearing after `ok say` prevents stale restores.
         state.last_sent_draft = "xin chao".into();

@@ -16,6 +16,7 @@ mod cursor;
 mod dialog_ui;
 mod esc_menu;
 mod team_ui;
+mod tong_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;
@@ -898,6 +899,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
+        .insert_resource(tong_ui::TongState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
@@ -985,7 +987,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         esc_menu::update_esc_menu,
@@ -1036,6 +1038,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
                             team_ui::sync_team_panel,
+                            tong_ui::sync_tong_ui,
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                             nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         )
@@ -1261,6 +1264,7 @@ fn spawn_net_reader(
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
+                        || l.starts_with("tong_")
                         || l.starts_with("friend_")
                         || l.starts_with("enemy_")
                         || l.starts_with("blacklist_")
@@ -1358,6 +1362,7 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    tong: ResMut<'w, tong_ui::TongState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
@@ -1388,6 +1393,7 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut tong,
         mut friend,
         mut sysmsg,
         mut pregame,
@@ -1431,6 +1437,9 @@ fn network(
         }
         if lines.take(&msg) {
             return;
+        }
+        if tong.handle_line(&msg) {
+            continue;
         }
         if team.handle_line(&msg) {
             if let Some((leader_id, leader_name)) = team.invite.take() {
@@ -2395,6 +2404,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
@@ -2994,7 +3004,7 @@ fn walk(
         return;
     }
 
-    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
+    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard() && ui_pointer.active_modal.is_none();
 
     if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -5797,6 +5807,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    world.insert_resource(tong_ui::TongState::default());
     world.insert_resource(friend_ui::FriendState::default());
     world.insert_resource(sysmsg_ui::SysMsgState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
