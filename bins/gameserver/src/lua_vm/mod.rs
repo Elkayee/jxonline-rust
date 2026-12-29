@@ -1135,6 +1135,7 @@ fn register_jx_api(st: &LuaState) {
         ("GiveItemUI", cb_give_item_ui),
         ("GetGiveItemUnit", cb_get_give_item_unit),
         ("GetItemProp", cb_get_item_prop),
+        ("GetItemStackCount", cb_get_item_stack_count),
         ("GetItemMagicAttrib", cb_get_item_magic_attrib),
         ("RemoveItemByIndex", cb_remove_item_by_index),
         ("Prise", cb_prise),

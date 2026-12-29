@@ -624,6 +624,19 @@ lua_cb!(cb_get_item_prop, |ctx, lib, l| {
     }
 });
 
+lua_cb!(cb_get_item_stack_count, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemStackCount` (`0x08115fd0`): returns stack count (>= 1)
+    // for item uid in player's bag, or 0 if not found.
+    let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    let cnt = ctx
+        .cur_player(l)
+        .and_then(|p| p.stats.bag.iter().find(|it| it.uid == uid))
+        .map(|it| (it.count as i64).max(1))
+        .unwrap_or(0);
+    (lib.pushinteger)(l, cnt);
+    1
+});
+
 lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
     // Verified `jx_linux_y::LuaGetItemMagicAttrib` (`0x08138770`): only equipment (`genre == 0`)
     // and 1-based slot index `1..=6` return (nAttribType, nValue[0], nValue[1], nValue[2]).

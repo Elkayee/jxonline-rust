@@ -51,6 +51,8 @@ mod team;
 mod region;
 #[cfg(test)]
 mod sect_room_tests;
+#[cfg(test)]
+mod tay_son_dao_tests;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
