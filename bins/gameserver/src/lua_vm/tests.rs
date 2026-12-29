@@ -3921,3 +3921,5 @@ fn swear_brother_real_monk_script_728() {
     let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
     assert_eq!(reloaded.social.brothers, ["B"]);
 }
+
+mod kunlun_journey;
