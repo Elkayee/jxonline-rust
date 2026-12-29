@@ -1,6 +1,7 @@
 //! Headless verification of the SHXT Challenge of Time mission (#540).
 use super::*;
 use crate::listen::commands;
+use std::path::Path;
 
 const NPC: &str = r"\script\missions\challengeoftime\npc\dragonboat_main.lua";
 const MATCH: &str = r"\script\missions\challengeoftime\mission_match.lua";
@@ -63,6 +64,22 @@ fn setup(level: i32) -> ScenarioWorld {
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn challenge_time_signup_consumes_tokens_and_returns_on_timeout_540() {
+    let root =
+        jx_data::DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("cần data/server");
+    let config = root
+        .read_text("script/missions/challengeoftime/include.lua")
+        .unwrap();
+    let signup_minutes: u64 = config
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "TIME_SIGNUP")
+                .then(|| value.split("--").next().unwrap().trim().parse().ok())
+                .flatten()
+        })
+        .expect("thiếu TIME_SIGNUP");
+    assert!(signup_minutes > 0);
     for (level, map) in [(50, 464), (90, 480)] {
         let sc = setup(level);
         run(&sc, "leader", NPC, "dragon_join");
@@ -104,7 +121,7 @@ fn challenge_time_signup_consumes_tokens_and_returns_on_timeout_540() {
                 .get(map, 22)
                 .unwrap()
                 .rest_time(41),
-            300 * 18
+            signup_minutes * 60 * 18
         );
         commands::run_mission_script_hook(&sc.world, map, close_timer, "OnTimer", 0, 0);
         assert_eq!(

@@ -126,13 +126,26 @@ impl Role {
         Ok(())
     }
 
+    /// Effective action cycle in 18 FPS frames, including active `castspeed_v` curses
+    /// (`KNpcAttribModify::CastSpeedV` `0x080ae680` / `KNpc::DoMagic` `0x08096e80`).
+    pub fn action_frames(&self, tables: &PlayerTables, skill_id: u16, now: u64) -> i32 {
+        self.stats
+            .action_frames_with_curse(tables, skill_id, self.status.curse_cast_speed_v(now))
+    }
+
+    /// Effective action cycle in milliseconds, including active `castspeed_v` curses.
+    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16, now: u64) -> u128 {
+        self.stats
+            .attack_interval_ms_with_curse(tables, skill_id, self.status.curse_cast_speed_v(now))
+    }
+
     /// Commits action cadence (`nTotalFrame`) and per-skill cooldown (`TimePerCast` /
     /// `TimePerCastOnHorse`) on the 18 FPS simulation clock (`KNpc::DoOrdinSkill` `0x0809c160`,
     /// `KNpc::SetNextSkillCastTime` `0x0809b720`, `KSkillList::SetNextCastTime` `0x080fc780`).
     ///
     /// Must only be called AFTER all zone/target/weapon/horse/range/cost checks succeed.
     pub fn commit_skill_timers(&mut self, tables: &PlayerTables, skill_id: u16, now: u64) {
-        let action_frames = self.stats.action_frames(tables, skill_id).max(0) as u64;
+        let action_frames = self.action_frames(tables, skill_id, now).max(0) as u64;
         self.action_ready_frame = now.saturating_add(action_frames);
         let delay = self.stats.skill_delay_frames(tables, skill_id);
         if delay > 0 {
