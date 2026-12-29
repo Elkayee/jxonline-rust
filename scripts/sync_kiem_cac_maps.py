@@ -38,8 +38,13 @@ INCOMING = [
     "script/西南北区/成都/成都/连接trap/成都to剑阁西南.lua",
     "script/中原北区/伏牛山/天心洞迷宫/trap/天心洞4to剑阁中原.lua",
 ]
+REQUIRED = INCOMING + [
+    "script/西南北区/剑阁西南/trap/剑阁西南to经皇洞.lua",
+    "script/西南北区/剑阁西南/trap/剑阁西南to成都.lua",
+    "script/中原北区/剑阁中原/trap/剑阁中原to锁云洞.lua",
+    "script/中原北区/剑阁中原/trap/剑阁中原to天心洞4.lua",
+]
 BOM = b"\xef\xbb\xbf"
-
 
 
 # Dữ liệu có thể còn tên gốc hoặc đã đổi theo bảng tên của dự án.
@@ -77,12 +82,11 @@ def check_levels(path: Path) -> None:
                 raise SyncError(f"Map {mid}: cấp quái {suffix} không phải {expected}")
 
 
-def copy_regions(src: Path, dst: Path, suffix: str) -> int:
+def copy_regions(src: Path, dst: Path, suffix: str, wor_src: Path | None = None) -> int:
     count = 0
     for rel in MAP_PATHS.values():
         src_dir = find_ci(src, f"maps/{rel}")
-        dst_dir = find_ci(dst, f"maps/{rel}")
-        wor = find_ci(src, f"maps/{rel}.wor")
+        wor = find_ci(wor_src or src, f"maps/{rel}.wor")
         files = [p for p in src_dir.rglob("*") if p.is_file() and p.name.lower().endswith(suffix.lower())] if src_dir.is_dir() else []
         if not wor.is_file() or not files:
             raise SyncError(f"Thiếu .wor hoặc {suffix}: {src}/maps/{rel}")
@@ -91,7 +95,7 @@ def copy_regions(src: Path, dst: Path, suffix: str) -> int:
             image = find_ci(src, f"maps/{rel}24.jpg")
             if image.is_file():
                 pairs.append((image, find_ci(dst, f"maps/{rel}24.jpg")))
-        pairs.extend((p, dst_dir / p.relative_to(src_dir)) for p in files)
+        pairs.extend((p, find_ci(dst, f"maps/{rel}/{p.relative_to(src_dir).as_posix()}")) for p in files)
         for source, target in pairs:
             if not target.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -151,7 +155,7 @@ def verify(data: Path) -> None:
             folder = find_ci(root, f"maps/{rel}")
             if not find_ci(root, f"maps/{rel}.wor").is_file() or not any(p.is_file() and p.name.lower().endswith(suffix.lower()) for p in folder.rglob("*")):
                 raise SyncError(f"Map {mid}: thiếu .wor hoặc vùng {side}")
-    for rel in INCOMING:
+    for rel in REQUIRED:
         if not find_ci(server, rel).is_file():
             raise SyncError(f"Thiếu script {rel}")
 
@@ -161,6 +165,9 @@ def sync(data: Path, shxt: Path, server_src: Path) -> tuple[int, int, int]:
     ws = find_ci(server, "maps/worldset.ini")
     check_levels(find_ci(server, "settings/maplist.ini"))
     updated, _ = add_worlds(ws.read_bytes(), list(MAP_PATHS))
+    for rel in REQUIRED:
+        if not find_ci(server_src, rel).is_file():
+            raise SyncError(f"Thiếu script nguồn {rel}")
     # pak-export đọc package.ini và xuất vào thư mục tạm, giữ nguyên dữ liệu hiện có.
     with tempfile.TemporaryDirectory() as tmp:
         source = server_src
@@ -178,7 +185,7 @@ def sync(data: Path, shxt: Path, server_src: Path) -> tuple[int, int, int]:
         c = copy_regions(terrain, client, "_Region_C.dat")
         if terrain != shxt:
             c += copy_exported_assets(terrain, client)
-        s = copy_regions(source, server, "_Region_S.dat")
+        s = copy_regions(source, server, "_Region_S.dat", wor_src=terrain)
         lua = copy_scripts(server_src, server)
     if ws.read_bytes() != updated:
         ws.write_bytes(updated)
