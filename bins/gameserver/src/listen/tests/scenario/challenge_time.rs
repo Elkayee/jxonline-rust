@@ -96,7 +96,27 @@ fn challenge_time_signup_consumes_tokens_and_returns_on_timeout_540() {
             4
         );
         let close_timer = r"\script\missions\challengeoftime\timer_match.lua";
+        assert_eq!(
+            sc.world
+                .missions
+                .lock()
+                .unwrap()
+                .get(map, 22)
+                .unwrap()
+                .rest_time(41),
+            300 * 18
+        );
         commands::run_mission_script_hook(&sc.world, map, close_timer, "OnTimer", 0, 0);
+        assert_eq!(
+            sc.world
+                .missions
+                .lock()
+                .unwrap()
+                .get(map, 22)
+                .unwrap()
+                .rest_time(43),
+            1800 * 18
+        );
         assert_eq!(
             sc.world
                 .missions
@@ -108,6 +128,17 @@ fn challenge_time_signup_consumes_tokens_and_returns_on_timeout_540() {
             2
         );
         commands::run_mission_script_hook(&sc.world, map, CLOSE, "OnTimer", 0, 0);
+        assert_eq!(
+            sc.world
+                .missions
+                .lock()
+                .unwrap()
+                .get(map, 22)
+                .unwrap()
+                .count_members(1),
+            0
+        );
+        assert!(!sc.world.npcs.lock().unwrap().iter().any(|n| n.world == map));
         let accounts = sc.world.accounts.lock().unwrap();
         for acct in ["leader", "mate1", "mate2", "mate3"] {
             let r = accounts[acct].role.as_ref().unwrap();
