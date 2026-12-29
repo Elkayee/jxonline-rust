@@ -3209,6 +3209,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     &world.obstacles,
                     default_spawn,
                 );
+                {
+                    let tongs = world.tongs.lock().expect("tongs");
+                    crate::tong::sync_role_with_manager(&tongs, &mut r);
+                }
                 world.map_rules.apply(data.world, &mut r.stats);
                 {
                     let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");

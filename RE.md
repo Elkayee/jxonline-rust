@@ -164,11 +164,12 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KTeam::AddMember(int)` | `0x080e5030` | 103 | ✅ Có | Tổ đội (`team/mod.rs`, `team/glue.rs`) |
 | `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ✅ Có | `tong::tong_name_id` (`bins/gameserver/src/tong.rs`) |
 | `KPlayerTong::Create(...)` | `0x080e9060` | 548 | ✅ Có | `TongManager::create_tong` (`bins/gameserver/src/tong.rs`) |
-| `KPlayerTong::CheckCreateCondition(int, char*)` | `0x080e7e50` | 286 | ✅ Có | `tong::check_create_condition` (mã lỗi 2/3/4/5/6/9/10/11/15 + `tongset.ini`: `Level=50`, `LeadLeval=20`) |
-| `KPlayerTong::CheckAddCondition(int)` | `0x080e7db0` | 155 | ✅ Có | `tong::check_add_condition` (chiêu mộ, cùng map, chưa bang, `camp==4`, không giao dịch/tổ đội) |
-| `KPlayerTong::CheckLeavePower(...)` | `0x080e7f70` | 141 | ✅ Có | `tong::check_leave_power` (chặn Bang chủ rời bang trước khi truyền vị) |
-| `KPlayerTong::CheckInstatePower(...)` | `0x080e8d30` | 247 | ✅ Có | `tong::check_instate_power` (chỉ Bang chủ phong chức `Director`/`Manager`/`Member`) |
-| `KPlayerTong::CheckChangeMasterPower(...)` | `0x080e6f60` | 171 | ✅ Có | `tong::check_change_master_power` (chỉ Bang chủ truyền vị cho thành viên khác) |
+| `KPlayerTong::CheckCreateCondition(int, char*)` | `0x080e7e50` | 286 | ✅ Có | Disassembly trực tiếp: mã lỗi `1` (`NpcIdx<=0`), `2` (`CheckTrading`), `3` (tên rỗng/`strlen>8` GBK — Rust cho 16 ký tự UTF-8 khớp `tong_ui.rs`), `4` (`camp∉1..=3`), `5` (đã có bang), `6` (`m_Camp!=4 \|\| m_CurrentCamp!=4`), `9` (đang tổ đội), `15` (`GetSaveVal(99)==0` do `kingofkingsoft.lua` đặt `1` sau khi thu phí; Rust tạm chỉ chặn khi task `99 < 0` cho tới khi nối NPC lập bang) + ngưỡng `tongset.ini` (`Level=50`, `LeadLeval=20`) |
+| `KPlayerTong::CheckAddCondition(int)` | `0x080e7db0` | 155 | ✅ Có | `tong::check_add_condition` (`GetOpenFlag`, cùng map, chưa bang, `m_Camp==4 && m_CurrentCamp==4`, không giao dịch/tổ đội) |
+| `KPlayerTong::CheckLeavePower(...)` | `0x080e7f70` | 141 | ✅ Có | `tong::check_leave_power` (`m_nFlag!=0`, chặn Bang chủ `m_nFigure==0` rời bang trước khi truyền vị) |
+| `KPlayerTong::CheckInstatePower(...)` | `0x080e8d30` | 247 | ✅ Có | `tong::check_instate_power` (disassembly `0x080e8d89`: `m_nFigure<=1` tức Bang chủ & Trưởng lão; `0x080e8dad`: `old!=new`; Trưởng lão chỉ đổi `Manager`/`Member`, Bang chủ đổi `Director`/`Manager`/`Member`) |
+| `KPlayerTong::CheckChangeMasterPower(...)` | `0x080e6f60` | 171 | ✅ Có | `tong::check_change_master_power` (chỉ Bang chủ `m_nFigure==0` truyền vị cho thành viên khác) |
+| `KNpcSet::GetRelation(KPlayer*, KPlayer*)` (cùng bang) | `0x080b63d0` (`0x080b6686`) | 1045 | ✅ Có | `pk::relation` / `pk::can_attack` (`bins/gameserver/src/pk.rs`): chặn đánh nhau cùng bang **trước** nhánh Đồ sát `pk_mode==2` (trừ cừu sát đang diễn ra hoặc phe tự do `CAMP_FREE=4`; bỏ qua `KTongWar` ngoài phạm vi SHXT) |
 | `KTaskTimerList::Save(KPlayer*, int)` | `0x081127a0` | 172 | ❌ Chưa có | Lưu task timer nhiệm vụ chưa triển khai |
 | `KTaskValues::Save(KPlayer*)` | `0x08208730` | 520 | ❌ Chưa có | Lưu biến `KTaskValues` theo chuẩn gốc (hiện lưu task trong `player.rs`/`lua_vm.rs`) |
 
