@@ -1390,6 +1390,7 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
     report.assert_all_passed();
 }
 
+mod auto;
 mod cuiyan;
 mod late_maps;
 mod pack_scripts;

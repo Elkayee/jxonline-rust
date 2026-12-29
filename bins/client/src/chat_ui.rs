@@ -436,6 +436,16 @@ impl ChatState {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn sys_text(&self) -> String {
+        self.system
+            .lines
+            .iter()
+            .map(|(_, line)| line.text())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn rows(&self) -> usize {
         ((self.height / LINE_H) as usize).min(ROWS_MAX)
     }
