@@ -12,7 +12,7 @@ pub struct MapObjInstance {
     pub script: String,
 }
 
-pub(super) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
+pub(crate) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
     let mut obj_names: HashMap<i32, String> = HashMap::new();
     if let Ok(txt) = root.read_text(r"\settings\obj\ObjData.txt") {
         let mut lines = txt.lines();
@@ -58,38 +58,6 @@ pub(super) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjI
         }
     }
     out
-}
-
-pub(super) type Ladder = Arc<Mutex<Vec<Vec<LadderEntry>>>>;
-
-/// Time between two reads of the ranking boards (`defMAX_STAT_QUERY_TIME`).
-pub(super) const LADDER_INTERVAL: Duration = Duration::from_secs(5 * 3600);
-pub(super) const LADDER_RETRY: Duration = Duration::from_secs(60);
-
-/// Keeps the copy of the ranking boards fresh, outside of the game loop. The old copy stays when
-/// Goddess does not answer.
-pub(super) fn spawn_ladder_updates(goddess: Arc<GoddessClient>, ladder: Ladder) {
-    thread::spawn(move || loop {
-        let wait = match goddess.get_ladder() {
-            Ok(boards) => {
-                *ladder.lock().expect("ladder") = boards;
-                LADDER_INTERVAL
-            }
-            Err(err) => {
-                eprintln!("goddess ladder: {err}");
-                LADDER_RETRY
-            }
-        };
-        thread::sleep(wait);
-    });
-}
-
-/// Reply to a query of one ranking board (`KProtocolProcess::LadderQuery`). The name is last,
-/// because it can hold any character.
-pub(super) fn ladder_lines(boards: &[Vec<LadderEntry>], id: usize) -> String {
-    let board = id.checked_sub(1).and_then(|i| boards.get(i)).map_or(&[][..], Vec::as_slice);
-    let lines: String = board.iter().map(|e| format!("ladder {id}|{}|{}\n", e.value, e.name)).collect();
-    format!("{lines}ladder_end {id}\n")
 }
 
 pub(super) fn load_revive_positions(root: &DataRoot) -> (HashMap<(i32, i32), (i32, i32)>, HashMap<i32, (i32, i32)>) {
@@ -170,7 +138,7 @@ pub(super) fn index_trap_scripts(root: &DataRoot) -> HashMap<u32, String> {
             continue;
         }
         let vpath = format!("\\{}", rel.trim_start_matches('/').replace('/', "\\"));
-        let gbk = jx_data::encode_gbk(&vpath);
+        let gbk = jx_data::encode_gbk(&jx_data::ten_file::to_original(&vpath));
         let id = jx_pak::file_name_to_id(&gbk);
         map.entry(id).or_insert(vpath);
     }
@@ -189,11 +157,29 @@ pub(super) fn parse_set_pos_args(code_line: &str) -> Option<(i32, i32)> {
     Some((x, y))
 }
 
+impl World {
+    pub(super) fn objs_of(&self, map: i32) -> impl Iterator<Item = &MapObjInstance> {
+        let late = self.late_maps.iter().flat_map(move |maps| maps.objs(map));
+        self.map_objs.iter().filter(move |obj| obj.world == map).chain(late)
+    }
+}
+
+/// The start reads the gates once for all maps, so only tests use this.
+#[cfg(test)]
 pub(super) fn build_safe_zones(
     root: &DataRoot,
     maps: &[LoadedMap],
     trap_scripts: &HashMap<u32, String>,
-) -> (HashMap<i32, HashSet<(i32, i32)>>, HashSet<u32>) {
+    map_rules: &MapRules,
+) -> (HashMap<i32, SafeCells>, HashSet<u32>) {
+    let gates = gate_seeds(root, trap_scripts);
+    (safe_zones_of(maps, &gates, map_rules), gates.into_keys().collect())
+}
+
+/// The traps that switch the fight state, each with a cell on the safe side when its script has one.
+pub(crate) type GateSeeds = HashMap<u32, Option<(i32, i32)>>;
+
+pub(super) fn gate_seeds(root: &DataRoot, trap_scripts: &HashMap<u32, String>) -> GateSeeds {
     let mut toggle_in_seeds: HashMap<u32, Option<(i32, i32)>> = HashMap::new();
     for (&tid, vpath) in trap_scripts {
         let Ok(txt) = root.read_text(vpath) else { continue };
@@ -221,19 +207,25 @@ pub(super) fn build_safe_zones(
             toggle_in_seeds.insert(tid, in_seed);
         }
     }
+    toggle_in_seeds
+}
 
-    let toggle_gate_tids: HashSet<u32> = toggle_in_seeds.keys().copied().collect();
+pub(crate) fn safe_zones_of(
+    maps: &[LoadedMap],
+    toggle_in_seeds: &GateSeeds,
+    map_rules: &MapRules,
+) -> HashMap<i32, SafeCells> {
     let mut safe_zones = HashMap::new();
 
     for map in maps {
         let gate_cells: HashSet<(i32, i32)> = map
             .traps
             .iter()
-            .filter(|(_, tid)| toggle_gate_tids.contains(tid))
+            .filter(|(_, tid)| toggle_in_seeds.contains_key(tid))
             .map(|(&cell, _)| cell)
             .collect();
         if gate_cells.is_empty() {
-            if let Some((cx, cy, radius)) = crate::map_spawns::dynamic_town_safe_zone(map.id) {
+            if let Some((cx, cy, radius)) = map_rules.safe_circle(map.id) {
                 let r_cells = (radius / 32).max(1);
                 let gcx = cx.div_euclid(32);
                 let gcy = cy.div_euclid(32);
@@ -301,7 +293,7 @@ pub(super) fn build_safe_zones(
             .traps
             .values()
             .copied()
-            .filter(|tid| toggle_gate_tids.contains(tid))
+            .filter(|tid| toggle_in_seeds.contains_key(tid))
             .collect();
         for tid in present_tids {
             if let Some(Some(pt)) = toggle_in_seeds.get(&tid) {
@@ -362,11 +354,11 @@ pub(super) fn build_safe_zones(
         }
     }
 
-    (safe_zones, toggle_gate_tids)
+    safe_zones
 }
 
 pub(crate) fn sync_zone_fight_state(
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     role: &mut Role,
 ) -> Option<&'static str> {
     let safe = safe_zones.get(&role.world)?;
@@ -391,7 +383,7 @@ pub(crate) fn sync_zone_fight_state(
 ///   non-combat state (`prev_fight_state == 0`) without the script explicitly enabling safe/peace
 ///   mode (`role.stats.fight_state == 0`), default to combat mode (`fight_state = 1`).
 pub(super) fn sync_world_transition_fight_state(
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     prev_world: i32,
     prev_fight_state: i32,
     role: &mut Role,
@@ -406,3 +398,26 @@ pub(super) fn sync_world_transition_fight_state(
     None
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Trap trong file bản đồ lưu mã băm của đường dẫn gốc, nên tên trên đĩa không được làm đổi mã.
+    #[test]
+    fn trap_ids_come_from_the_original_names() {
+        let new = r"\script\luong_ho_khu\ba_lang_huyen\trap\a.lua";
+        let old = jx_data::ten_file::to_original(new);
+        assert_ne!(old, new);
+        for (case, on_disk) in [("old", old.as_ref()), ("new", new)] {
+            let dir = std::env::temp_dir().join(format!("jx-trap-ids-{case}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let file = dir.join(on_disk.trim_start_matches('\\').replace('\\', "/"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "function main() end").unwrap();
+            let root = DataRoot::open(&dir).unwrap();
+            // Mã băm GBK của đường dẫn gốc, tính bằng một chương trình khác.
+            assert_eq!(index_trap_scripts(&root), HashMap::from([(0xfb37_0eab, new.to_string())]), "{case}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
