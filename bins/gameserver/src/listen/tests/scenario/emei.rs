@@ -228,3 +228,113 @@ fn scenario_emei_heal_93_aura_282_and_shxt_values_105_106() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_targeted_ally_cast_716() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Thi triển kỹ năng lên đồng đội @<player_id> (#716)");
+    sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 5_000,
+        mana: 10_000,
+        skills: vec![(93, 20), (171, 20), (173, 20), (178, 20)],
+        ..PlayerCfg::new("caster", "Caster")
+    });
+    sc.spawn_player(PlayerCfg {
+        camp: 1,
+        fight_state: 1,
+        x: 1064,
+        y: 1000,
+        life: 1_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally_ok", "AllyOk")
+    });
+    sc.spawn_player(PlayerCfg {
+        camp: 1,
+        fight_state: 1,
+        x: 3000,
+        y: 1000,
+        life: 1_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally_far", "AllyFar")
+    });
+    sc.spawn_player(PlayerCfg {
+        camp: 2,
+        fight_state: 1,
+        x: 1064,
+        y: 1000,
+        life: 1_000,
+        mana: 5_000,
+        ..PlayerCfg::new("foe", "Foe")
+    });
+    sc.with_role_mut("ally_ok", |r| { r.team_id = 77; r.stats.life_max = 10_000; r.stats.life = 1_000; });
+    sc.with_role_mut("ally_far", |r| { r.team_id = 77; r.stats.life_max = 10_000; r.stats.life = 1_000; });
+    sc.with_role_mut("caster", |r| { r.team_id = 77; r.stats.life_max = 10_000; r.stats.life = 5_000; });
+    sc.with_role_mut("foe", |r| { r.stats.life_max = 10_000; r.stats.life = 1_000; });
+
+    let ally_id = crate::team::fnv1a("ally_ok");
+    let far_id = crate::team::fnv1a("ally_far");
+    let foe_id = crate::team::fnv1a("foe");
+
+    for (sid, name) in [(93u16, "Từ Hàng Phổ Độ"), (171, "Thanh Phong Phù"), (173, "Thiên Thanh Địa Trọc"), (178, "Nhất Khí Tam Thanh")] {
+        sc.with_role_mut("caster", |r| {
+            r.stats.mana = 10_000;
+            if sid == 178 {
+                let mut blade = ItemCatalog::make_sect_gold_weapons("昆仑派", &mut || 601).remove(0);
+                blade.particular = 1;
+                r.stats.equipped[2] = Some(blade);
+            }
+            r.reset_action_timers();
+        });
+        let r_foe = sc.exec("caster", &format!("cast {sid} @{foe_id}"));
+        let r_far = sc.exec("caster", &format!("cast {sid} @{far_id}"));
+        let r_ok = sc.exec("caster", &format!("cast {sid} @{ally_id}"));
+        let ok = r_foe.contains("fail not_ally")
+            && r_far.contains("fail too_far")
+            && r_ok.contains(&format!("ok cast {sid} @{ally_id}"));
+        report.record(
+            &format!("Skill {sid} ({name}): nhận đồng đội, từ chối kẻ địch và quá tầm"),
+            "foe=fail not_ally, far=fail too_far, ally=ok",
+            format!(
+                "foe={} far={} ally={}",
+                r_foe.lines().last().unwrap_or(""),
+                r_far.lines().last().unwrap_or(""),
+                r_ok.lines().last().unwrap_or("")
+            ),
+            ok,
+            format!("{r_foe}{r_far}{r_ok}"),
+        );
+    }
+
+    // Verify 93 applied lifereplenish_v (750 per tick at lv 20, NOT instant 20+lv %).
+    let hp_before = sc.role_snapshot("ally_ok").0;
+    let start = sc.world.frames.load(Ordering::Relaxed);
+    for t in 1..=45 {
+        let now = start + t;
+        sc.world.frames.store(now, Ordering::Relaxed);
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        if let Some(role) = accounts.get_mut("ally_ok").and_then(|a| a.role.as_mut()) {
+            tick_life_replenish(role, now);
+        }
+    }
+    let hp_after = sc.role_snapshot("ally_ok").0;
+    let healed = hp_after - hp_before;
+    report.record(
+        "Skill 93 hồi máu cho đồng đội theo lifereplenish_v (750/nhịp ở cấp 20)",
+        "hp tăng đúng bội số 750 (> 0)",
+        format!("before={hp_before} after={hp_after} healed={healed}"),
+        healed > 0 && healed % 750 == 0,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
