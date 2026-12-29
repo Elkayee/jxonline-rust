@@ -56,6 +56,7 @@ impl UiLayer {
 pub enum UiSurfaceKind {
     TopHud,
     Minimap,
+    QuestTracker,
     Chat,
     BottomHud,
     AutoBar,
@@ -738,6 +739,13 @@ pub fn handle_escape_key(
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
+    if let Some(quest) = &mut p.quest {
+        if quest.tp_popup.take().is_some() {
+            quest.tracker_aux_dirty = true;
+            p.audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+    }
     if p.friend.close_overlays() {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
@@ -1405,5 +1413,35 @@ mod tests {
             assert!(tip.x >= 8.0 && tip.x + 268.0 <= layout.win_w - 8.0);
             assert!(tip.y >= 36.0 && tip.y + 200.0 <= layout.win_h - BOTTOM_HUD_H);
         }
+    }
+
+    #[test]
+    fn escape_closes_quest_tp_popup_before_esc_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        {
+            let mut q = world.resource_mut::<QuestJournalState>();
+            q.tracker_aux_dirty = false;
+            q.tp_popup = Some(crate::quest_ui::TeleportChoicePopup {
+                quest_title: "Nhập môn phái (Cấp 10)".into(),
+                use_teleport: true,
+                choices: vec![],
+            });
+        }
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+
+        press_esc(&mut world, &mut schedule);
+        let q = world.resource::<QuestJournalState>();
+        assert!(q.tp_popup.is_none(), "Esc must close QuestTpPopup first");
+        assert!(q.tracker_aux_dirty, "closing QuestTpPopup must mark aux dirty");
+        assert!(
+            world.resource::<InGameUiState>().inventory_open,
+            "Esc must not close inventory behind QuestTpPopup"
+        );
+        assert!(!menu_open(&world), "Esc must not open Esc menu");
+
+        // Verify POPUP z-order sits above docks and minimap.
+        assert!(UiLayer::POPUP > UiLayer::HUD_MINIMAP);
+        assert!(UiLayer::POPUP > UiLayer::DOCK_LEFT);
+        assert!(UiLayer::POPUP > UiLayer::DOCK_RIGHT);
     }
 }

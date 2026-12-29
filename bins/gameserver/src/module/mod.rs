@@ -3,7 +3,7 @@
 pub(crate) mod admin_card;
 mod enchase;
 pub(crate) mod ladder;
-mod quest_guide;
+pub(crate) mod quest_guide;
 #[cfg(feature = "simbot")]
 pub(crate) mod simbot;
 pub(crate) mod trade;
@@ -341,14 +341,23 @@ impl Modules {
     /// The modules of the pack `jx`.
     #[cfg(test)]
     pub fn of_jx(root: &DataRoot) -> Self {
+        Self::of_jx_with(root, &[], &[])
+    }
+
+    #[cfg(test)]
+    pub fn of_jx_with(
+        root: &DataRoot,
+        maps: &[LoadedMap],
+        npcs: &[NpcInstance],
+    ) -> Self {
         let pack = jx_data::Pack::open(jx_data::original_pack_dir()).expect("packs/jx");
         let modules = Self::of_pack(&pack.modules).expect("modules of packs/jx");
         modules.load(&WorldData {
             root,
-            maps: &[],
-            npcs: &[],
+            maps,
+            npcs,
             trap_scripts: &HashMap::new(),
-            map_names: &MapNames::of_jx(root, &[]),
+            map_names: &MapNames::of_jx(root, maps),
         });
         modules
     }

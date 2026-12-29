@@ -870,6 +870,7 @@ pub(crate) mod tests {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         }
