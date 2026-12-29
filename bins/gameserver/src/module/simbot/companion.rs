@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use jx_role::{faction_id_from_str, starter_role_data};
 use jx_simbot::BotProfile;
 
+use crate::late_maps::Lookup;
 use crate::listen::{Account, Role, World};
 use crate::module::Call;
 use crate::player::{sect_skill_list, StatKind};
@@ -523,8 +524,8 @@ fn cmd_toggle(world: &World, caller_acct: &str, args: &[&str]) -> String {
                 .expect("accounts")
                 .get(caller_acct)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| (r.world, r.x + 64, r.y));
-            if let Some((w, x, y)) = caller_pos {
+                .map(|r| (r.world, r.x + 64, r.y, r.stats.fight_state));
+            if let Some((w, x, y, fs)) = caller_pos {
                 if let Some(bot) = world
                     .accounts
                     .lock()
@@ -535,6 +536,7 @@ fn cmd_toggle(world: &World, caller_acct: &str, args: &[&str]) -> String {
                     bot.world = w;
                     bot.x = x;
                     bot.y = y;
+                    sync_companion_fight_state(world, bot, fs);
                 }
             }
             if !invite_companion(world, caller_acct, &key) {
@@ -715,8 +717,8 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
         .expect("accounts")
         .get(caller_acct)
         .and_then(|a| a.role.as_ref())
-        .map(|r| (r.world, r.x, r.y, r.stats.faction.clone(), r.stats.lead_level));
-    let Some((cw, cx, cy, faction, lead_level)) = caller_info else {
+        .map(|r| (r.world, r.x, r.y, r.stats.faction.clone(), r.stats.lead_level, r.stats.fight_state));
+    let Some((cw, cx, cy, faction, lead_level, c_fs)) = caller_info else {
         return "fail enter first\n".into();
     };
     if faction.is_empty() {
@@ -753,7 +755,7 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
                 bot.world = cw;
                 bot.x = cx + off_x;
                 bot.y = cy + off_y;
-                let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
+                sync_companion_fight_state(world, bot, c_fs);
                 moved += 1;
             }
             (in_p, ow)
@@ -992,6 +994,15 @@ fn cmd_reset_skills(world: &World, args: &[&str]) -> String {
     out
 }
 
+fn sync_companion_fight_state(world: &World, bot: &mut Role, leader_fight_state: i32) {
+    if world.safe_zones.contains_key(&bot.world) {
+        let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
+    } else if bot.stats.fight_state != leader_fight_state {
+        bot.stats.set_fight_state(leader_fight_state);
+        bot.stat_dirty = true;
+    }
+}
+
 /// Pull any active custom companion onto its party leader's map when they are separated
 /// by a teleport/map change (`Xa Phu`, `Thần Hành Phù`, `Thổ Địa Phù`).
 pub fn sync_custom_companions_to_leader(world: &World) {
@@ -1008,9 +1019,12 @@ pub fn sync_custom_companions_to_leader(world: &World) {
     if custom_ids.is_empty() {
         return;
     }
-    let moves: Vec<(String, i32, i32, i32, i32)> = {
+    let (moves, leader_states): (
+        Vec<(String, i32, i32, i32, i32, i32)>,
+        std::collections::HashMap<u32, (i32, i32)>,
+    ) = {
         let accounts = world.accounts.lock().expect("accounts");
-        let leaders: std::collections::HashMap<u32, (i32, i32, i32)> = accounts
+        let leaders: std::collections::HashMap<u32, (i32, i32, i32, i32)> = accounts
             .iter()
             .filter_map(|(acct, a)| {
                 let r = a.role.as_ref()?;
@@ -1023,10 +1037,11 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 if !orders_for_owner(acct).follow {
                     return None;
                 }
-                Some((r.team_id, (r.world, r.x, r.y)))
+                Some((r.team_id, (r.world, r.x, r.y, r.stats.fight_state)))
             })
             .collect();
-        accounts
+        let ls = leaders.iter().map(|(&tid, &(lw, _, _, lfs))| (tid, (lw, lfs))).collect();
+        let mv = accounts
             .iter()
             .filter_map(|(k, a)| {
                 let id = parse_bot_id(k)?;
@@ -1037,17 +1052,18 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 if r.team_id == 0 || r.stats.is_dead() {
                     return None;
                 }
-                let &(lw, lx, ly) = leaders.get(&r.team_id)?;
+                let &(lw, lx, ly, lfs) = leaders.get(&r.team_id)?;
                 let dist = crate::combat::scene_dist(r.x, r.y, lx, ly);
                 if r.world != lw || dist > 1500.0 {
-                    Some((k.clone(), r.world, lw, lx + 64, ly))
+                    Some((k.clone(), r.world, lw, lx + 64, ly, lfs))
                 } else {
                     None
                 }
             })
-            .collect()
+            .collect();
+        (mv, ls)
     };
-    for (key, old_world, new_world, nx, ny) in moves {
+    for (key, old_world, new_world, nx, ny, lfs) in moves {
         let hash = crate::team::fnv1a(&key);
         {
             let mut accounts = world.accounts.lock().expect("accounts");
@@ -1055,14 +1071,15 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 bot.world = new_world;
                 bot.x = nx;
                 bot.y = ny;
-                let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
+                sync_companion_fight_state(world, bot, lfs);
             }
         }
         if old_world != new_world {
             crate::listen::push_to_world_others(world, &key, old_world, &format!("pleave {hash}\n"));
         }
     }
-    // Full heal and repair equipped gear when a living companion is in town (fight_state == 0).
+    // Keep wilderness/cave companions synced to leader's fight_state (avoids stuck "khu vực an toàn"),
+    // and full-heal/repair equipped gear when a living companion is in town (fight_state == 0).
     let mut accounts = world.accounts.lock().expect("accounts");
     for (k, a) in accounts.iter_mut() {
         let Some(id) = parse_bot_id(k) else { continue };
@@ -1070,7 +1087,16 @@ pub fn sync_custom_companions_to_leader(world: &World) {
             continue;
         }
         let Some(bot) = a.role.as_mut() else { continue };
-        if bot.team_id == 0 || bot.stats.is_dead() || bot.stats.fight_state != 0 {
+        if bot.team_id == 0 || bot.stats.is_dead() {
+            continue;
+        }
+        if let Some(&(lw, lfs)) = leader_states.get(&bot.team_id) {
+            if bot.world == lw && !world.safe_zones.contains_key(&bot.world) && bot.stats.fight_state != lfs {
+                bot.stats.set_fight_state(lfs);
+                bot.stat_dirty = true;
+            }
+        }
+        if bot.stats.fight_state != 0 {
             continue;
         }
         bot.stats.life = bot.stats.life_max;
@@ -1634,6 +1660,8 @@ mod tests {
         // 5. Full heal & durability repair in town (fight_state == 0).
         {
             let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.stats.fight_state = 0;
             let bot = accounts.get_mut(&key).unwrap().role.as_mut().unwrap();
             bot.stats.life = 10;
             bot.stats.mana = 5;
@@ -1655,6 +1683,25 @@ mod tests {
                     assert_eq!(it.durability, it.max_durability);
                 }
             }
+        }
+
+        // 6. Wilderness/cave map without safe_zones syncs fight_state from leader (avoids stuck "khu vực an toàn").
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.world = 319;
+            leader.x = 52_000;
+            leader.y = 114_000;
+            leader.stats.fight_state = 1;
+            let bot = accounts.get_mut(&key).unwrap().role.as_mut().unwrap();
+            bot.stats.fight_state = 0;
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert_eq!(bot.world, 319);
+            assert_eq!(bot.stats.fight_state, 1, "wilderness companion must inherit leader fight_state=1");
         }
     }
 }
