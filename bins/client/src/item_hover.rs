@@ -209,6 +209,18 @@ pub fn is_not_useable(item: &ClientItem, stats: &PlayerStats) -> bool {
     item.genre == 0 && !(m.level && m.strength && m.dexterity && m.sex && m.faction)
 }
 
+/// Name colour shared by item tooltips and chat links.
+pub fn chat_item_color(item: &ClientItem) -> Color {
+    match item.quality {
+        _ if item.genre != 0 => WHITE,
+        _ if item.is_broken() => BROKEN,
+        0 => WHITE,
+        1 => BLUE,
+        3 => PURPLE,
+        _ => YELLOW,
+    }
+}
+
 /// `KItem::GetDesc`: name, price while trading, element, story, base values, requirements, magic.
 pub fn item_lines(
     item: &ClientItem,
@@ -217,14 +229,7 @@ pub fn item_lines(
     stats: &PlayerStats,
     trading: bool,
 ) -> Vec<TipLine> {
-    let name_color = match item.quality {
-        _ if item.genre != 0 => WHITE,
-        _ if item.is_broken() => BROKEN,
-        0 => WHITE,
-        1 => BLUE,
-        3 => PURPLE,
-        _ => YELLOW,
-    };
+    let name_color = chat_item_color(item);
     let mut out = vec![line(item.name.clone(), name_color)];
     if trading && item.is_sellable() {
         out.push(line(format!("Giá: {}", item.sell_price()), WHITE));
@@ -622,6 +627,7 @@ pub enum HoverTarget {
     QuickSlot(u8),
     Shop(i32, usize),
     Skill(SkillPlace, u16),
+    ChatItem(Entity),
 }
 
 /// Where the mouse finds a skill.
@@ -681,10 +687,12 @@ pub struct HoverSources<'w, 's> {
     shop: Res<'w, ShopState>,
     catalog: Res<'w, ShopCatalog>,
     pointer: Res<'w, UiPointerState>,
+    chat: Res<'w, crate::chat_ui::ChatState>,
     potions: Res<'w, PotionCatalog>,
     magics: Res<'w, MagicItemCatalog>,
     stories: Res<'w, ItemStories>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
+    chat_items: Query<'w, 's, (Entity, &'static crate::chat_ui::ChatItemLink, &'static ComputedNode, &'static UiGlobalTransform)>,
     skill: SkillHover<'w>,
 }
 
@@ -738,6 +746,12 @@ impl HoverSources<'_, '_> {
         Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
     }
 
+    fn describe_chat_link(&self, link: &crate::chat_emotes::ChatLinkedItem) -> Tip {
+        let item = &link.item;
+        let lines = item_lines(item, self.stories.of(item), link.worn, &self.stats, false);
+        Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
+    }
+
     fn current(&mut self) -> Option<(HoverTarget, Tip)> {
         self.current_skill().or_else(|| self.current_item())
     }
@@ -745,6 +759,14 @@ impl HoverSources<'_, '_> {
     fn current_item(&self) -> Option<(HoverTarget, Tip)> {
         if !self.f.in_game {
             return None;
+        }
+        if self.pointer.allows(UiSurfaceKind::Chat) && !self.chat.link_popup_open() {
+            let cursor = self.pointer.cursor_phys?;
+            if let Some((entity, link, _, _)) = self.chat_items.iter().find(|(_, _, node, transform)|
+                node.size.x > 0.0 && node.contains_point(**transform, cursor))
+            {
+                return Some((HoverTarget::ChatItem(entity), self.describe_chat_link(&link.0)));
+            }
         }
         let of_item = |it: &ClientItem| Some((HoverTarget::Item(it.uid), self.describe(it, None)));
         if bag_or_status_has_pointer(&self.pointer) {
@@ -1358,6 +1380,7 @@ mod tests {
             world.init_resource::<ShopState>();
             world.init_resource::<ShopCatalog>();
             world.init_resource::<UiPointerState>();
+            world.init_resource::<crate::chat_ui::ChatState>();
             world.init_resource::<UiLayoutMetrics>();
             world.init_resource::<PotionCatalog>();
         world.init_resource::<MagicItemCatalog>();

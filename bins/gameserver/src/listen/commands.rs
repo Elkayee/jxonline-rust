@@ -7411,7 +7411,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if invisible { 1 } else { 0 }
             )
         }
-        "say" => {
+        "say" | "saylinks" => {
             const MAX_CHAT_LEN_BYTES: usize = 255;
             const CHAT_COOLDOWN_TICKS: u64 = 20;
             let Some(name) = account.clone() else {
@@ -7443,7 +7443,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "ok say\n".to_string();
             }
             let clean = clean_line(&text);
-            if clean.len() > MAX_CHAT_LEN_BYTES {
+            let linked = if verb == "saylinks" {
+                match jx_data::chat_link::split_draft(&clean) {
+                    Some(parts) => Some(parts),
+                    None => return "fail invalid_item_link\n".to_string(),
+                }
+            } else { None };
+            if (linked.is_none() && clean.len() > MAX_CHAT_LEN_BYTES) || clean.len() > 2048 {
                 return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n".to_string();
             }
             let now = world.frames.load(Ordering::Relaxed);
@@ -7470,6 +7476,50 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             if chat_forbidden {
                 return "msg Bạn đang bị cấm trò chuyện!\nfail chat_forbidden\n".to_string();
             }
+            // Only the server can supply item details. Resolve every ID against the
+            // sender's current bag or equipment before publishing any message.
+            let mut bot_text = clean.clone();
+            let linked_payload = if let Some(parts) = linked {
+                bot_text.clear();
+                let stats = &accounts.get(&name).and_then(|a| a.role.as_ref()).unwrap().stats;
+                let mut encoded = Vec::new();
+                let mut display_len = 0usize;
+                for (text, uid) in parts {
+                    display_len += text.len();
+                    bot_text.push_str(&text);
+                    encoded.push(jx_data::chat_link::hex_encode(&text));
+                    if let Some(uid) = uid {
+                        let item = stats
+                            .bag
+                            .iter()
+                            .find(|i| i.uid == uid)
+                            .map(|i| (i, 0, None))
+                            .or_else(|| {
+                                stats.equipped.iter().enumerate().find_map(|(slot, i)| {
+                                    i.as_ref()
+                                        .filter(|i| i.uid == uid)
+                                        .map(|i| (i, stats.equip_active_count(slot), Some(slot)))
+                                })
+                            });
+                        let Some((item, active, worn)) = item else {
+                            return "msg Vật phẩm không còn thuộc hành trang hoặc trang bị.\nfail invalid_item_link\n"
+                                .to_string();
+                        };
+                        display_len += item.name.len() + 2;
+                        bot_text.push_str(&format!("[{}]", item.name));
+                        let snapshot =
+                            jx_data::chat_link::item_snapshot(&item.protocol_fields(active), worn);
+                        encoded.push(jx_data::chat_link::hex_encode(&snapshot));
+                    }
+                }
+                if display_len > MAX_CHAT_LEN_BYTES {
+                    return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n"
+                        .to_string();
+                }
+                Some(encoded.join("."))
+            } else {
+                None
+            };
             // Only the people of a channel may read it.
             let mut whisper_target_acct: Option<String> = None;
             let team = match channel {
@@ -7520,7 +7570,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             match goddess.queue_offline_whisper(
                                 target_name,
                                 &role_name,
-                                &clean,
+                                &bot_text,
                                 jx_role::MAX_OFFLINE_WHISPERS,
                             ) {
                                 Ok(()) => {
@@ -7528,8 +7578,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                     if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                                         me.last_chat_tick = Some(now);
                                     }
+                                    let echo = match linked_payload.as_deref() {
+                                        Some(payload) => format!("chatlink whisper ->{target_name} {payload}"),
+                                        None => format!("chat whisper ->{target_name} {bot_text}"),
+                                    };
                                     return format!(
-                                        "chat whisper ->{target_name} {clean}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
+                                        "{echo}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
                                     );
                                 }
                                 Err(jx_role::ClientError::Remote { code, .. }) if code == "blacklisted" => {
@@ -7551,13 +7605,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n"
                                     .to_string();
                             }
-                            social_rt.queue_offline_whisper(&canonical_target, &role_name, &clean);
+                            social_rt.queue_offline_whisper(&canonical_target, &role_name, &bot_text);
                             drop(social_rt);
                             if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                                 me.last_chat_tick = Some(now);
                             }
+                            let echo = match linked_payload.as_deref() {
+                                Some(payload) => format!("chatlink whisper ->{target_name} {payload}"),
+                                None => format!("chat whisper ->{target_name} {bot_text}"),
+                            };
                             return format!(
-                                "chat whisper ->{target_name} {clean}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
+                                "{echo}\nmsg {target_disp} hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.\nok say\n"
                             );
                         }
                     }
@@ -7592,8 +7650,16 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             if channel == "whisper" {
                 let target_name = whisper_target.as_deref().unwrap_or("");
-                let recv_line = format!("chat whisper {role_name} {clean}");
-                let echo_line = format!("chat whisper ->{target_name} {clean}");
+                let (recv_line, echo_line) = match linked_payload {
+                    Some(payload) => (
+                        format!("chatlink whisper {role_name} {payload}"),
+                        format!("chatlink whisper ->{target_name} {payload}"),
+                    ),
+                    None => (
+                        format!("chat whisper {role_name} {clean}"),
+                        format!("chat whisper ->{target_name} {clean}"),
+                    ),
+                };
                 if let Some(target_acct) = whisper_target_acct.as_deref() {
                     if let Some(target) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
                         if (target.muted_channels & channel_bit) == 0 {
@@ -7603,7 +7669,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 return format!("{echo_line}\nok say\n");
             }
-            let line = format!("chat {channel} {role_name} {clean}");
+            let line = match linked_payload {
+                Some(payload) => format!("chatlink {channel} {role_name} {payload}"),
+                None => format!("chat {channel} {role_name} {clean}"),
+            };
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
                 if (other.muted_channels & channel_bit) != 0 {
@@ -7621,7 +7690,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             if channel == "near" {
                 drop(accounts);
-                world.modules.on_near_chat(world, &name, &clean);
+                world.modules.on_near_chat(world, &name, &bot_text);
             }
             format!("{line}\nok say\n")
         }

@@ -28,3 +28,5 @@ pub use tab::TabFile;
 pub use table_add::add_rows;
 pub use text::{decode_gbk, decode_text_utf8_first, encode_gbk};
 pub use vfs::{normalize, DataError, DataRoot};
+
+pub mod chat_link;

@@ -1179,6 +1179,10 @@ fn open_connection(addr: &str) -> std::io::Result<Link> {
     Ok(Link { reader: Box::new(s.try_clone()?), writer: Box::new(s.try_clone()?), tcp: Some(s) })
 }
 
+fn is_chat_event(line: &str) -> bool {
+    line.starts_with("chat ") || line.starts_with("chatlink ")
+}
+
 fn spawn_net_reader(
     r: Box<dyn Read + Send>,
     replies: Sender<String>,
@@ -1240,7 +1244,7 @@ fn spawn_net_reader(
                         || l == "datau_open"
                         || l.starts_with("datau ")
                         || l.starts_with("prise_open ")
-                        || l.starts_with("chat ")
+                        || is_chat_event(l)
                         || l.starts_with("player ")
                         || l == "players_end"
                         || l.starts_with("pmove ")
@@ -1770,6 +1774,18 @@ fn network(
             dialog.open = false;
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("chatlink ") {
+            let mut fields = rest.splitn(3, ' ');
+            if let (Some(channel), Some(sender), Some(payload)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                let is_friend =
+                    channel == "whisper" && !sender.starts_with("->") && friend.is_friend(sender);
+                chat.push_linked_with_friend(channel, sender, payload, is_friend);
+                audio.play_ui(audio::UiSound::ChatMsg);
+            }
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("chat ") {
             let mut it = rest.splitn(3, ' ');
             let ch = it.next().unwrap_or("all");
@@ -2109,7 +2125,18 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if matches!(parts[..], ["fail", "chat_cooldown"] | ["fail", "world_chat_cooldown", _]) {
+        } else if matches!(
+            parts[..],
+            [
+                "fail",
+                "chat_cooldown"
+                    | "invalid_item_link"
+                    | "msg_too_long"
+                    | "no_team"
+                    | "no_faction"
+                    | "channel_closed"
+            ] | ["fail", "world_chat_cooldown", _]
+        ) {
             chat.restore_last_draft();
         } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
             sync.take_position_reply(&parts);
@@ -6966,5 +6993,17 @@ mod tests {
         assert_eq!(npc_y.fract(), 0.0);
         assert_eq!((npc_x - cam_x).fract(), 0.0);
         assert_eq!((npc_y - cam_y).fract(), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod chat_event_tests {
+    use super::is_chat_event;
+
+    #[test]
+    fn forwards_plain_and_linked_chat_events() {
+        assert!(is_chat_event("chat near player hello"));
+        assert!(is_chat_event("chatlink near player 61.62.63"));
+        assert!(!is_chat_event("chatlink_fake near player text"));
     }
 }
