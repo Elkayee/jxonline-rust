@@ -2774,7 +2774,10 @@ pub fn apply_npc_skill_hit_to_player_with_team(
                 (eb.melee_ret_pct + role.status.curse_melee_return_p(now)).max(0),
             )
         } else {
-            (eb.range_ret, eb.range_ret_pct)
+            (
+                eb.range_ret,
+                (eb.range_ret_pct + role.status.curse_range_return_p(now)).max(0),
+            )
         };
         let reflect = calc_return_damage_mitigated(ret_flat, ret_pct, &channels, 0, 100);
         if reflect > 0 {

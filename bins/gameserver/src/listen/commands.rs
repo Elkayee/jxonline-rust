@@ -3593,8 +3593,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 };
                 attacker.dir = a_dir;
                 let a_dur_ms = attacker
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
+                    .attack_interval_ms(&world.player_tables, skill_id, now)
                     .clamp(180, 1200) as u32;
                 let a_act = action_kind_for_skill(&world.player_tables, skill_id);
                 let attacker_hash = crate::team::fnv1a(attacker_name);
@@ -3626,7 +3625,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                         }
                     }
                     8 => {
-                        let interval_ms = attacker.stats.attack_interval_ms(&world.player_tables, skill_id);
+                        let interval_ms = attacker.attack_interval_ms(&world.player_tables, skill_id, now);
                         let total = ((interval_ms * 18) / 1000).max(1);
                         let delay = ((total * 60 + 99) / 100).max(1) as u64;
                         strikes.push(PendingMeleeStrike {
@@ -3739,8 +3738,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             };
             attacker.dir = a_dir;
             let a_dur_ms = attacker
-                .stats
-                .attack_interval_ms(&world.player_tables, skill_id)
+                .attack_interval_ms(&world.player_tables, skill_id, now)
                 .clamp(180, 1200) as u32;
             let a_act = action_kind_for_skill(&world.player_tables, skill_id);
             let attacker_hash = crate::team::fnv1a(attacker_name);
@@ -3756,7 +3754,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {a_dur_ms} {a_x} {a_y} {t_x} {t_y} srv\n"
             );
             let cast_delay = skill_release_delay_frames(
-                attacker.stats.attack_interval_ms(&world.player_tables, skill_id),
+                attacker.attack_interval_ms(&world.player_tables, skill_id, now),
             );
             push_to_world_others_locked(&accounts, world, "", a_world, &cast_line);
             drop(accounts);
@@ -3844,8 +3842,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     };
     attacker.dir = a_dir;
     let a_dur_ms = attacker
-        .stats
-        .attack_interval_ms(&world.player_tables, skill_id)
+        .attack_interval_ms(&world.player_tables, skill_id, now)
         .clamp(180, 1200) as u32;
     let a_act = action_kind_for_skill(&world.player_tables, skill_id);
     let t_dir = target.dir;
@@ -3995,7 +3992,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         );
     }
     let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
-    let interval_ms = role.stats.attack_interval_ms(&world.player_tables, skill_id);
+    let interval_ms = role.attack_interval_ms(&world.player_tables, skill_id, now);
     if let Err(code) = role.check_skill_cadence(skill_id, now) {
         return format!("fail {code}\n");
     }
@@ -5230,8 +5227,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 };
                 role.dir = cdir;
                 let cdur = role
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
+                    .attack_interval_ms(&world.player_tables, skill_id, now)
                     .clamp(180, 1200) as u32;
                 let seed = now ^ ((skill_id as u64) << 12) ^ (tx as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
@@ -5281,7 +5277,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     "pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {tx} {ty} srv\n"
                 );
                 let cast_delay = skill_release_delay_frames(
-                    role.stats.attack_interval_ms(&world.player_tables, skill_id),
+                    role.attack_interval_ms(&world.player_tables, skill_id, now),
                 );
                 push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
                 drop(accounts);
@@ -5335,8 +5331,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 ];
                 let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
                 let cdur = role
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
+                    .attack_interval_ms(&world.player_tables, skill_id, now)
                     .clamp(180, 1200) as u32;
                 let attack_rating = role.stats.attack_rating_snapshot();
                 let seed = now ^ ((skill_id as u64) << 12) ^ (cx as u64);
@@ -5415,11 +5410,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
             // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
             let now = world.frames.load(Ordering::Relaxed);
-            let pre_action_frames = role.stats.action_frames(&world.player_tables, skill_id).max(0) as u64;
+            let pre_action_frames = role.action_frames(&world.player_tables, skill_id, now).max(0) as u64;
             let pre_delay_frames = role.stats.skill_delay_frames(&world.player_tables, skill_id);
             let cdur = role
-                .stats
-                .attack_interval_ms(&world.player_tables, skill_id)
+                .attack_interval_ms(&world.player_tables, skill_id, now)
                 .clamp(220, 1200) as u32;
             let mut emei_93_ally_heal: Option<(i32, i32, u64, (i32, i32, i32), crate::player::SkillDef)> = None;
             let mut ally_buff_cast: Option<(i32, i32, crate::player::AuraStateBonus, i32)> = None;
@@ -5499,11 +5493,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     89 | 332 => {
                         "Vui lòng bật kỹ năng này như vòng sáng hỗ trợ!".to_string()
                     }
-                    712 => {
-                        let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
-                        role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
-                        format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
-                    }
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
                             if (d.skill_style == 2 || d.skill_style == 0) && !d.lvl_set_script.is_empty() {
@@ -5535,10 +5524,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if applied_lua_buff {
                             "Kích hoạt võ công hỗ trợ thành công!".to_string()
                         } else {
-                            let hp_gain = (role.stats.life_max / 10).max(40);
-                            role.stats.life = (role.stats.life + hp_gain).min(role.stats.life_max);
-                            role.stats.stamina = role.stats.stamina_max;
-                            "Kích hoạt võ công hỗ trợ thành công!".to_string()
+                            "Võ công hỗ trợ này không có tác dụng bổ sung!".to_string()
                         }
                     }
                 }
@@ -5850,8 +5836,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 };
                 role.dir = adir;
                 let adur_ms = role
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
+                    .attack_interval_ms(&world.player_tables, skill_id, now)
                     .clamp(180, 1200) as u32;
                 let aact = action_kind_for_skill(&world.player_tables, skill_id);
                 let caster_hash = crate::team::fnv1a(&name);
@@ -5970,7 +5955,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             }
                             // `DoBlurAttack` (`0x0809bed0`) / `OnSpecial1` (`0x0809cae0`): fires at 60% frame.
                             8 => {
-                                let interval_ms = role.stats.attack_interval_ms(&world.player_tables, skill_id);
+                                let interval_ms = role.attack_interval_ms(&world.player_tables, skill_id, now);
                                 let total = ((interval_ms * 18) / 1000).max(1);
                                 let delay = ((total * 60 + 99) / 100).max(1) as u64;
                                 strikes.push(PendingMeleeStrike {
@@ -6076,7 +6061,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     flush_pending(role, &world.player_tables, &mut out);
                     out.push_str(&format!("ok attack {npc_id}\n"));
                     let cast_delay = skill_release_delay_frames(
-                        role.stats.attack_interval_ms(&world.player_tables, skill_id),
+                        role.attack_interval_ms(&world.player_tables, skill_id, now),
                     );
                     drop(accounts);
                     if let Some((pw, pline)) = pending_cast_push {
