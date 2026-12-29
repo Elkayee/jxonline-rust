@@ -403,8 +403,9 @@ pub(crate) fn clear_role_effects_on_death(role: &mut Role) {
     role.status.clear();
     role.stats.clear_potion_states();
     role.stats.life_replenish.clear();
-    if !role.stats.skill_states.is_empty() {
-        role.stats.skill_states.clear();
+    let before = role.stats.skill_states.len();
+    role.stats.skill_states.retain(|s| s.keep_on_death);
+    if role.stats.skill_states.len() != before {
         role.stat_dirty = true;
     }
     role.active_aura = None;
@@ -637,6 +638,8 @@ impl Role {
                     skill_id: s.skill_id,
                     level: s.level,
                     remaining_frames: s.remaining_frames,
+                    state_type: s.state_type,
+                    keep_on_death: s.keep_on_death,
                 })
                 .collect(),
             stations: self.stats.stations.clone(),
@@ -826,6 +829,8 @@ impl Role {
                 skill_id: s.skill_id,
                 level: s.level,
                 remaining_frames: s.remaining_frames,
+                state_type: s.state_type,
+                keep_on_death: s.keep_on_death,
             })
             .collect();
         stats.timer_task_id = data.timer_task_id;

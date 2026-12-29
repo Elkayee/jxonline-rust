@@ -2061,6 +2061,8 @@ pub struct SkillStateEntry {
     pub skill_id: u16,
     pub level: i32,
     pub remaining_frames: i32,
+    pub state_type: i32,
+    pub keep_on_death: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3145,6 +3147,18 @@ impl CharacterStats {
         state_type: i32,
         force: bool,
     ) -> bool {
+        self.apply_skill_state_full(skill_id, level, frames, state_type, force, false)
+    }
+
+    pub fn apply_skill_state_full(
+        &mut self,
+        skill_id: u16,
+        level: i32,
+        frames: i32,
+        state_type: i32,
+        force: bool,
+        keep_on_death: bool,
+    ) -> bool {
         if skill_id == 0 || level <= 0 || frames < 0 {
             return false;
         }
@@ -3156,6 +3170,8 @@ impl CharacterStats {
             let existing = &mut self.skill_states[idx];
             if force || state_type != 0 {
                 existing.level = level;
+                existing.state_type = state_type;
+                existing.keep_on_death = keep_on_death;
                 if state_type != 0 {
                     existing.remaining_frames = frames;
                 }
@@ -3163,10 +3179,14 @@ impl CharacterStats {
             }
             if existing.level == level {
                 existing.remaining_frames = frames;
+                existing.state_type = state_type;
+                existing.keep_on_death = keep_on_death;
                 return true;
             }
             if existing.level < level {
                 existing.level = level;
+                existing.state_type = state_type;
+                existing.keep_on_death = keep_on_death;
                 return true;
             }
             return false;
@@ -3178,6 +3198,8 @@ impl CharacterStats {
             skill_id,
             level,
             remaining_frames: frames,
+            state_type,
+            keep_on_death,
         });
         true
     }
@@ -6391,6 +6413,14 @@ mod tests {
         assert!(stats.tick_skill_states());
         assert_eq!(stats.exp_multiplier(), 1);
         assert_eq!(stats.defense(), base_def);
+
+        // `keep_on_death` and `state_type` persist through `SkillStateData` (backward compatible with old JSON)
+        assert!(stats.apply_skill_state_full(440, 2, 500, 1, false, true));
+        let st = stats.skill_states.iter().find(|s| s.skill_id == 440).unwrap();
+        assert_eq!((st.level, st.remaining_frames, st.state_type, st.keep_on_death), (2, 500, 1, true));
+        let old_json = r#"{"skill_id":441,"level":1,"remaining_frames":120}"#;
+        let old: jx_role::SkillStateData = serde_json::from_str(old_json).unwrap();
+        assert_eq!((old.state_type, old.keep_on_death), (0, false));
         assert_eq!(stats.lucky(), 10);
     }
 
