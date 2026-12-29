@@ -68,8 +68,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::prelude::*;
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::{
+    prelude::*,
+    render::{
+        view::screenshot::{save_to_disk, Screenshot},
+        settings::{WgpuSettings, Backends},
+        RenderPlugin,
+    },
+    window::WindowMode,
+};
 
 use files::Files;
 use module::ClientSet;
@@ -857,20 +864,32 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let mut initial_chat = chat_ui::ChatState::welcome(name.as_deref().unwrap_or("Võ Lâm Truyền Kỳ"));
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
+    app.add_plugins(
+            DefaultPlugins
+            .set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
             filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
             ..default()
-        }).set(WindowPlugin {
-            primary_window: Some(Window {
-                title: name.clone().unwrap_or_else(|| "JX Online".into()),
-                resolution: window_size.into(),
-                mode: window_mode,
-                resizable: true,
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: name.clone().unwrap_or_else(|| "JX Online".into()),
+                    resolution: window_size.into(),
+                    mode: window_mode,
+                    resizable: true,
+                    ..default()
+                }),
                 ..default()
-            }),
-            ..default()
-        }))
+            })
+            .set(RenderPlugin {
+                    render_creation: WgpuSettings {
+                        // Bạn có thể ép buộc sử dụng backend cụ thể nếu gặp lỗi surface (ví dụ: Vulkan, Gl, hoặc Dx12)
+                        backends: Some(Backends::PRIMARY), // Hoặc Backends::PRIMARY
+                        ..default()
+                    }.into(),
+                    ..default()
+            })
+        )
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
