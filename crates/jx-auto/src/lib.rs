@@ -31,6 +31,10 @@ pub const MSG_RETURN_FROM_PORTAL: &str =
     "Auto: Quay lại bãi luyện công qua Thổ Địa Phù!";
 pub const MSG_SAFE_ZONE: &str =
     "Auto: Bạn đang trong khu an toàn — hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công.";
+pub const MSG_LOGISTICS_NO_MONEY: &str =
+    "Auto hậu cần: Không đủ bạc để mua thuốc — dừng bước mua.";
+pub const MSG_LOGISTICS_NO_NPC: &str =
+    "Auto hậu cần: Không tới được NPC cửa hàng/thợ rèn — dừng bước hậu cần.";
 
 pub const POTION_COOLDOWN_SECS: f32 = 0.85;
 pub const ANTI_POISON_COOLDOWN_SECS: f32 = 1.0;
@@ -182,6 +186,21 @@ pub struct AutoConfig {
     pub combo_life_slots: [u8; 3],
     /// `OtherAntiPoisonCK` / `UsePoisonCK`: automatically use antidote when poisoned.
     pub anti_poison: bool,
+    // --- Town Logistics (VLOFFLINE `OtherRepairEqCK`, `OtherSellTrashCK`, `VTMuaThuoc*`, #680) ---
+    /// `OtherRepairEqCK`: repair damaged equipped items when in town.
+    pub auto_repair: bool,
+    /// `OtherSellTrashCK` / `SellTrash`: sell unprotected trash equipment (safe default: OFF).
+    pub sell_trash: bool,
+    /// `SaveTrashPrice`: keep equipment priced strictly above this value (`0` = disabled).
+    pub save_trash_price: i32,
+    /// `VTMuaThuoc*`: auto-buy HP potions in town (safe default: OFF).
+    pub buy_hp_enabled: bool,
+    pub buy_hp_target: u16,
+    pub buy_hp_threshold: u16,
+    /// `VTMuaThuoc*`: auto-buy MP potions in town (safe default: OFF).
+    pub buy_mp_enabled: bool,
+    pub buy_mp_target: u16,
+    pub buy_mp_threshold: u16,
     // --- Town Portal conditions (`TP*`) ---
     /// Emergency Town Portal when HP <= 18% and both HP & dual potions are empty.
     pub auto_portal: bool,
@@ -284,6 +303,15 @@ impl Default for AutoConfig {
             combo_life_gap_ms: 300,
             combo_life_slots: [1, 3, 2],
             anti_poison: false,
+            auto_repair: false,
+            sell_trash: false,
+            save_trash_price: 0,
+            buy_hp_enabled: false,
+            buy_hp_target: 20,
+            buy_hp_threshold: 5,
+            buy_mp_enabled: false,
+            buy_mp_target: 20,
+            buy_mp_threshold: 5,
             auto_portal: false,
             tp_life_less: false,
             tp_life_val: 0,
@@ -321,6 +349,134 @@ impl Default for AutoConfig {
             return_to_anchor: true,
         }
     }
+}
+
+/// Item metadata inspected by town logistics (`#680`) for repair and safe trash selling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogisticsItem {
+    pub uid: u32,
+    pub genre: u8,
+    pub detail: u16,
+    pub quality: u8,
+    pub is_equipped: bool,
+    pub is_locked: bool,
+    pub is_quest: bool,
+    pub matches_filter: bool,
+    pub durability: i32,
+    pub max_durability: i32,
+    pub price: i32,
+}
+
+/// Town logistics step tracking so failed steps stop instead of looping forever.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogisticsStep {
+    #[default]
+    Idle,
+    Repairing,
+    Selling,
+    Buying,
+    Done,
+    Failed,
+}
+
+/// Returns `true` if `item` must NEVER be sold by Auto (`#680`).
+pub fn is_protected_from_sell(cfg: &AutoConfig, item: &LogisticsItem) -> bool {
+    if item.is_equipped || item.is_locked || item.is_quest {
+        return true;
+    }
+    // Always protect Hoàng Kim (`quality >= 2`) and filter matches.
+    if item.quality >= 2 || item.matches_filter {
+        return true;
+    }
+    // Only equipment (`genre == 0`) can be auto-sold as trash.
+    if item.genre != 0 {
+        return true;
+    }
+    if cfg.save_trash_price > 0 && item.price > cfg.save_trash_price {
+        return true;
+    }
+    false
+}
+
+/// Returns UIDs of equipped repairable items that have lost durability.
+pub fn plan_repairs(cfg: &AutoConfig, items: &[LogisticsItem]) -> Vec<u32> {
+    if !cfg.auto_repair {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter(|it| {
+            it.is_equipped
+                && it.max_durability > 0
+                && it.durability >= 0
+                && it.durability < it.max_durability
+        })
+        .map(|it| it.uid)
+        .collect()
+}
+
+/// Returns UIDs of trash items safe to sell. Guaranteed never to include protected items.
+pub fn plan_sell_trash(cfg: &AutoConfig, items: &[LogisticsItem]) -> Vec<u32> {
+    if !cfg.sell_trash {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter(|it| !is_protected_from_sell(cfg, it))
+        .map(|it| it.uid)
+        .collect()
+}
+
+/// Computes `(buy_hp_qty, buy_mp_qty, warning_msg)` for `VTMuaThuoc*` (clamped `1..=200`).
+pub fn plan_buy_potions(
+    cfg: &AutoConfig,
+    hp_count: i32,
+    mp_count: i32,
+    money: i32,
+    hp_unit_price: i32,
+    mp_unit_price: i32,
+) -> (Option<u16>, Option<u16>, Option<&'static str>) {
+    let mut rem_money = money.max(0) as i64;
+    let mut warn = None;
+
+    let buy_hp = if cfg.buy_hp_enabled && hp_count < cfg.buy_hp_threshold as i32 {
+        let target = cfg.buy_hp_target.clamp(1, 200) as i32;
+        let need = (target - hp_count.max(0)).max(0);
+        if need > 0 {
+            let cost = (need as i64) * (hp_unit_price.max(0) as i64);
+            if cost <= rem_money {
+                rem_money -= cost;
+                Some(need as u16)
+            } else {
+                warn = Some(MSG_LOGISTICS_NO_MONEY);
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let buy_mp = if cfg.buy_mp_enabled && mp_count < cfg.buy_mp_threshold as i32 {
+        let target = cfg.buy_mp_target.clamp(1, 200) as i32;
+        let need = (target - mp_count.max(0)).max(0);
+        if need > 0 {
+            let cost = (need as i64) * (mp_unit_price.max(0) as i64);
+            if cost <= rem_money {
+                Some(need as u16)
+            } else {
+                warn = Some(MSG_LOGISTICS_NO_MONEY);
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (buy_hp, buy_mp, warn)
 }
 
 /// Reason a Town Portal was triggered by Auto.
@@ -418,6 +574,7 @@ pub struct AutoState {
     pub stuck_t: f32,
     pub blacklist: HashMap<u32, f32>,
     pub warned_safe_zone: bool,
+    pub logistics_step: LogisticsStep,
     pub combat_step: u8,
     pub opener_used_for: Option<u32>,
 }
@@ -429,6 +586,7 @@ impl AutoState {
         self.stuck_target = None;
         self.stuck_t = 0.0;
         self.blacklist.clear();
+        self.logistics_step = LogisticsStep::Idle;
         self.aura_step = 0;
         self.combat_step = 0;
         self.opener_used_for = None;
@@ -1158,6 +1316,15 @@ mod tests {
             life_rep_pct: 70,
             life_rep_skill: 93,
             pickup: PickupFilter::GoldAndMoney,
+            auto_repair: true,
+            sell_trash: true,
+            save_trash_price: 5000,
+            buy_hp_enabled: true,
+            buy_hp_target: 30,
+            buy_hp_threshold: 8,
+            buy_mp_enabled: true,
+            buy_mp_target: 25,
+            buy_mp_threshold: 5,
             pick_money: true,
             pick_equip: true,
             pick_not_equip: false,
@@ -1179,6 +1346,10 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert!(!partial.auto_repair);
+        assert!(!partial.sell_trash);
+        assert!(!partial.buy_hp_enabled);
+        assert!(!partial.buy_mp_enabled);
         assert!(partial.pick_money);
         assert!(partial.save_jewelry);
         assert!(!partial.filter_equip_enabled);
@@ -1403,6 +1574,59 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn sell_trash_never_sells_protected_items_and_buy_potions_checks_money() {
+        let mut cfg = AutoConfig::default();
+        cfg.auto_repair = true;
+        cfg.sell_trash = true;
+        cfg.save_trash_price = 1000;
+        cfg.buy_hp_enabled = true;
+        cfg.buy_hp_target = 20;
+        cfg.buy_hp_threshold = 5;
+        cfg.buy_mp_enabled = true;
+        cfg.buy_mp_target = 20;
+        cfg.buy_mp_threshold = 5;
+
+        let mk = |uid, genre, quality, eq, locked, quest, filter, dur, price| LogisticsItem {
+            uid,
+            genre,
+            detail: 0,
+            quality,
+            is_equipped: eq,
+            is_locked: locked,
+            is_quest: quest,
+            matches_filter: filter,
+            durability: dur,
+            max_durability: 100,
+            price,
+        };
+
+        let items = vec![
+            mk(1, 0, 0, true, false, false, false, 40, 100),   // equipped & damaged -> repair only
+            mk(2, 0, 0, false, true, false, false, 100, 100),  // locked -> protected
+            mk(3, 0, 0, false, false, true, false, 100, 100),  // quest -> protected
+            mk(4, 0, 2, false, false, false, false, 100, 100), // Hoàng Kim -> protected
+            mk(5, 0, 1, false, false, false, true, 100, 100),  // matches filter -> protected
+            mk(6, 1, 0, false, false, false, false, 0, 100),   // potion (genre != 0) -> protected
+            mk(7, 0, 0, false, false, false, false, 100, 1500),// price > save_trash_price -> protected
+            mk(8, 0, 0, false, false, false, false, 100, 200), // true trash -> SOLD!
+        ];
+
+        assert_eq!(plan_repairs(&cfg, &items), vec![1]);
+        assert_eq!(plan_sell_trash(&cfg, &items), vec![8]);
+
+        // Disabled sell_trash sells nothing
+        cfg.sell_trash = false;
+        assert!(plan_sell_trash(&cfg, &items).is_empty());
+
+        // Buying potions: stops cleanly with warning when out of money
+        let (hp, mp, warn) = plan_buy_potions(&cfg, 2, 3, 2_000, 100, 100);
+        assert_eq!((hp, mp, warn), (Some(18), None, Some(MSG_LOGISTICS_NO_MONEY)));
+
+        let (hp2, mp2, warn2) = plan_buy_potions(&cfg, 2, 3, 5_000, 100, 100);
+        assert_eq!((hp2, mp2, warn2), (Some(18), Some(17), None));
     }
 
     #[test]
