@@ -4,9 +4,13 @@
 //! build keeps those files loose under `data/server` and does not open paks.
 
 mod ini;
+pub mod quest_coord;
 mod obstacle;
+mod pack;
 mod skill_names;
 mod tab;
+mod table_add;
+pub mod ten_file;
 mod text;
 mod vfs;
 
@@ -19,6 +23,8 @@ pub use obstacle::{
     OBSTACLE_JUMP_FLY, OBSTACLE_NORMAL, OBSTACLE_NULL, OBSTACLE_TYPE_EMPTY, OBSTACLE_TYPE_FULL,
     OBSTACLE_TYPE_LB, OBSTACLE_TYPE_LT, OBSTACLE_TYPE_RB, OBSTACLE_TYPE_RT,
 };
+pub use pack::{original_pack_dir, Layer, Pack, PackError, Start};
 pub use tab::TabFile;
+pub use table_add::add_rows;
 pub use text::{decode_gbk, decode_text_utf8_first, encode_gbk};
 pub use vfs::{normalize, DataError, DataRoot};

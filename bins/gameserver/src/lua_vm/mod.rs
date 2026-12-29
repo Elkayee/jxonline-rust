@@ -305,6 +305,8 @@ unsafe extern "C" fn lua_guard_hook(l: *mut c_void, _ar: *mut c_void) {
     }
 }
 
+use jx_lua as _;
+
 extern "C" {
     fn luaL_newstate() -> *mut c_void;
     fn lua_close(l: *mut c_void);
@@ -1385,6 +1387,7 @@ fn register_jx_api(st: &LuaState) {
         ("SetPKFlag", cb_noop_zero),
         ("ForbidChangePK", cb_forbid_change_pk),
         ("SetCreateTeam", cb_set_create_team),
+        ("SetChatFlag", cb_set_chat_flag),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
         ("AddLeadExp", cb_add_lead_exp),
@@ -1585,7 +1588,7 @@ thread_local! {
 }
 
 fn script_cache_key(script_vpath: &str) -> String {
-    script_vpath.trim().replace('/', "\\").to_ascii_lowercase()
+    jx_data::ten_file::to_new(script_vpath.trim()).replace('/', "\\").to_ascii_lowercase()
 }
 
 /// Checks whether `script_vpath` or any transitively `Include(...)`d script references
@@ -1865,7 +1868,7 @@ fn run_loaded_script_multi(
         bench: None,
     };
     ctx.included
-        .insert(script_vpath.trim().replace('/', "\\").to_ascii_lowercase());
+        .insert(script_cache_key(script_vpath));
 
     unsafe {
         (st.lib.pushlightuserdata)(st.ptr, (&mut ctx as *mut ScriptCtx<'_>).cast());
