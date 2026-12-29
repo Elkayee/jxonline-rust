@@ -10,6 +10,7 @@ pub mod config;
 pub mod companion_paths;
 pub mod companion_squad;
 pub mod companion_store;
+pub mod companion_support;
 pub mod economy;
 pub mod events;
 pub mod lod;
