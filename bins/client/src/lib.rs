@@ -16,6 +16,7 @@ mod cursor;
 mod dialog_ui;
 mod esc_menu;
 mod follow;
+mod menu_state_ui;
 mod team_ui;
 mod tong_ui;
 mod files;
@@ -909,6 +910,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
+        .insert_resource(menu_state_ui::MenuStates::default())
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(tong_ui::TongState::default())
         .insert_resource(friend_ui::FriendState::default())
@@ -1048,6 +1050,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
+            menu_state_ui::sync_menu_state_overhead,
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
@@ -1373,6 +1376,7 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    menu_states: ResMut<'w, menu_state_ui::MenuStates>,
     tong: ResMut<'w, tong_ui::TongState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
@@ -1404,6 +1408,7 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut menu_states,
         mut tong,
         mut friend,
         mut sysmsg,
@@ -1453,11 +1458,15 @@ fn network(
             continue;
         }
         if team.handle_line(&msg) {
+            menu_states.sync_team_open(team.open);
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
                 }
             }
+            continue;
+        }
+        if menu_states.handle_line(&msg, fnv1a_acct(&f.account)) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -2363,6 +2372,8 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
+    let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
+    commands.insert_resource(icons);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
