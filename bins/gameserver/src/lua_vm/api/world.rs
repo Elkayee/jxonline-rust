@@ -1,5 +1,42 @@
 use super::*;
 
+lua_cb!(cb_get_map_player_list, |ctx, lib, l| {
+    let requested = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let world = if requested <= 0 { ctx.cur_mission_world(l) } else { requested };
+    let mut players = LUA_WORLD_SNAPSHOT.with(|cell| {
+        cell.borrow().map_players.get(&world).cloned().unwrap_or_default()
+    });
+    players.sort_unstable();
+    (lib.createtable)(l, players.len() as i32, 0);
+    for (i, id) in players.into_iter().enumerate() {
+        (lib.pushinteger)(l, id as i64);
+        (lib.seti)(l, -2, (i + 1) as i64);
+    }
+    1
+});
+
+// DropItem(world, x, y, owner, genre, detail, particular, level, series, ...).
+lua_cb!(cb_drop_item, |ctx, lib, l| {
+    if (lib.gettop)(l) < 9 {
+        return 0;
+    }
+    let arg = |n| (lib.tointegerx)(l, n, ptr::null_mut()) as i32;
+    let world_id = arg(1);
+    let genre = arg(5);
+    let detail = arg(6);
+    let particular = arg(7);
+    let series = arg(9);
+    if world_id > 0 && (0..=255).contains(&genre) && (0..=65535).contains(&detail)
+        && (0..=65535).contains(&particular) && (0..=4).contains(&series)
+    {
+        ctx.world_npc_ops.push(NpcOp::DropItem {
+            world_id, x: arg(2), y: arg(3), genre: genre as u8, detail: detail as u16,
+            particular: particular as u16, level: arg(8).max(1), series: series as u8,
+        });
+    }
+    0
+});
+
 lua_cb!(cb_new_world, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     if top < 3 {
