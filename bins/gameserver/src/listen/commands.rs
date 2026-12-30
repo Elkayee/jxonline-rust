@@ -5699,20 +5699,19 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail cast <skill_id>\n".to_string();
             };
-            let first_arg = parts.next();
-            let second_arg = parts.next();
-            let (target_player_id, ground_xy) = match (first_arg, second_arg) {
-                (Some(tok), None) if tok.starts_with('@') => {
-                    let Ok(pid) = tok[1..].parse::<u32>() else {
-                        return "fail bad_target\n".to_string();
-                    };
-                    (Some(pid), None)
-                }
+            let arg1 = parts.next();
+            let arg2 = parts.next();
+            let (target_player_id, ground_xy) = match (arg1, arg2) {
+                (Some(tok), None) if tok.starts_with('@') => match tok[1..].parse::<u32>() {
+                    Ok(pid) => (Some(pid), None),
+                    Err(_) => return "fail bad_target\n".to_string(),
+                },
                 (Some(xs), Some(ys)) => match (xs.parse::<i32>(), ys.parse::<i32>()) {
                     (Ok(x), Ok(y)) => (None, Some((x, y))),
                     _ => return "fail bad_coords\n".to_string(),
                 },
-                _ => (None, None),
+                (None, None) => (None, None),
+                _ => return "fail bad_coords\n".to_string(),
             };
             if let Some(target_pid) = target_player_id {
                 return cast_on_ally(world, &name, skill_id, target_pid);
@@ -5721,47 +5720,107 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return lay_trap(world, &name, skill_id);
             }
             let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                return "fail enter first\n".to_string();
+            let Some(sdef_ref) = world.player_tables.skill_def(skill_id) else {
+                return "fail unknown_skill\n".to_string();
             };
-            if role.stats.is_dead() {
-                return "fail player_dead\n".to_string();
-            }
-            if role.status.is_locked(world.frames.load(Ordering::Relaxed)) {
-                return "fail stunned\n".to_string();
-            }
-            if role.stats.have_magic(skill_id) < 1 {
-                return "fail skill_not_learned\n".to_string();
-            }
-            let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
-            let sdef = world.player_tables.skill_def(skill_id);
-            if let Some(d) = sdef {
-                if let Err(err_msg) = d.check_horse(role.stats.horse) {
+            let sdef = Some(sdef_ref);
+            let (lv, targeted_player) = {
+                let Some(caster_ref) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if caster_ref.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                if caster_ref.status.is_locked(world.frames.load(Ordering::Relaxed)) {
+                    return "fail stunned\n".to_string();
+                }
+                if caster_ref.stats.have_magic(skill_id) < 1 {
+                    return "fail skill_not_learned\n".to_string();
+                }
+                let lv = caster_ref.stats.effective_skill_level(skill_id, &world.player_tables);
+                if let Err(err_msg) = sdef_ref.check_horse(caster_ref.stats.horse) {
                     return format!("msg {err_msg}\nfail horse_limit\n");
                 }
-                if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+                if let Err(req_wp) = sdef_ref.check_weapon(caster_ref.stats.equipped_weapon_code()) {
                     return format!(
                         "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                     );
                 }
                 if ground_xy.is_some() {
-                    if let Err(code) = d.check_target(crate::player::SkillTarget::Coord) {
+                    if let Err(code) = sdef_ref.check_target(crate::player::SkillTarget::Coord) {
                         return format!("fail {code}\n");
                     }
                 }
-            }
-            let Some(sdef_ref) = sdef else {
-                return "fail unknown_skill\n".to_string();
+                // `KSkill::CanCastSkill` (`0x08101010`) + `KNpcSet::GetRelation` (`0x080b63d0`):
+                // validate targeted player (`cast <skill_id> @<player_id>`) before paying cost or timers.
+                let targeted = if let Some(pid) = target_player_id {
+                    if sdef_ref.is_aura {
+                        return "fail invalid_target\n".to_string();
+                    }
+                    if sdef_ref.is_passive() {
+                        return "fail unsupported_skill\n".to_string();
+                    }
+                    let found = accounts.iter().find_map(|(acct_k, acc)| {
+                        if crate::team::fnv1a(acct_k) != pid {
+                            return None;
+                        }
+                        let r = acc.role.as_ref()?;
+                        if r.world != caster_ref.world || r.stats.is_dead() {
+                            return None;
+                        }
+                        let rel = if acct_k == &name {
+                            crate::player::SkillRelation::Self_
+                        } else {
+                            match crate::pk::relation(caster_ref, r, acct_k) {
+                                crate::pk::Relation::Ally => crate::player::SkillRelation::Ally,
+                                crate::pk::Relation::Enemy => crate::player::SkillRelation::Enemy,
+                                crate::pk::Relation::None => crate::player::SkillRelation::None,
+                            }
+                        };
+                        Some((acct_k.clone(), r.x, r.y, rel))
+                    });
+                    let Some((t_acct, tx, ty, rel)) = found else {
+                        return "fail no_target\n".to_string();
+                    };
+                    if let Err(code) = sdef_ref.check_target(crate::player::SkillTarget::Entity {
+                        is_player: true,
+                        is_dialoger: false,
+                        relation: rel,
+                    }) {
+                        return format!("fail {code}\n");
+                    }
+                    if t_acct != name && sdef_ref.checks_cast_range(true) {
+                        let max_range = {
+                            let root = world.root.lock().expect("root");
+                            world.player_tables.skill_range_at_level(&root, skill_id, lv) as f64
+                        };
+                        if scene_dist(caster_ref.x, caster_ref.y, tx, ty) > max_range {
+                            return "fail too_far\n".to_string();
+                        }
+                    }
+                    Some((t_acct, tx, ty))
+                } else {
+                    None
+                };
+                (lv, targeted)
             };
             let attribs = skill_attribs(world, sdef_ref, lv);
             let (cost_type, skill_cost) = {
                 let root = world.root.lock().expect("root");
                 sdef_ref.skill_cost_at_level(&root, lv)
             };
-            if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
-                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+            {
+                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| d.skill_style == 1 && d.missles_form == 11)) {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
                 // Free ground-cast `DoRunAttack` (`0x0809b9c0`, e.g. skill 40 Đoạn Hồn Thích):
                 // dashes toward cursor coordinates up to `skill_attackradius`, obeying ground collision.
                 if role.stats.fight_state == 0 {
@@ -5856,6 +5915,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return out;
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| !d.target_self && !d.is_aura && d.uses_server_missiles())) {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
@@ -5969,13 +6031,18 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
-            let is_aura = sdef.is_some_and(|d| d.is_aura);
-            let resolved_ring = sdef.filter(|d| !is_aura && d.target_enemy).and_then(|d| {
-                let root = world.root.lock().expect("root");
-                let resolved = d.resolved_at_level(&root, lv);
-                (resolved.missles_form == 3).then_some(resolved)
-            });
+            let is_aura = sdef_ref.is_aura;
+            let resolved_ring = sdef
+                .filter(|d| target_player_id.is_none() && !is_aura && d.target_enemy)
+                .and_then(|d| {
+                    let root = world.root.lock().expect("root");
+                    let resolved = d.resolved_at_level(&root, lv);
+                    (resolved.missles_form == 3).then_some(resolved)
+                });
             if let Some(d) = resolved_ring.as_ref() {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
@@ -6064,190 +6131,300 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
-            // Snapshot cast animation duration and frame cadence BEFORE applying the buff state,
-            // matching `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
-            // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
-            // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
-            let now = world.frames.load(Ordering::Relaxed);
-            let pre_action_frames = role.action_frames(&world.player_tables, skill_id, now).max(0) as u64;
-            let pre_delay_frames = role.stats.skill_delay_frames(&world.player_tables, skill_id);
-            let cdur = role
-                .attack_interval_ms(&world.player_tables, skill_id, now)
-                .clamp(220, 1200) as u32;
-            let mut emei_93_ally_heal: Option<(i32, i32, u64, (i32, i32, i32), crate::player::SkillDef)> = None;
-            let mut ally_buff_cast: Option<(i32, i32, crate::player::AuraStateBonus, i32)> = None;
-            let (msg, caster_camp, caster_pk, caster_team) = {
-                let camp = role.stats.cur_camp;
-                let pk = role.stats.pk_mode;
-                let team = role.team_id;
-                let m = if is_aura {
-                if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
-                    role.active_aura = Some((skill_id, lv));
-                    "Vòng sáng hỗ trợ đang bật!".to_string()
-                } else {
-                    if let Err(code) = role.check_skill_cadence(skill_id, now) {
-                        return format!("fail {code}\n");
-                    }
-                    if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
-                        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
-                    }
-                    role.action_ready_frame = now.saturating_add(pre_action_frames);
-                    if pre_delay_frames > 0 {
-                        role.skill_next_cast_frame
-                            .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
-                    } else {
-                        role.skill_next_cast_frame.remove(&skill_id);
-                    }
-                    if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                        role.pending_msgs
-                            .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                        role.stat_dirty = true;
-                    }
-                    role.active_aura = Some((skill_id, lv));
-                    "Đã bật vòng sáng hỗ trợ!".to_string()
+            // Validate supported buff/heal/aura BEFORE deducting cost or committing timers (#306).
+            enum SupportCastKind {
+                Aura,
+                Replenish269 { heal: (i32, i32, i32) },
+                Replenish93 { heal: (i32, i32, i32), dmg_range: i32 },
+                TimedBuff {
+                    bonus: crate::player::AuraStateBonus,
+                    frames: i32,
+                    single_target: bool,
+                    dmg_range: i32,
+                },
+            }
+            let support_kind = if is_aura {
+                SupportCastKind::Aura
+            } else if skill_id == 269 {
+                let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                if heal.0 <= 0 || heal.1 <= 0 {
+                    return "fail unsupported_skill\n".to_string();
+                }
+                SupportCastKind::Replenish269 { heal }
+            } else if skill_id == 93 {
+                let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                if heal.0 <= 0 || heal.1 <= 0 {
+                    return "fail unsupported_skill\n".to_string();
+                }
+                SupportCastKind::Replenish93 {
+                    heal,
+                    dmg_range: sdef_ref.missle_dmg_range.max(1),
+                }
+            } else if (sdef_ref.skill_style == 2 || sdef_ref.skill_style == 0)
+                && sdef_ref.is_buff_or_heal()
+                && !sdef_ref.is_passive()
+                && !sdef_ref.lvl_set_script.is_empty()
+            {
+                let (bonus, frames) = crate::aura::extract_timed_bonus_from_attrs(&attribs);
+                if frames <= 0 {
+                    return "fail unsupported_skill\n".to_string();
+                }
+                // `KSkill::CastInitiativeSkill` (`0x08107a10`, `SkillStyle == 2`, e.g. 124/178)
+                // applies only to ONE selected target (self or targeted ally), never AoE.
+                // `KSkill::CastMissles` (`0x081039e0`, `SkillStyle == 0`, e.g. 15/171/173)
+                // spawns a missile with `DmgRange` cells (`KMissle::ProcessCollision` `0x0808c950`).
+                let single_target = sdef_ref.skill_style == 2 || !sdef_ref.target_ally;
+                SupportCastKind::TimedBuff {
+                    bonus,
+                    frames,
+                    single_target,
+                    dmg_range: sdef_ref.missle_dmg_range.max(1),
                 }
             } else {
-                if let Err(code) = role.check_skill_cadence(skill_id, now) {
-                    return format!("fail {code}\n");
+                return "fail unsupported_skill\n".to_string();
+            };
+
+            // Resolve eligible target accounts in an immutable pass using `pk::relation` (`KNpcSet::GetRelation` `0x080b63d0`).
+            let (now, pre_action_frames, pre_delay_frames, cdur, target_accts, aim_xy) = {
+                let now = world.frames.load(Ordering::Relaxed);
+                let Some(caster_ref) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                // Snapshot cast animation duration and frame cadence BEFORE applying the buff state,
+                // matching `KNpc::DoOrdinSkill` (`0x0809c160`).
+                let pre_action_frames = caster_ref.action_frames(&world.player_tables, skill_id, now).max(0) as u64;
+                let pre_delay_frames = caster_ref.stats.skill_delay_frames(&world.player_tables, skill_id);
+                let cdur = caster_ref
+                    .attack_interval_ms(&world.player_tables, skill_id, now)
+                    .clamp(220, 1200) as u32;
+                let (cx, cy, cworld) = (caster_ref.x, caster_ref.y, caster_ref.world);
+                let aim_xy = targeted_player.as_ref().map(|(_, tx, ty)| (*tx, *ty)).unwrap_or((cx, cy));
+                let mut targets: Vec<String> = Vec::new();
+                match &support_kind {
+                    SupportCastKind::Aura | SupportCastKind::Replenish269 { .. } => {
+                        targets.push(name.clone());
+                    }
+                    SupportCastKind::Replenish93 { dmg_range, .. } => {
+                        let center = aim_xy;
+                        if sdef_ref.target_self
+                            && crate::combat::in_missile_damage_cells(center, (cx, cy), *dmg_range, false)
+                        {
+                            targets.push(name.clone());
+                        }
+                        for (acct_name, acct_state) in accounts.iter() {
+                            if acct_name == &name {
+                                continue;
+                            }
+                            let Some(ally) = acct_state.role.as_ref() else {
+                                continue;
+                            };
+                            if ally.world != cworld || ally.stats.is_dead() {
+                                continue;
+                            }
+                            if crate::pk::relation(caster_ref, ally, acct_name) != crate::pk::Relation::Ally {
+                                continue;
+                            }
+                            if crate::combat::in_missile_damage_cells(center, (ally.x, ally.y), *dmg_range, false) {
+                                targets.push(acct_name.clone());
+                            }
+                        }
+                    }
+                    SupportCastKind::TimedBuff { single_target, dmg_range, .. } => {
+                        if *single_target {
+                            let target_acct = targeted_player
+                                .as_ref()
+                                .map(|(a, _, _)| a.clone())
+                                .unwrap_or_else(|| name.clone());
+                            targets.push(target_acct);
+                        } else {
+                            // `SKILL_MF_AtTarget` (`6`: 171, 173) centers on targeted player if given;
+                            // `SKILL_MF_Circle`/`AtFirer` (`3`: 15) always centers on caster.
+                            let center = if sdef_ref.missles_form == 6 { aim_xy } else { (cx, cy) };
+                            if sdef_ref.target_self
+                                && crate::combat::in_missile_damage_cells(center, (cx, cy), *dmg_range, false)
+                            {
+                                targets.push(name.clone());
+                            }
+                            for (acct_name, acct_state) in accounts.iter() {
+                                if acct_name == &name {
+                                    continue;
+                                }
+                                let Some(ally) = acct_state.role.as_ref() else {
+                                    continue;
+                                };
+                                if ally.world != cworld || ally.stats.is_dead() {
+                                    continue;
+                                }
+                                if crate::pk::relation(caster_ref, ally, acct_name) != crate::pk::Relation::Ally {
+                                    continue;
+                                }
+                                if crate::combat::in_missile_damage_cells(center, (ally.x, ally.y), *dmg_range, false) {
+                                    targets.push(acct_name.clone());
+                                }
+                            }
+                        }
+                    }
                 }
-                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
-                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                (now, pre_action_frames, pre_delay_frames, cdur, targets, aim_xy)
+            };
+
+            // Pay cost, commit cadence timers, and update caster state.
+            let (msg, cx, cy, cworld, cdir) = {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if aim_xy.0 != role.x || aim_xy.1 != role.y {
+                    role.dir = dir8_from_delta((aim_xy.0 - role.x) as f32, (aim_xy.1 - role.y) as f32 * 0.5);
                 }
-                role.action_ready_frame = now.saturating_add(pre_action_frames);
-                if pre_delay_frames > 0 {
-                    role.skill_next_cast_frame
-                        .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
-                } else {
-                    role.skill_next_cast_frame.remove(&skill_id);
-                }
-                if role.stats.move_state == MoveState::Sit {
-                    role.stats.move_state = MoveState::Stand;
-                }
-                if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                    role.pending_msgs
-                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                    role.stat_dirty = true;
-                }
-                match skill_id {
-                    // Heal / Restore HP (Băng Tâm Trái Ảnh 269, Từ Hàng Phổ Độ 93)
-                    269 => {
-                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
-                        if let Some(d) = sdef {
-                            let now = world.frames.load(Ordering::Relaxed);
-                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
-                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
+                let m = match &support_kind {
+                    SupportCastKind::Aura => {
+                        if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
+                            role.active_aura = Some((skill_id, lv));
+                            "Vòng sáng hỗ trợ đang bật!".to_string()
+                        } else {
+                            if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                                return format!("fail {code}\n");
+                            }
+                            if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                            }
+                            role.action_ready_frame = now.saturating_add(pre_action_frames);
+                            if pre_delay_frames > 0 {
+                                role.skill_next_cast_frame
+                                    .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                            } else {
+                                role.skill_next_cast_frame.remove(&skill_id);
+                            }
+                            if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                                role.pending_msgs
+                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                role.stat_dirty = true;
+                            }
+                            role.active_aura = Some((skill_id, lv));
+                            "Đã bật vòng sáng hỗ trợ!".to_string()
+                        }
+                    }
+                    SupportCastKind::Replenish269 { heal } => {
+                        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                            return format!("fail {code}\n");
+                        }
+                        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                        }
+                        role.action_ready_frame = now.saturating_add(pre_action_frames);
+                        if pre_delay_frames > 0 {
+                            role.skill_next_cast_frame
+                                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                        } else {
+                            role.skill_next_cast_frame.remove(&skill_id);
+                        }
+                        if role.stats.move_state == MoveState::Sit {
+                            role.stats.move_state = MoveState::Stand;
+                        }
+                        if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                            role.pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            role.stat_dirty = true;
                         }
                         format!("Thi triển Băng Tâm Trái Ảnh, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
                     }
-                    93 => {
-                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
-                        if let Some(d) = sdef {
-                            let now = world.frames.load(Ordering::Relaxed);
-                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
-                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
-                            emei_93_ally_heal = Some((lv, d.missle_dmg_range.max(1), now, heal, d.clone()));
+                    SupportCastKind::Replenish93 { heal, .. } => {
+                        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                            return format!("fail {code}\n");
+                        }
+                        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                        }
+                        role.action_ready_frame = now.saturating_add(pre_action_frames);
+                        if pre_delay_frames > 0 {
+                            role.skill_next_cast_frame
+                                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                        } else {
+                            role.skill_next_cast_frame.remove(&skill_id);
+                        }
+                        if role.stats.move_state == MoveState::Sit {
+                            role.stats.move_state = MoveState::Stand;
+                        }
+                        if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                            role.pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            role.stat_dirty = true;
                         }
                         format!("Thi triển Từ Hàng Phổ Độ, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
                     }
-                    89 | 332 => {
-                        "Vui lòng bật kỹ năng này như vòng sáng hỗ trợ!".to_string()
-                    }
-                    _ => {
-                        let applied_lua_buff = if let Some(d) = sdef {
-                            if (d.skill_style == 2 || d.skill_style == 0) && !d.lvl_set_script.is_empty() {
-                                let (bonus, frames) =
-                                    crate::aura::extract_timed_bonus_from_attrs(&attribs);
-                                if frames > 0 {
-                                    if role.stats.apply_skill_state(skill_id, lv, frames) {
-                                        if bonus != crate::player::AuraStateBonus::default() {
-                                            role.stats.set_aura_bonus(skill_id, bonus);
-                                            role.stats.recalc_equip_bonuses(&world.player_tables);
-                                        }
-                                        if d.target_ally && !d.target_enemy && d.attack_radius > 0 {
-                                            ally_buff_cast = Some((lv, d.attack_radius, bonus, frames));
-                                        }
-                                        role.stat_dirty = true;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if applied_lua_buff {
-                            "Kích hoạt võ công hỗ trợ thành công!".to_string()
-                        } else {
-                            "Võ công hỗ trợ này không có tác dụng bổ sung!".to_string()
+                    SupportCastKind::TimedBuff { .. } => {
+                        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                            return format!("fail {code}\n");
                         }
+                        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                        }
+                        role.action_ready_frame = now.saturating_add(pre_action_frames);
+                        if pre_delay_frames > 0 {
+                            role.skill_next_cast_frame
+                                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                        } else {
+                            role.skill_next_cast_frame.remove(&skill_id);
+                        }
+                        if role.stats.move_state == MoveState::Sit {
+                            role.stats.move_state = MoveState::Stand;
+                        }
+                        if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                            role.pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            role.stat_dirty = true;
+                        }
+                        "Kích hoạt võ công hỗ trợ thành công!".to_string()
                     }
-                }
                 };
-                (m, camp, pk, team)
+                (m, role.x, role.y, role.world, role.dir)
             };
-            let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
-            let out = format!(
-                "msg {msg}\n{}ok cast {skill_id}\n",
-                role.stats.stat_line_with_curse(
-                    &world.player_tables,
-                    role.status.curse_walk_speed_p(world.frames.load(Ordering::Relaxed)),
-                )
-            );
-            let caster_hash = crate::team::fnv1a(&name);
-            let cast_line = format!("pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
-            push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
-            if let Some((hlv, hrange, hnow, heal, hdef)) = emei_93_ally_heal {
-                for (acct_name, acct_state) in accounts.iter_mut() {
-                    if acct_name == &name {
-                        continue;
-                    }
-                    let Some(ally) = acct_state.role.as_mut() else {
-                        continue;
-                    };
-                    if ally.world != cworld || ally.stats.life <= 0 {
-                        continue;
-                    }
-                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
-                        continue;
-                    }
-                    if crate::combat::in_missile_damage_cells((cx, cy), (ally.x, ally.y), hrange, false) {
-                        let acell = crate::replenish::cell_of(ally.world, ally.x, ally.y);
-                        ally.stats.life_replenish.cast(93, hlv, &hdef, heal, hnow, acell);
-                    }
-                }
-            }
-            if let Some((blv, brange, bonus, bframes)) = ally_buff_cast {
-                let r2 = (brange as i64) * (brange as i64);
-                let has_bonus = bonus != crate::player::AuraStateBonus::default();
-                for (acct_name, acct_state) in accounts.iter_mut() {
-                    if acct_name == &name {
-                        continue;
-                    }
-                    let Some(ally) = acct_state.role.as_mut() else {
-                        continue;
-                    };
-                    if ally.world != cworld || ally.stats.life <= 0 {
-                        continue;
-                    }
-                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
-                        continue;
-                    }
-                    let dx = (ally.x - cx) as i64;
-                    let dy = (ally.y - cy) as i64;
-                    if dx * dx + dy * dy <= r2 && ally.stats.apply_skill_state(skill_id, blv, bframes) {
-                        if has_bonus {
-                            ally.stats.set_aura_bonus(skill_id, bonus);
-                            ally.stats.recalc_equip_bonuses(&world.player_tables);
+
+            // Apply effect to every validated target (including self when eligible).
+            match support_kind {
+                SupportCastKind::Aura => {}
+                SupportCastKind::Replenish269 { heal } | SupportCastKind::Replenish93 { heal, .. } => {
+                    for acct_name in &target_accts {
+                        if let Some(target) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+                            let cell = crate::replenish::cell_of(target.world, target.x, target.y);
+                            target.stats.life_replenish.cast(skill_id, lv, sdef_ref, heal, now, cell);
                         }
-                        ally.stat_dirty = true;
+                    }
+                }
+                SupportCastKind::TimedBuff { bonus, frames, .. } => {
+                    let has_bonus = bonus != crate::player::AuraStateBonus::default();
+                    for acct_name in &target_accts {
+                        if let Some(target) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+                            if target.stats.apply_skill_state(skill_id, lv, frames) {
+                                if has_bonus {
+                                    target.stats.set_aura_bonus(skill_id, bonus);
+                                    target.stats.recalc_equip_bonuses(&world.player_tables);
+                                }
+                                target.stat_dirty = true;
+                            }
+                        }
                     }
                 }
             }
+
+            let out = {
+                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                format!(
+                    "msg {msg}\n{}ok cast {skill_id}\n",
+                    role.stats.stat_line_with_curse(
+                        &world.player_tables,
+                        role.status.curse_walk_speed_p(world.frames.load(Ordering::Relaxed)),
+                    )
+                )
+            };
+            let caster_hash = crate::team::fnv1a(&name);
+            let cast_line = format!(
+                "pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {} {}\n",
+                aim_xy.0, aim_xy.1
+            );
+            push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
             out
         }
         "aura" => {
