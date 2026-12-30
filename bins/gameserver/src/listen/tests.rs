@@ -8088,3 +8088,41 @@ fn trade_open_close_banner_auto_closes_team_and_syncs_nearby_621() {
     let bob_ev = world.accounts.lock().unwrap().get("bob").unwrap().role.as_ref().unwrap().pending_events.clone();
     assert!(bob_ev.contains(&expected_close), "bob must receive menu_state 0: {bob_ev:?}");
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_tool_grants_and_uses_than_hanh_phu() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut acct = Some("acc".to_string());
+
+    // Non-admin is denied.
+    assert_eq!(command("test_tool than_hanh_phu", &mut acct, 1, &world), "fail admin_card_denied\n");
+
+    // Admin receives Thần Hành Phù (6, 1, 1266) directly into bag.
+    crate::module::admin_card::set_admins(&world.modules, &["acc"]);
+    let reply = command("test_tool than_hanh_phu", &mut acct, 1, &world);
+    assert!(reply.contains("ok test_tool than_hanh_phu"), "{reply}");
+    assert!(reply.contains("inv_end\n"), "{reply}");
+    let uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 10; // shenxingfu.lua requires level >= 5
+        let it = role
+            .stats
+            .bag
+            .iter()
+            .find(|i| i.genre == ITEM_GENRE_MAGIC && i.detail == 1 && i.particular == 1266)
+            .expect("Thần Hành Phù in bag");
+        assert_eq!(it.price, 0);
+        it.uid
+    };
+
+    // Using Thần Hành Phù runs shenxingfu.lua cleanly and opens the teleport dialog.
+    let use_reply = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(use_reply.contains(&format!("ok useitem {uid}")), "{use_reply}");
+    assert!(!use_reply.contains("fail lua"), "shenxingfu must not fail lua: {use_reply}");
+    assert!(
+        use_reply.contains("dlg_select") || use_reply.contains("Thần Hành") || use_reply.contains("điểm hồi sinh"),
+        "expected Thần Hành Phù dialog, got: {use_reply}"
+    );
+}
