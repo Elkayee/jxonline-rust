@@ -43,6 +43,16 @@ REQUIRED = INCOMING + [
     "script/西南北区/剑阁西南/trap/剑阁西南to成都.lua",
     "script/中原北区/剑阁中原/trap/剑阁中原to锁云洞.lua",
     "script/中原北区/剑阁中原/trap/剑阁中原to天心洞4.lua",
+    "script/西北南区/剑阁西北/经皇洞迷宫/经皇洞to剑阁西南.lua",
+    "script/西北南区/剑阁西北/经皇洞迷宫/经皇洞to锁云洞.lua",
+    "script/西北南区/剑阁西北/经皇洞迷宫/经皇洞1to金光洞1.lua",
+    "script/西北南区/剑阁西北/经皇洞迷宫/经皇洞2to金光洞2.lua",
+    "script/西北南区/剑阁西北/经皇洞迷宫/经皇洞3to金光洞3.lua",
+    "script/西北南区/剑阁西北/锁云洞迷宫/锁云洞to剑阁中原.lua",
+    "script/西北南区/剑阁西北/锁云洞迷宫/锁云洞to经皇洞.lua",
+    "script/西北南区/剑阁西北/锁云洞迷宫/锁云洞1to锁云洞2.lua",
+    "script/西北南区/剑阁西北/锁云洞迷宫/锁云洞2to锁云洞1.lua",
+    "script/西北南区/剑阁西北/锁云洞迷宫/锁云洞to金光洞.lua",
 ]
 BOM = b"\xef\xbb\xbf"
 

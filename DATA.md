@@ -910,9 +910,12 @@ Dùng `--check` để kiểm tra đăng ký map, vùng và cấp quái. Chạy l
 file đích đã có. Dữ liệu thực nằm ngoài Git.
 
 Client SHXT hiện có không chứa các script khu vực cần đồng bộ. Nguồn server
-6.0 cung cấp các cây script `script/tay_bac_nam_khu/kiem_cac_tay_bac/toa_van_dong_me_cung`,
-`script/tay_nam_bac_khu/kiem_cac_tay_nam`, `script/trung_nguyen_bac_khu/kiem_cac_trung_nguyen` và các trap liên kết
-trong Thành Đô và Thiên Tâm động được liệt kê tại `INCOMING`.
-Script mới được chuyển sang UTF-8 có BOM. Bản dữ liệu cục bộ đã kiểm tra
-chưa chứng minh đủ các lối đi hai chiều, đặc biệt lối 3 ↔ 5. Map 4 nằm ngoài
-phạm vi đồng bộ.
+6.0 cung cấp các cây script `script/tay_bac_nam_khu/kiem_cac_tay_bac/kinh_hoang_dong_me_cung`
+(5 trap chiều ra/nối động của map 5), `script/tay_bac_nam_khu/kiem_cac_tay_bac/toa_van_dong_me_cung`
+(5 trap chiều ra/nối động của map 6), `script/tay_nam_bac_khu/kiem_cac_tay_nam`,
+`script/trung_nguyen_bac_khu/kiem_cac_trung_nguyen` và các trap liên kết
+trong Thành Đô và Thiên Tâm động được liệt kê tại `INCOMING` / `REQUIRED`.
+Script mới được chuyển sang UTF-8 có BOM. Đủ 2 chiều cho mọi lối liên kết
+(`11 ↔ 19`, `42 ↔ 43`, `19 ↔ 5`, `43 ↔ 6`, `5 ↔ 6`, nội bộ `6 ↔ 6`); lối từ
+Kiếm Các Tây Bắc (3) sang Kinh Hoàng động (5) đi qua Kim Quang động (map 4,
+thuộc #240, ngoài phạm vi đồng bộ).
