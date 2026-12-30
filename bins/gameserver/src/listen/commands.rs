@@ -2140,110 +2140,153 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     is_boss,
                     name,
                 } => {
+                    let lv = (*level).clamp(1, i16::MAX as i32) as i16;
+                    let elite = if *is_boss != 0 { 1 } else { 0 };
+                    // Release `npcs` before locking `world.root` (avoid holding two locks).
+                    drop(npcs);
+                    let from_tpl = {
+                        let root = world.root.lock().expect("root");
+                        let mut built = crate::combat::build_npc_from_template(
+                            &root,
+                            &world.npc_templates,
+                            0,
+                            *world_id,
+                            *template_id,
+                            lv,
+                            *mps_x,
+                            *mps_y,
+                            name.clone(),
+                            elite,
+                        );
+                        if let Some(ref mut n) = built {
+                            if n.kind == 0 {
+                                crate::combat::apply_npc_passive_skill(
+                                    n,
+                                    &root,
+                                    &world.player_tables,
+                                );
+                            }
+                        }
+                        built
+                    };
+                    npcs = world.npcs.lock().expect("npcs");
                     let next_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
                     if *pending_id > 0 {
                         pending_id_map.insert(*pending_id, next_id);
                     }
-                    let lv = (*level).clamp(1, i16::MAX as i32) as i16;
-                    let proto = npcs
-                        .iter()
-                        .find(|n| n.template == *template_id)
-                        .cloned();
-                    let mut spawned = proto.unwrap_or_else(|| NpcInstance {
-                        id: next_id,
-                        world: *world_id,
-                        template: *template_id,
-                        name: name.clone(),
-                        base_name: name.clone(),
-                        script: String::new(),
-                        kind: 0,
-                        level: lv,
-                        elite: if *is_boss != 0 { 1 } else { 0 },
-                        can_be_gold: false,
-                        gold_type: None,
-                        series: 0,
-                        treasure: 0,
-                        base_treasure: 0,
-                        cur_frame: 0,
-                        spawn_x: *mps_x,
-                        spawn_y: *mps_y,
-                        x: *mps_x,
-                        y: *mps_y,
-                        hp: (lv as i32).saturating_mul(100).max(100),
-                        hp_max: (lv as i32).saturating_mul(100).max(100),
-                        exp: (lv as i32).saturating_mul(10),
-                        ar: 100,
-                        def: 20,
-                        min_dmg: 10,
-                        max_dmg: 20,
-                        walk_speed: 6,
-                        run_speed: 10,
-                        attack_frame: 18,
-                        cast_frame: 20,
-                        ai_mode: 1,
-                        ai_params: [0; 9],
-                        ai_max_time: 25,
-                        vision_radius: 256,
-                        active_radius: 512,
-                        current_active_radius: 512,
-                        skills: [(0, 0); 4],
-                        aura_skill: (0, 0),
-                        passive_skill: (0, 0),
-                        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
-                        phys_res: 0,
-                        fire_res: 0,
-                        cold_res: 0,
-                        light_res: 0,
-                        poison_res: 0,
-                        phys_res_max: 0,
-                        fire_res_max: 0,
-                        cold_res_max: 0,
-                        light_res_max: 0,
-                        poison_res_max: 0,
-                        fatally_strike_res: 0,
-                        life_replenish: 0,
-                        hit_recover: 0,
-                        hurt_frame: 10,
-                        base_hp_max: (lv as i32).saturating_mul(100).max(100),
-                        base_exp: (lv as i32).saturating_mul(10),
-                        base_ar: 100,
-                        base_def: 20,
-                        base_min_dmg: 10,
-                        base_max_dmg: 20,
-                        base_walk_speed: 6,
-                        base_has_drops: false,
-                        base_phys_res: 0,
-                        base_fire_res: 0,
-                        base_cold_res: 0,
-                        base_light_res: 0,
-                        base_poison_res: 0,
-                        base_phys_res_max: 0,
-                        base_fire_res_max: 0,
-                        base_cold_res_max: 0,
-                        base_light_res_max: 0,
-                        base_poison_res_max: 0,
-                        base_life_replenish: 0,
-                        revive_ticks: 0,
-                        has_drops: false,
-                        drop_rate_file: String::new(),
-                        state: NpcState::Stand,
-                        aggro: None,
-                        next_attack_tick: 0,
-                        patrol_target: None,
-                        next_patrol_tick: now + 18,
-                        next_ai_tick: 0,
-                        patrol_is_chase: false,
-                        status: crate::combat::CombatStatus {
-                            poison_interval: 10,
-                            ..Default::default()
-                        },
-                        cur_camp: None,
-                        death_calc_exp: Default::default(),
-                    });
+                    let fallback_name = if name.is_empty() {
+                        npcs.iter()
+                            .find(|n| n.template == *template_id && !n.base_name.is_empty())
+                            .map(|n| n.base_name.clone())
+                    } else {
+                        None
+                    };
+                    // Prefer `world.npc_templates` (`KNpcSet::Add` `0x080b5a50`, `LuaAddNpc`
+                    // `0x0813cf70`, `LuaAddNpcEx` `0x0812b900`). Never clone a `kind != 0`
+                    // dialogue NPC into a combat spawn (that leaked `kind = 3`, `hp = 100`,
+                    // and its dialogue script).
+                    let mut spawned = from_tpl
+                        .or_else(|| {
+                            npcs.iter()
+                                .find(|n| n.template == *template_id && n.kind == 0)
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| NpcInstance {
+                            id: next_id,
+                            world: *world_id,
+                            template: *template_id,
+                            name: name.clone(),
+                            base_name: name.clone(),
+                            script: String::new(),
+                            kind: 0,
+                            level: lv,
+                            elite,
+                            can_be_gold: false,
+                            gold_type: None,
+                            series: 0,
+                            treasure: 0,
+                            base_treasure: 0,
+                            cur_frame: 0,
+                            spawn_x: *mps_x,
+                            spawn_y: *mps_y,
+                            x: *mps_x,
+                            y: *mps_y,
+                            hp: (lv as i32).saturating_mul(100).max(100),
+                            hp_max: (lv as i32).saturating_mul(100).max(100),
+                            exp: (lv as i32).saturating_mul(10),
+                            ar: 100,
+                            def: 20,
+                            min_dmg: 10,
+                            max_dmg: 20,
+                            walk_speed: 6,
+                            run_speed: 10,
+                            attack_frame: 18,
+                            cast_frame: 20,
+                            ai_mode: 1,
+                            ai_params: [0; 9],
+                            ai_max_time: 25,
+                            vision_radius: 256,
+                            active_radius: 512,
+                            current_active_radius: 512,
+                            skills: [(0, 0); 4],
+                            aura_skill: (0, 0),
+                            passive_skill: (0, 0),
+                            base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
+                            phys_res: 0,
+                            fire_res: 0,
+                            cold_res: 0,
+                            light_res: 0,
+                            poison_res: 0,
+                            phys_res_max: 0,
+                            fire_res_max: 0,
+                            cold_res_max: 0,
+                            light_res_max: 0,
+                            poison_res_max: 0,
+                            fatally_strike_res: 0,
+                            life_replenish: 0,
+                            hit_recover: 0,
+                            hurt_frame: 10,
+                            base_hp_max: (lv as i32).saturating_mul(100).max(100),
+                            base_exp: (lv as i32).saturating_mul(10),
+                            base_ar: 100,
+                            base_def: 20,
+                            base_min_dmg: 10,
+                            base_max_dmg: 20,
+                            base_walk_speed: 6,
+                            base_has_drops: false,
+                            base_phys_res: 0,
+                            base_fire_res: 0,
+                            base_cold_res: 0,
+                            base_light_res: 0,
+                            base_poison_res: 0,
+                            base_phys_res_max: 0,
+                            base_fire_res_max: 0,
+                            base_cold_res_max: 0,
+                            base_light_res_max: 0,
+                            base_poison_res_max: 0,
+                            base_life_replenish: 0,
+                            revive_ticks: 0,
+                            has_drops: false,
+                            drop_rate_file: String::new(),
+                            state: NpcState::Stand,
+                            aggro: None,
+                            next_attack_tick: 0,
+                            patrol_target: None,
+                            next_patrol_tick: now + 18,
+                            next_ai_tick: 0,
+                            patrol_is_chase: false,
+                            status: crate::combat::CombatStatus {
+                                poison_interval: 10,
+                                ..Default::default()
+                            },
+                            cur_camp: None,
+                            death_calc_exp: Default::default(),
+                        });
                     spawned.id = next_id;
                     spawned.world = *world_id;
                     spawned.template = *template_id;
                     spawned.level = lv;
+                    spawned.script.clear();
                     if (0..=4).contains(series) {
                         spawned.series = *series as u8;
                     }
@@ -2253,6 +2296,11 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     if !name.is_empty() {
                         spawned.name = name.clone();
                         spawned.base_name = name.clone();
+                    } else if spawned.name.is_empty() {
+                        if let Some(fb) = fallback_name {
+                            spawned.name = fb.clone();
+                            spawned.base_name = fb;
+                        }
                     }
                     spawned.spawn_x = *mps_x;
                     spawned.spawn_y = *mps_y;
@@ -2261,7 +2309,11 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     spawned.hp = spawned.hp_max;
                     spawned.state = NpcState::Stand;
                     spawned.aggro = None;
-                    spawned.elite = if *is_boss != 0 { 1 } else { 0 };
+                    spawned.elite = elite;
+                    if spawned.status.poison_interval == 0 {
+                        spawned.status.poison_interval = 10;
+                    }
+                    spawned.next_patrol_tick = now + 18;
                     if *is_boss != 0 {
                         if remaining_script_news > 0 {
                             remaining_script_news -= 1;
@@ -2669,6 +2721,54 @@ pub(super) fn find_nearest_open_walkable(
     None
 }
 
+fn cell_obstacle_raw(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+) -> Option<u8> {
+    let rx = gx.div_euclid(16);
+    let ry = gy.div_euclid(32);
+    if let Some(regs) = real_regions.get(&world_id) {
+        if !regs.contains(&(rx, ry)) {
+            return None;
+        }
+    }
+    let cx = gx.rem_euclid(16) as usize;
+    let cy = gy.rem_euclid(32) as usize;
+    obstacles
+        .get(&(world_id, rx, ry))
+        .map(|g| jx_data::obstacle_raw(g, cx * 32 + cy))
+}
+
+fn obstacle_edge_open(raw: u8, dx: i32, dy: i32) -> bool {
+    if jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL {
+        return true;
+    }
+    match jx_data::raw_obstacle_type(raw) {
+        jx_data::OBSTACLE_TYPE_LT => (dx == 1 && dy == 0) || (dx == 0 && dy == 1),
+        jx_data::OBSTACLE_TYPE_RT => (dx == -1 && dy == 0) || (dx == 0 && dy == 1),
+        jx_data::OBSTACLE_TYPE_LB => (dx == 1 && dy == 0) || (dx == 0 && dy == -1),
+        jx_data::OBSTACLE_TYPE_RB => (dx == -1 && dy == 0) || (dx == 0 && dy == -1),
+        _ => false,
+    }
+}
+
+fn can_step_obstacle_cell(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+    dx: i32,
+    dy: i32,
+) -> bool {
+    cell_obstacle_raw(obstacles, real_regions, world_id, gx, gy)
+        .zip(cell_obstacle_raw(obstacles, real_regions, world_id, gx + dx, gy + dy))
+        .is_some_and(|(a, b)| obstacle_edge_open(a, dx, dy) && obstacle_edge_open(b, -dx, -dy))
+}
+
 pub(super) fn is_fully_walkable_cell(
     obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
@@ -2676,18 +2776,8 @@ pub(super) fn is_fully_walkable_cell(
     gx: i32,
     gy: i32,
 ) -> bool {
-    let rx = gx.div_euclid(16);
-    let ry = gy.div_euclid(32);
-    if let Some(regs) = real_regions.get(&world_id) {
-        if !regs.contains(&(rx, ry)) {
-            return false;
-        }
-    }
-    let cx = gx.rem_euclid(16) as usize;
-    let cy = gy.rem_euclid(32) as usize;
-    obstacles
-        .get(&(world_id, rx, ry))
-        .is_some_and(|g| !jx_data::is_blocked(g, cx * 32 + cy))
+    cell_obstacle_raw(obstacles, real_regions, world_id, gx, gy)
+        .is_some_and(|raw| jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL)
 }
 
 /// Builds a playable mask for `world_id` by flood-filling strictly `OBSTACLE_NULL` cells inside
@@ -2735,15 +2825,17 @@ pub(super) fn build_playable_mask(
         let mut has_revive = false;
         let mut npc_count = 0usize;
         while let Some((gx, gy)) = queue.pop_front() {
-            if revive_set.contains(&(gx, gy)) {
-                has_revive = true;
+            if is_fully_walkable_cell(obstacles, real_regions, world_id, gx, gy) {
+                if revive_set.contains(&(gx, gy)) {
+                    has_revive = true;
+                }
+                npc_count += npc_counts.get(&(gx, gy)).copied().unwrap_or(0);
+                cells.push((gx, gy));
             }
-            npc_count += npc_counts.get(&(gx, gy)).copied().unwrap_or(0);
-            cells.push((gx, gy));
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 let nx = gx + dx;
                 let ny = gy + dy;
-                if is_fully_walkable_cell(obstacles, real_regions, world_id, nx, ny)
+                if can_step_obstacle_cell(obstacles, real_regions, world_id, gx, gy, dx, dy)
                     && visited.insert(nx, ny)
                 {
                     queue.push_back((nx, ny));
@@ -2846,6 +2938,124 @@ pub(super) fn find_safe_quest_tp_landing(
     let gy = y.div_euclid(32);
     let min_open = if is_indoor { 16 } else { MIN_OUTDOOR_OPEN_CELLS };
 
+    let cell_walkable = |cgx: i32, cgy: i32| -> bool {
+        if let Some(mask) = playable {
+            mask.contains(cgx, cgy)
+        } else {
+            is_fully_walkable_cell(obstacles, real_regions, world_id, cgx, cgy)
+        }
+    };
+
+    let cell_safe = |cgx: i32, cgy: i32, clear_margin: i32, trap_margin: i32, need_open: usize| -> bool {
+        if has_trap_within(traps, world_id, cgx, cgy, trap_margin) {
+            return false;
+        }
+        let cx = cgx * 32 + 16;
+        let cy = cgy * 32 + 16;
+        if let Some(mask) = playable {
+            has_clear_playable_margin(mask, cgx, cgy, clear_margin)
+        } else {
+            has_clear_walkable_margin(obstacles, real_regions, world_id, cgx, cgy, clear_margin)
+                && is_open_walkable_pos(obstacles, world_id, cx, cy, need_open)
+        }
+    };
+
+    // Bounded 4-neighbor BFS from the target (or nearest walkable cell within radius 6)
+    // so landing spots stay on the same side of walls instead of jumping over large obstacles.
+    let mut seed = None;
+    'find_seed: for r in 0i32..=6 {
+        let mut best: Option<(i32, i32, i32)> = None;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dy.abs() != r {
+                    continue;
+                }
+                let cgx = gx + dx;
+                let cgy = gy + dy;
+                if !cell_walkable(cgx, cgy) {
+                    continue;
+                }
+                let dist_sq = dx * dx + dy * dy;
+                if best.is_none_or(|b| dist_sq < b.0) {
+                    best = Some((dist_sq, cgx, cgy));
+                }
+            }
+        }
+        if let Some((_, sx, sy)) = best {
+            seed = Some((sx, sy));
+            break 'find_seed;
+        }
+    }
+
+    if let Some((sx, sy)) = seed {
+        const MAX_BFS_STEPS: i32 = 12;
+        let mut visited: HashSet<(i32, i32)> = HashSet::new();
+        let mut reachable: Vec<(i32, i32, i32)> = Vec::new();
+        let mut queue: VecDeque<(i32, i32, i32)> = VecDeque::new();
+        visited.insert((sx, sy));
+        queue.push_back((sx, sy, 0));
+        while let Some((cgx, cgy, steps)) = queue.pop_front() {
+            if cell_walkable(cgx, cgy) {
+                reachable.push((cgx, cgy, steps));
+            }
+            if steps >= MAX_BFS_STEPS {
+                continue;
+            }
+            let has_obs = cell_obstacle_raw(obstacles, real_regions, world_id, cgx, cgy).is_some();
+            for (ddx, ddy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nx = cgx + ddx;
+                let ny = cgy + ddy;
+                if visited.contains(&(nx, ny)) {
+                    continue;
+                }
+                let can_step = if has_obs {
+                    if !can_step_obstacle_cell(obstacles, real_regions, world_id, cgx, cgy, ddx, ddy)
+                    {
+                        false
+                    } else if let Some(mask) = playable {
+                        !is_fully_walkable_cell(obstacles, real_regions, world_id, nx, ny)
+                            || mask.contains(nx, ny)
+                    } else {
+                        true
+                    }
+                } else {
+                    cell_walkable(nx, ny)
+                };
+                if !can_step {
+                    continue;
+                }
+                visited.insert((nx, ny));
+                queue.push_back((nx, ny, steps + 1));
+            }
+        }
+
+        let pick_reachable = |r_min: i32, clear_margin: i32, trap_margin: i32, need_open: usize| {
+            reachable
+                .iter()
+                .copied()
+                .filter(|&(cgx, cgy, _)| {
+                    let cheb = (cgx - gx).abs().max((cgy - gy).abs());
+                    cheb >= r_min && cell_safe(cgx, cgy, clear_margin, trap_margin, need_open)
+                })
+                .min_by_key(|&(cgx, cgy, steps)| {
+                    let dx = cgx - gx;
+                    let dy = cgy - gy;
+                    (dx * dx + dy * dy, steps)
+                })
+                .map(|(cgx, cgy, _)| (cgx * 32 + 16, cgy * 32 + 16))
+        };
+
+        let r_min = if is_indoor { 2 } else { 3 };
+        if let Some(pos) = pick_reachable(r_min, 2, 1, min_open)
+            .or_else(|| pick_reachable(2, 1, 0, min_open))
+            .or_else(|| pick_reachable(1, 0, 0, min_open))
+            .or_else(|| pick_reachable(0, 0, 0, 8))
+            .or_else(|| pick_reachable(0, 0, -1, 0))
+        {
+            return Some(pos);
+        }
+    }
+
     let search_ring = |r_min: i32, r_max: i32, clear_margin: i32, trap_margin: i32, need_open: usize| {
         for r in r_min..=r_max {
             let mut best: Option<(i32, i32, i32)> = None;
@@ -2856,23 +3066,11 @@ pub(super) fn find_safe_quest_tp_landing(
                     }
                     let cgx = gx + dx;
                     let cgy = gy + dy;
-                    if has_trap_within(traps, world_id, cgx, cgy, trap_margin) {
+                    if !cell_safe(cgx, cgy, clear_margin, trap_margin, need_open) {
                         continue;
                     }
                     let cx = cgx * 32 + 16;
                     let cy = cgy * 32 + 16;
-                    if let Some(mask) = playable {
-                        if !has_clear_playable_margin(mask, cgx, cgy, clear_margin) {
-                            continue;
-                        }
-                    } else {
-                        if !has_clear_walkable_margin(obstacles, real_regions, world_id, cgx, cgy, clear_margin) {
-                            continue;
-                        }
-                        if !is_open_walkable_pos(obstacles, world_id, cx, cy, need_open) {
-                            continue;
-                        }
-                    }
                     let dist_sq = dx * dx + dy * dy;
                     if best.is_none_or(|b| dist_sq < b.0) {
                         best = Some((dist_sq, cx, cy));
