@@ -83,7 +83,6 @@ pub enum UiSurfaceKind {
     DialogModal,
     DeathModal,
     EscMenu,
-    TeamMenu,
     TeamInvite,
     TeamPanel,
     TongPanel,
@@ -658,9 +657,7 @@ fn close_windows_in_game(p: &mut EscapeParams<'_, '_>) -> bool {
         || p.ui_state.inventory_open
         || p.ui_state.skills_open
         || p.ui_state.skill_picker.is_some()
-        || p.p0.box_open
-        || p.p0.enchase.open
-        || p.p0.trade.open
+        || p.p0.has_commerce_window_open()
         || p.p0.auto.settings_open
         || p.p0.datau.open
         || p.shop.open
@@ -679,15 +676,7 @@ fn close_windows_in_game(p: &mut EscapeParams<'_, '_>) -> bool {
     if p.shop.open {
         let _ = p.net.tx.send("shop_close".into());
     }
-    if p.p0.box_open {
-        let _ = p.net.tx.send("box_close".into());
-        p.p0.close_box();
-    }
-    p.p0.enchase.close();
-    if p.p0.trade.open {
-        let _ = p.net.tx.send("trade_cancel".into());
-        p.p0.trade.close();
-    }
+    p.p0.close_commerce_windows(&p.net);
     // A held item is only marked on the client: it is still in the bag or the chest.
     p.inv.held = None;
     p.ui_state.status_open = false;
@@ -830,10 +819,6 @@ pub fn handle_escape_key(
     }
     // The minimap coordinate input unfocuses itself and blocks the keyboard for that frame.
     if p.minimap.blocks_keyboard() || p.dialog.dead {
-        return;
-    }
-    if p.team.menu.is_some() {
-        p.team.menu = None;
         return;
     }
     // Both need an answer, and the original gives them the keyboard and ignores Esc

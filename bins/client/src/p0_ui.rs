@@ -354,6 +354,23 @@ impl P0State {
         self.ui_dirty = true;
     }
 
+    pub fn has_commerce_window_open(&self) -> bool {
+        self.box_open || self.enchase.open || self.trade.open
+    }
+
+    /// Close chest, enchase, and trade windows together and notify the server as needed.
+    pub fn close_commerce_windows(&mut self, net: &crate::Net) {
+        if self.box_open {
+            let _ = net.tx.send("box_close".into());
+            self.close_box();
+        }
+        self.enchase.close();
+        if self.trade.open {
+            let _ = net.tx.send("trade_cancel".into());
+            self.trade.close();
+        }
+    }
+
     pub fn close_modals(&mut self) {
         self.auto.settings_open = false;
         self.auto.preset_editing = false;

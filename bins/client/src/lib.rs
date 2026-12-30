@@ -46,6 +46,8 @@ mod quest_ui;
 mod companion_ui;
 mod rank_ui;
 mod rich_text;
+mod shop_ui;
+mod world_map_ui;
 mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
@@ -2436,7 +2438,7 @@ fn enter_game(
     commands.insert_resource(icons);
     ui_kit::spawn_modal_prompt(&mut commands);
     ui_kit::spawn_context_menu(&mut commands);
-    team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
+    team_ui::spawn_team_ui(&mut commands);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
     view_equip_ui::spawn_view_equip_ui(&mut commands, &files, &mut images);
@@ -3576,13 +3578,14 @@ fn walk(
         if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
                 let target_name = nav.remote.names.get(&rid).cloned().unwrap_or_default();
-                nav.team.menu = Some(team_ui::PeopleMenu {
+                let menu = team_ui::PeopleMenu {
                     target: rid,
                     target_name,
                     pos,
                     invite: nav.team.can_invite(&f.role),
                     can_apply: nav.team.id == 0 && nav.menu_states.is_team_open(rid),
-                });
+                };
+                nav.team.open_menu(menu);
             }
         }
         let right_click = right_click && !people_click;

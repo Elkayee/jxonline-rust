@@ -19,6 +19,7 @@ use crate::skill_layout::{
     TEXT_FONT,
 };
 use crate::store_box_layout::Rect4;
+use crate::ui_kit::hit_test_opt;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind, BOTTOM_HUD_H};
 use crate::Form;
 
@@ -193,7 +194,7 @@ pub fn update_skill_ui(
             SkillHit::Btn(btn) => on_window && btn != SkillBtn::Fight,
             SkillHit::Tile(i) => on_list && i < listed.len(),
         })
-        .find(|(_, cn, tf)| cn.size.x > 0.0 && pointer.cursor_phys.is_some_and(|pt| cn.contains_point(**tf, pt)))
+        .find(|(_, cn, tf)| hit_test_opt(pointer.cursor_phys, cn, tf))
         .map(|(hit, ..)| *hit);
     if hot.is_some() && hot != ui_state.skill_hot {
         audio.play_ui(UiSound::OverOutgameBtn);
