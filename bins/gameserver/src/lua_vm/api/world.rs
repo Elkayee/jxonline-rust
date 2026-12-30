@@ -389,7 +389,10 @@ lua_cb!(cb_return_from_portal, |ctx, _lib, l| {
 });
 
 // `LuaUseTownPortal` (`0x8128af0`) -> `KPlayer::UseTownPortal` (`0x080c6c20`).
+// Saves current `(world, x, y)` into `m_sPortalPos` (1800 frames), teleports player
+// via `KNpc::ChangeWorld` to `m_sLoginRevivalPos`, and sets `SetFightMode(0)`.
 lua_cb!(cb_use_town_portal, |ctx, _lib, l| {
+    let loaded_worlds = ctx.loaded_worlds;
     if let Some(slot) = ctx.cur_slot_mut(l) {
         if slot.view.stats.fight_state != 0 {
             slot.view.stats.portal_pos = Some(crate::player::PortalPos {
@@ -399,9 +402,43 @@ lua_cb!(cb_use_town_portal, |ctx, _lib, l| {
                 remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
             });
             slot.view.stats.set_fight_state(0);
-            let rev_world = slot.view.stats.rev_pos.0;
-            let rw = if rev_world > 0 { rev_world } else { 53 };
-            slot.outcome.warped = Some((rw, 0, 0));
+            let (rev_w, rev_id) = slot.view.stats.rev_pos;
+            let (rw, rx, ry) = LUA_WORLD_SNAPSHOT.with(|cell| {
+                let snap = cell.borrow();
+                if rev_w > 0 {
+                    if let Some(&(x, y)) = snap.revive_positions.get(&(rev_w, rev_id)) {
+                        return (rev_w, x, y);
+                    }
+                    if let Some((_, &(x, y))) = snap
+                        .revive_positions
+                        .iter()
+                        .filter(|(&(w, _), _)| w == rev_w)
+                        .min_by_key(|(&(_, id), _)| id)
+                    {
+                        return (rev_w, x, y);
+                    }
+                    if let Some(&(x, y)) = loaded_worlds.get(&rev_w) {
+                        return (rev_w, x, y);
+                    }
+                }
+                if let Some(&(x, y)) = snap.revive_positions.get(&(53, 19)) {
+                    return (53, x, y);
+                }
+                if let Some((_, &(x, y))) = snap
+                    .revive_positions
+                    .iter()
+                    .filter(|(&(w, _), _)| w == 53)
+                    .min_by_key(|(&(_, id), _)| id)
+                {
+                    return (53, x, y);
+                }
+                let (sx, sy) = loaded_worlds.get(&53).copied().unwrap_or((0, 0));
+                (53, sx, sy)
+            });
+            slot.view.world = rw;
+            slot.view.x = rx;
+            slot.view.y = ry;
+            slot.outcome.warped = Some((rw, rx, ry));
         }
     }
     0

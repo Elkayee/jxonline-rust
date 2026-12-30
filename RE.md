@@ -2126,4 +2126,25 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
   - Trong Rust (`jx-player`), `CharacterStats::active_equip_mask()` dùng điểm bất động từ dưới lên kiểm tra đủ `8` điều kiện `KItemList::EnoughAttrib` (`0x080775d0`) nên trang bị không còn đủ `req_str/dex/vit/eng` sau khi tẩy tiềm năng tự mất hiệu lực cho đến khi cộng lại đủ điểm (mà không xóa mất vật phẩm), đồng thời `add_stat` và `adjust_stat_delta` đều gọi `recalc_equip_bonuses(tables)`.
 - **`LuaAskClientForNumber` (`0x08138c50`):** yêu cầu `4` đối số `(szCallback, nMin, nMax, szTitle)`, lưu `ActionScriptID` + tên hàm callback và gửi gói `0xa3` (`sub=2, type=1`). Server Rust hỗ trợ cả cộng trực tiếp bằng F3 (`addstat`) lẫn `ActiveDialog::AskNumber` + lệnh `asknum <val>` kiểm tra biên `[min, max]` trước khi gọi `enter_*_num(n_key)`.
 
+---
+
+## Phần 50 - Tham số vật phẩm `magicscript` & Hồi thành phù (`#942`)
+
+Đối chiếu trực tiếp binary `re/dump/jx_linux_y` (`sizeof(KItem) = 0x278`):
+
+| Lua API | Hàm C++ gốc (`jx_linux_y`) | Địa chỉ | Size | Hành vi xác minh |
+|---|---|---|---|---|
+| `GetItemParam(nItemIdx, nParam)` | `LuaGetItemParamLevel` | `0x08117530` | 196 | Yêu cầu `>= 2` đối số, `nItemIdx > 0` và `nParam` theo 1-based trong `1..=6`; trả `Item[nIdx].m_GeneratorParam.nGeneratorLevel[nParam - 1]` (offset `+0x1e4 + (nParam - 1)*4`), ngược lại trả `0`. |
+| `GetItemName(nItemIdx)` | `LuaGetItemName` | `0x08118260` | 134 | Yêu cầu `>= 1` đối số, `nItemIdx > 0`; đẩy chuỗi `Item[nIdx].m_CommonAttrib.szItemName` (offset `+0x2c`), ngược lại đẩy `nil`. |
+| `SetSpecItemParam(nItemIdx, nParam, nVal)` | `LuaSetSpecItemParam` | `0x08137830` | 262 | Yêu cầu `>= 3` đối số, `nItemIdx > 0`, kiểm tra `Item[nIdx].m_CommonAttrib.nItemGenre != 0` (từ chối trang bị `genre == 0` tại `0x081378d3`), kiểm tra `1 <= nParam <= 6`; ghi `nGeneratorLevel[nParam - 1] = nVal` và trả `1`, ngược lại trả `0`. |
+| `SyncItem(nItemIdx)` | `LuaSyncItem` → `KItemList::SyncItem` | `0x08127060` → `0x080786c0` | 120 / 283 | Yêu cầu `>= 1` đối số; khi `nPlayerIdx > 0 && nItemIdx > 0` và `FindSame(nItemIdx) != 0` thì gửi gói `ITEM_SYNC` (`0x5f`, `0x50` byte) đồng bộ vật phẩm xuống client; không trả giá trị trên stack Lua (`return 0`). |
+| `EatMecidine` (gọi script `genre == 6`) | `KItemList::EatMecidine` | `0x0807c190` | 1688 | Với `genre == 6`, `detail in 1..=2`, gọi `KPlayer::ExecuteScript(..., "main", 1, "du", nIdx, nTargetNpcIdx)` — truyền `nItemIdx` làm đối số thứ nhất cho `main(nItemIdx)`. |
+| `UseTownPortal()` | `LuaUseTownPortal` → `KPlayer::UseTownPortal` | `0x08128af0` → `0x080c6c20` | — | Lưu tọa độ hiện tại vào `m_sPortalPos` (`1800` khung), gọi `KNpc::ChangeWorld(m_sLoginRevivalPos)` và `KNpc::SetFightMode(0)`. |
+
+- **Cài đặt Rust:**
+  - Đăng ký `GetItemParam`, `GetItemName`, `SetSpecItemParam`, `SyncItem` trong `bins/gameserver/src/lua_vm/api/item.rs` và `mod.rs` (đọc/ghi `ItemInstance.ma_levels[0..6]` đã được lưu bền qua `jx-role`; `SyncItem` đánh dấu `outcome.bag_changed = true` để đẩy lại `inv_lines()`).
+  - `execute_magic_script_item` (`bins/gameserver/src/listen/commands.rs`) chuyển sang `run_role_script_arg(..., "main", uid as i64)` để truyền `nItemIdx`, và dọn aggro NPC khi script dịch chuyển nhân vật sang map khác hoặc về khu an toàn.
+  - `cb_use_town_portal` (`bins/gameserver/src/lua_vm/api/world.rs`) tra tọa độ `(rw, rx, ry)` từ `revive_positions` / `loaded_worlds` và cập nhật trực tiếp `slot.view.(world, x, y)` lẫn `outcome.warped`.
+
+
 
