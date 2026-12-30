@@ -16,6 +16,7 @@ mod cursor;
 mod dialog_ui;
 mod esc_menu;
 mod follow;
+mod menu_state_ui;
 mod team_ui;
 mod tong_ui;
 mod view_equip_ui;
@@ -911,6 +912,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
+        .insert_resource(menu_state_ui::MenuStates::default())
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(tong_ui::TongState::default())
         .insert_resource(view_equip_ui::ViewEquipState::default())
@@ -1052,6 +1054,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
+            menu_state_ui::sync_menu_state_overhead,
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
             view_equip_ui::sync_view_equip_ui,
@@ -1284,6 +1287,8 @@ fn spawn_net_reader(
                         || l.starts_with("pstatus ")
                         || l.starts_with("pk_revenge ")
                         || l.starts_with("pleave ")
+                        || l.starts_with("equip_view_")
+                        || l.starts_with("menu_state ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
                         || l.starts_with("tong_")
@@ -1384,6 +1389,7 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    menu_states: ResMut<'w, menu_state_ui::MenuStates>,
     tong: ResMut<'w, tong_ui::TongState>,
     view_equip: ResMut<'w, view_equip_ui::ViewEquipState>,
     friend: ResMut<'w, friend_ui::FriendState>,
@@ -1416,6 +1422,7 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut menu_states,
         mut tong,
         mut view_equip,
         mut friend,
@@ -1469,11 +1476,20 @@ fn network(
             continue;
         }
         if team.handle_line(&msg) {
+            menu_states.sync_team_open(team.open);
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
                 }
             }
+            for (applicant_id, applicant_name) in team.applications.drain(..) {
+                if sysmsg.push_team_apply(applicant_id, applicant_name, now_s) {
+                    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+                }
+            }
+            continue;
+        }
+        if menu_states.handle_line(&msg, fnv1a_acct(&f.account)) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -1715,11 +1731,13 @@ fn network(
         if parts.first() == Some(&"pleave") && parts.len() >= 2 {
             let id = parts[1].parse::<u32>().unwrap_or(0);
             remote_players.pending_leaves.push(id);
+            menu_states.others.remove(&id);
             continue;
         }
         if msg == "players_end" {
             let list = std::mem::take(&mut remote_players.incoming);
             remote_players.names = list.iter().map(|r| (r.id, r.name.clone())).collect();
+            menu_states.others.retain(|id, _| remote_players.names.contains_key(id));
             remote_players.camps = list.iter().map(|r| (r.id, r.camp)).collect();
             remote_players.pk_modes = list.iter().map(|r| (r.id, r.pk_mode)).collect();
             for r in &list {
@@ -2381,6 +2399,8 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
+    let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
+    commands.insert_resource(icons);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
@@ -2795,6 +2815,7 @@ struct NavParams<'w, 's> {
     windows: Res<'w, window_drag::MovedWindows>,
     remote: Res<'w, RemotePlayers>,
     team: ResMut<'w, team_ui::TeamState>,
+    menu_states: Res<'w, menu_state_ui::MenuStates>,
     cursor: ResMut<'w, cursor::GameCursor>,
     files: Res<'w, Files>,
     vres: Res<'w, virtual_res::VirtualRes>,
@@ -2847,6 +2868,8 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "datau_reward"]
                 | ["ok", "datau_cancel"]
                 | ["ok", "say"]
+                | ["ok", "viewequip"]
+                | ["ok", "team_open" | "team_close" | "team_apply" | "team_reply_apply"]
                 | ["ok", "chat_filter", ..]
                 | [
                     "ok",
@@ -3524,6 +3547,7 @@ fn walk(
                     target_name,
                     pos,
                     invite: nav.team.can_invite(&f.role),
+                    can_apply: nav.team.id == 0 && nav.menu_states.is_team_open(rid),
                 });
             }
         }

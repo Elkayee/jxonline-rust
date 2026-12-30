@@ -6999,6 +6999,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             out.push_str("mapobjs_end\n");
+            let teams = world.teams.lock().expect("teams");
             for (acct_name, acct) in accounts.iter() {
                 if acct_name == &name {
                     continue;
@@ -7083,7 +7084,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     ar_gold,
                     wp_gold
                 ));
+                if teams.is_leader_open(acct_name) {
+                    out.push_str(&format!("menu_state {hash} 1\n"));
+                }
             }
+            drop(teams);
             out.push_str("players_end\n");
             out.push_str(&format!("ok npcs {n}\n"));
             out
@@ -7098,7 +7103,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             format!("{}ok inv\n", role.stats.inv_lines())
         }
-        "team_invite" | "team_reply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
+        "team_invite" | "team_reply" | "team_open" | "team_close" | "team_apply" | "team_reply_apply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
         | "team_nearby" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();

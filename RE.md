@@ -162,6 +162,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KTeam::AddMember(int)` | `0x080e5030` | 103 | ✅ Có | Tổ đội (`team/mod.rs`, `team/glue.rs`) |
+| `KTeam::SetTeamOpen()` / `SetTeamClose()` | `0x080e51d0` / `0x080e50a0` | 452 / 304 | ✅ Có | `TeamManager::set_open`, `apply`, `reply_apply`, `close_open_if_leader` (`team/mod.rs`, `team/glue.rs`): chặn khi `CheckTrading` (`is_busy`), chặn mở khi đầy (`CheckFull`), đặt `m_nState` và phát `menu_state <id> <0\|1>` (`NPC_SET_MENU_STATE_SYNC` `0x76`) tới người chơi cùng bản đồ |
 | `KProtocolProcess::c2sViewEquip(...)` | `0x080f31d0` | — | ✅ Có | Lệnh `viewequip <id>` (`listen/commands.rs`): cooldown > 29 frame (`m_nLoopRate - m_nViewEquipTime <= 0x1d`), chặn tự xem (`target == m_dwID`), chỉ xem người chơi online hoặc simbot trong `in_sync_region` |
 | `KPlayer::SendEquipItemInfo(...)` | `0x080c2560` | — | ✅ Có | `equip_view_begin`/`equip_view_item`/`equip_view_end`: chỉ gửi 11 ô đang mặc (không lộ hành trang/rương), `0x080c25f6..0x080c26d0`: `pk <= 4 -> 0` else `pk.min(10)`, bỏ `m_byRenascenceCount` (hậu SHXT) |
 | `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ✅ Có | `tong::tong_name_id` (`bins/gameserver/src/tong.rs`) |
