@@ -83,7 +83,6 @@ pub enum UiSurfaceKind {
     DialogModal,
     DeathModal,
     EscMenu,
-    TeamMenu,
     TeamInvite,
     TeamPanel,
     TongPanel,
@@ -820,10 +819,6 @@ pub fn handle_escape_key(
     }
     // The minimap coordinate input unfocuses itself and blocks the keyboard for that frame.
     if p.minimap.blocks_keyboard() || p.dialog.dead {
-        return;
-    }
-    if p.team.menu.is_some() {
-        p.team.menu = None;
         return;
     }
     // Both need an answer, and the original gives them the keyboard and ignores Esc
