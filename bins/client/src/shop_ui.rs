@@ -12,7 +12,7 @@ use crate::chat_ui::ChatState;
 use crate::files::Files;
 use crate::hud_ui::{HudActions, InGameUiState, PlayerStats, PotionCatalog, UiBlocker};
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
-use crate::ui_kit::{hit_test, hit_test_opt, UiWindow};
+use crate::ui_kit::{hit_test, hit_test_opt};
 use crate::ui_manager::{HeldClickGuard, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
@@ -1038,7 +1038,6 @@ pub fn spawn_shop_ui(
             UiSurface::new(UiSurfaceKind::ShopModal, UiLayer::DOCK_LEFT),
             UiBlocker,
             ShopOverlay,
-            UiWindow::new("shop", UiSurfaceKind::ShopModal, UiLayer::DOCK_LEFT),
         ))
         .with_children(|panel| {
             crate::inv_ui::spawn_spr_at(panel, files, images, SHOP_IMG, 0.0, 0.0);
@@ -1102,7 +1101,6 @@ fn spawn_shop_confirm_ui(
             UiSurface::new(UiSurfaceKind::ShopConfirm, UiLayer::SHOP_CONFIRM),
             UiBlocker,
             ShopConfirmOverlay,
-            UiWindow::new("shop_confirm", UiSurfaceKind::ShopConfirm, UiLayer::POPUP).modal(true),
         ))
         .with_children(|p| {
             if let Some(h) = hdr {

@@ -10,7 +10,7 @@ use crate::chat_ui::ChatState;
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::UiBlocker;
-use crate::ui_kit::{hit_test, hit_test_opt, UiWindow};
+use crate::ui_kit::{hit_test, hit_test_opt};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
@@ -296,7 +296,6 @@ pub fn spawn_world_map_ui(
             GlobalZIndex(UiLayer::MODAL_MAP),
             UiSurface::new(UiSurfaceKind::WorldMapModal, UiLayer::MODAL_MAP),
             WorldMapOverlay,
-            UiWindow::new("world_map", UiSurfaceKind::WorldMapModal, UiLayer::MODAL_MAP),
         ))
         .with_children(|root| {
             let mut canvas_ent = root.spawn((
