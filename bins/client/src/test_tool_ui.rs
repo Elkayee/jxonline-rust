@@ -323,7 +323,12 @@ fn rebuild_test_tool_ui(
                 left: Val::Px(24.0),
                 top: Val::Px(64.0),
                 width: Val::Px(TEST_TOOL_SIZE.x),
+                min_width: Val::Px(TEST_TOOL_SIZE.x),
+                max_width: Val::Px(TEST_TOOL_SIZE.x),
                 height: Val::Px(TEST_TOOL_SIZE.y),
+                min_height: Val::Px(TEST_TOOL_SIZE.y),
+                max_height: Val::Px(TEST_TOOL_SIZE.y),
+                overflow: Overflow::clip(),
                 flex_direction: FlexDirection::Column,
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(3.0)),
@@ -375,10 +380,12 @@ fn rebuild_test_tool_ui(
             // Body
             col.spawn(Node {
                 flex_grow: 1.0,
+                min_height: Val::Px(0.0),
                 width: Val::Percent(100.0),
                 padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
+                overflow: Overflow::scroll_y(),
                 ..default()
             })
             .with_children(|body| {
