@@ -15,10 +15,12 @@ use crate::auto_ui::{
 };
 use crate::bitmap_font::{Align, BitmapText};
 use crate::hud_ui::PlayerStats;
-use crate::ui_kit::{hit_test_opt, TabBarState, UiKeyboardFocus, UiWindow};
+use crate::module::ClientSet;
+use crate::ui_kit::{hit_test_opt, TabBarState, UiKeyboardFocus, UiWindow, UiWindowClosed};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
+pub const TEST_TOOL_WINDOW_ID: &str = "test_tool";
 pub const TEST_TOOL_SIZE: Vec2 = Vec2::new(368.0, 320.0);
 
 const FACTIONS: [&str; 10] = [
@@ -132,8 +134,17 @@ pub enum TestToolBtn {
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<TestToolState>()
-        .add_systems(Update, (handle_test_tool_input, rebuild_test_tool_ui));
+    app.init_resource::<TestToolState>().add_systems(
+        Update,
+        (
+            handle_test_tool_input
+                .in_set(ClientSet::Input)
+                .before(crate::ui_manager::handle_escape_key),
+            rebuild_test_tool_ui
+                .in_set(ClientSet::Draw)
+                .before(crate::ui_kit::sync_ui_windows),
+        ),
+    );
 }
 
 fn format_btn_cmd(btn: TestToolBtn, state: &TestToolState, current_level: i32) -> Option<String> {
@@ -154,17 +165,24 @@ fn format_btn_cmd(btn: TestToolBtn, state: &TestToolState, current_level: i32) -
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_test_tool_input(
     form: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    pointer: Res<UiPointerState>,
+    mut pointer: ResMut<UiPointerState>,
     focus: Option<Res<UiKeyboardFocus>>,
     stats: Res<PlayerStats>,
     net: Option<Res<Net>>,
     mut state: ResMut<TestToolState>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     btn_q: Query<(&TestToolBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
+    for ev in win_closed.read() {
+        if ev.id == TEST_TOOL_WINDOW_ID {
+            state.close();
+        }
+    }
     if !form.in_game {
         if state.open {
             state.close();
@@ -176,11 +194,10 @@ fn handle_test_tool_input(
     if !kb_busy && keys.just_pressed(KeyCode::F9) {
         state.toggle();
     }
-    if state.open && keys.just_pressed(KeyCode::Escape) && !kb_busy {
-        state.close();
-        return;
-    }
-    if !state.open || !mouse.just_released(MouseButton::Left) {
+    if !state.open
+        || !mouse.just_released(MouseButton::Left)
+        || !pointer.allows_left(UiSurfaceKind::KitWindow)
+    {
         return;
     }
 
@@ -188,6 +205,7 @@ fn handle_test_tool_input(
         if !hit_test_opt(pointer.cursor_phys, cn, tf) {
             continue;
         }
+        pointer.consume_left();
         match *btn {
             TestToolBtn::Close => state.close(),
             TestToolBtn::Tab(t) => {
@@ -298,7 +316,7 @@ fn rebuild_test_tool_ui(
     commands
         .spawn((
             TestToolRoot,
-            UiWindow::new("test_tool", UiSurfaceKind::KitWindow, UiLayer::POPUP)
+            UiWindow::new(TEST_TOOL_WINDOW_ID, UiSurfaceKind::KitWindow, UiLayer::POPUP)
                 .initially_open(true),
             Node {
                 position_type: PositionType::Absolute,
