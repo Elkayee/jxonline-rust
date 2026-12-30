@@ -1,0 +1,48 @@
+//! Reusable SHXT 2006 UI building blocks for Bevy ECS (`Epic #899`).
+//!
+//! Organized into composable primitives so feature screens stay thin and share
+//! pointer hit-testing, `.spr` button state transitions, centralized keyboard focus,
+//! and unified `Esc` / modal window lifecycle without duplicating boilerplate.
+
+#![allow(dead_code, unused_imports)]
+
+pub mod button;
+pub mod focus;
+pub mod window;
+
+pub use button::{
+    spawn_spr_button_from_ini, update_spr_buttons, SprButton, SprButtonFrames, UiButtonClicked,
+};
+pub use focus::{sync_keyboard_focus, KeyboardFocusOwner, UiKeyboardFocus};
+pub use window::{
+    spawn_shxt_window, sync_ui_windows, UiWindow, UiWindowCloseBtn, UiWindowClosed, UiWindowSpec,
+};
+
+use bevy::prelude::*;
+
+/// Single source of truth for pointer hit-testing against a laid-out Bevy UI node.
+#[inline]
+pub fn hit_test(node: &ComputedNode, tf: &UiGlobalTransform, cursor_phys: Vec2) -> bool {
+    node.size.x > 0.0 && node.size.y > 0.0 && node.contains_point(*tf, cursor_phys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_test_checks_non_empty_bounds_and_point_containment() {
+        let mut empty = ComputedNode::default();
+        empty.size = Vec2::ZERO;
+        let tf = UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(100.0, 100.0)));
+        assert!(!hit_test(&empty, &tf, Vec2::new(100.0, 100.0)));
+
+        let mut box_node = ComputedNode::default();
+        box_node.size = Vec2::new(80.0, 40.0);
+        // `ComputedNode::contains_point` centers the rect around `tf.translation`.
+        assert!(hit_test(&box_node, &tf, Vec2::new(100.0, 100.0)));
+        assert!(hit_test(&box_node, &tf, Vec2::new(61.0, 81.0)));
+        assert!(!hit_test(&box_node, &tf, Vec2::new(150.0, 100.0)));
+        assert!(!hit_test(&box_node, &tf, Vec2::new(100.0, 130.0)));
+    }
+}
