@@ -15,6 +15,7 @@ use crate::bag_layout::{
 use crate::item_face::{item_back, item_glow, ItemFace};
 use crate::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN, CELL_REFUSED};
 use crate::p0_ui::P0State;
+use crate::ui_kit::hit_test_opt;
 use crate::ui_manager::{
     UiLayer, UiPointerState, UiSurface, UiSurfaceKind,
 };
@@ -998,7 +999,7 @@ pub fn update_inventory_ui(
     let hovered_tab = if allow_ptr {
         tab_q
             .iter()
-            .find(|(_, cn, tf)| cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(**tf, pt)))
+            .find(|(_, cn, tf)| hit_test_opt(bag_cursor, cn, tf))
             .map(|(t, _, _)| t.0)
     } else {
         None
@@ -1006,7 +1007,7 @@ pub fn update_inventory_ui(
     let mut new_hover = None;
     if allow_ptr {
         for (slot, cn, tf) in &eq_q {
-            if cn.size.x > 0.0 && equip_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+            if hit_test_opt(equip_cursor, cn, tf) {
                 new_hover = Some(InvSlotRef::Equip(slot.0));
                 break;
             }
@@ -1015,7 +1016,7 @@ pub fn update_inventory_ui(
             let page = page_items(&inv.bag, inv.active_tab);
             for (tile, cn, tf) in &bag_q {
                 if let Some(&idx) = page.get(tile.0).filter(|&&i| !p0.enchase.holds(inv.bag[i].uid)) {
-                    if cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+                    if hit_test_opt(bag_cursor, cn, tf) {
                         new_hover = Some(InvSlotRef::Bag(idx));
                         break;
                     }
@@ -1028,7 +1029,7 @@ pub fn update_inventory_ui(
     let mut hovered_cell = None;
     if allow_ptr {
         for (cell, cn, tf) in &bag_cell_q {
-            if cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+            if hit_test_opt(bag_cursor, cn, tf) {
                 hovered_cell = Some((cell.0, cell.1));
                 break;
             }
