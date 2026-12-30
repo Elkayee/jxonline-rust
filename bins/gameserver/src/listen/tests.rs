@@ -89,6 +89,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
         role.stats.faction = "唐门".into();
+        assert!(crate::module::admin_card::issue(role, &world, "cardtest"));
         role.stats.bag.iter().find(|it| crate::module::admin_card::is_card(it)).unwrap().clone()
     };
     let use_card = format!("useitem {}", card.uid);
@@ -351,16 +352,17 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
 
     let mut account = None;
     assert!(command("token boss-ticket", &mut account, 1, &world).starts_with("ok BossTester"));
-    let card_uid = world.accounts.lock().unwrap()["cardtest"]
-        .role
-        .as_ref()
-        .unwrap()
-        .stats
-        .bag
-        .iter()
-        .find(|it| crate::module::admin_card::is_card(it))
-        .unwrap()
-        .uid;
+    let card_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        assert!(crate::module::admin_card::issue(role, &world, "cardtest"));
+        role.stats
+            .bag
+            .iter()
+            .find(|it| crate::module::admin_card::is_card(it))
+            .unwrap()
+            .uid
+    };
     let find_opt = |menu: &str, needle: &str| -> usize {
         menu.lines()
             .filter_map(|line| line.strip_prefix("dlg_opt "))

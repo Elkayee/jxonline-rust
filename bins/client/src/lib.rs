@@ -20,6 +20,7 @@ mod esc_menu;
 mod follow;
 mod menu_state_ui;
 mod team_ui;
+mod test_tool_ui;
 mod tong_ui;
 mod view_equip_ui;
 mod files;
@@ -931,6 +932,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(initial_chat)
         .insert_resource(p0_ui::P0State::default())
         .insert_resource(p0_ui::EliteAuraAssets::default())
+        .add_plugins(test_tool_ui::plugin)
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
         .init_resource::<ui_kit::UiKeyboardFocus>()
