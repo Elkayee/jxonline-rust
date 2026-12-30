@@ -242,6 +242,7 @@ pub struct ChatState {
     pub typing: bool,
     pub draft: String,
     pub tong_toggle: bool,
+    pub trade_open_toggle: bool,
     draft_items: Vec<(u32, String)>,
     /// Last message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
@@ -281,6 +282,7 @@ impl ChatState {
             typing: false,
             draft: String::new(),
             tong_toggle: false,
+            trade_open_toggle: false,
             draft_items: Vec::new(),
             last_sent_draft: String::new(),
             last_sent_items: Vec::new(),
@@ -1150,6 +1152,25 @@ fn submit_with_tx(chat: &mut ChatState, tx: &std::sync::mpsc::Sender<String>) {
             chat.tong_toggle = true;
             return;
         }
+        if msg.eq_ignore_ascii_case("/giaodich") {
+            chat.draft.clear();
+            chat.trade_open_toggle = true;
+            return;
+        }
+        if let Some(rest) = msg
+            .strip_prefix("/giaodich ")
+            .or_else(|| msg.strip_prefix("/GIAODICH "))
+        {
+            chat.draft.clear();
+            let banner = crate::menu_state_ui::truncate_banner(rest);
+            let cmd = if banner.is_empty() {
+                "trade_open".to_string()
+            } else {
+                format!("trade_open {banner}")
+            };
+            let _ = tx.send(cmd);
+            return;
+        }
         let Some((target, body)) = parse_whisper_slash(&msg) else {
             let target_only = msg.trim_start_matches('/').trim();
             if target_only.is_empty() {
@@ -1266,7 +1287,7 @@ pub fn update_chat_ui(
     res: ChatUiRes,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
-    friend: Res<crate::friend_ui::FriendState>,
+    kb_focus: Option<Res<crate::ui_kit::UiKeyboardFocus>>,
     mut inv: ResMut<crate::inv_ui::InventoryState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
@@ -1428,7 +1449,7 @@ pub fn update_chat_ui(
     if dialog.open
         || minimap.blocks_keyboard()
         || p0.blocks_keyboard()
-        || friend.blocks_keyboard()
+        || kb_focus.as_deref().is_some_and(|k| k.owner().is_some())
         || ui_pointer.active_modal.is_some()
     {
         kb.clear();
@@ -1549,7 +1570,7 @@ pub fn sync_chat_ui(
                                         ));
                                     }
                                     ChatSegment::Item(item) => {
-                                        let color = crate::ui::item_hover::chat_item_color(&item.item);
+                                        let color = crate::item_hover::chat_item_color(&item.item);
                                         commands.spawn((
                                             Node { flex_shrink: 0.0, ..default() },
                                             BitmapText { text: format!("[{}]", item.item.name), size: FONT, color, border: border_color, ..default() },
@@ -1946,6 +1967,18 @@ mod tests {
         assert!(state.tong_toggle);
         assert!(state.draft.is_empty());
         assert!(rx.try_recv().is_err());
+
+        // `/giaodich` toggles trade-open banner prompt; `/giaodich <banner>` sends `trade_open <banner>`.
+        state.draft = "/giaodich".into();
+        submit_with_tx(&mut state, &tx);
+        assert!(state.trade_open_toggle);
+        assert!(state.draft.is_empty());
+        assert!(rx.try_recv().is_err());
+
+        state.draft = "/giaodich Ban do HKMP".into();
+        submit_with_tx(&mut state, &tx);
+        assert!(state.draft.is_empty());
+        assert_eq!(rx.try_recv().unwrap(), "trade_open Ban do HKMP");
 
         // Cooldown rejection restores draft; clearing after `ok say` prevents stale restores.
         state.last_sent_draft = "xin chao".into();

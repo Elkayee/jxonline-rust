@@ -12,7 +12,7 @@ use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, quick_slot_icon, HudBtn, HudBtnAction, InGameUiState, MagicItemCatalog, PlayerStats,
+    quick_slot_icon, HudBtn, HudBtnAction, InGameUiState, MagicItemCatalog, PlayerStats,
     PotionCatalog, SkillCatalog, SkillSlotSide,
 };
 use crate::inv_ui::{
@@ -25,6 +25,7 @@ use crate::jx_features::{ShopCatalog, ShopState};
 use crate::p0_ui::P0State;
 use crate::rich_text::RichLine;
 use crate::skill_tooltip::{SkillLevelCache, SkillTexts, SkillTipSource};
+use crate::ui_kit::{hit_test, scaled_node, set_node_visible, ItemIconCache};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
 
@@ -606,7 +607,7 @@ pub struct CarriedItemIcon;
 
 pub fn spawn_item_hover(commands: &mut Commands) {
     let hidden = || Node { position_type: PositionType::Absolute, display: Display::None, ..default() };
-    // Neither has a `UiSurface`, so the mouse goes through them.
+    // None has a `UiSurface`, so the mouse goes through them.
     commands.spawn((hidden(), ImageNode::default(), GlobalZIndex(UiLayer::CARRIED_ITEM), CarriedItemIcon));
     commands.spawn((hidden(), BackgroundColor(BACKGROUND), GlobalZIndex(UiLayer::TOOLTIP), ItemHoverPanel));
     commands.spawn((hidden(), BackgroundColor(BACKGROUND), GlobalZIndex(UiLayer::TOOLTIP), CompareHoverPanel));
@@ -623,7 +624,7 @@ pub fn sync_carried_item(
     pointer: Res<UiPointerState>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut cache: Local<HashMap<String, Handle<Image>>>,
+    mut cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut icon: Query<(&mut Node, &mut ImageNode), With<CarriedItemIcon>>,
 ) {
     for (mut node, mut img) in &mut icon {
@@ -641,7 +642,7 @@ pub fn sync_carried_item(
         node.top = Val::Px((at.y - size.y / 2.0).floor());
         node.width = Val::Px(size.x);
         node.height = Val::Px(size.y);
-        if let Some(h) = load_icon(&files, &mut images, &mut cache, icon_path) {
+        if let Some(h) = cache.get_or_load(&files, &mut images, icon_path) {
             if img.image != h {
                 img.image = h;
             }
@@ -664,6 +665,7 @@ pub enum HoverTarget {
     Shop(i32, usize),
     Skill(SkillPlace, u16),
     ChatItem(Entity),
+    KitSlot(Entity),
 }
 
 /// Where the mouse finds a skill.
@@ -752,6 +754,7 @@ pub struct HoverSources<'w, 's> {
     potions: Res<'w, PotionCatalog>,
     magics: Res<'w, MagicItemCatalog>,
     stories: Res<'w, ItemStories>,
+    kit_slots: Query<'w, 's, (Entity, &'static crate::ui_kit::ItemSlot)>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
     chat_items: Query<'w, 's, (Entity, &'static crate::chat_ui::ChatItemLink, &'static ComputedNode, &'static UiGlobalTransform)>,
     skill: SkillHover<'w>,
@@ -832,10 +835,19 @@ impl HoverSources<'_, '_> {
         if !self.f.in_game {
             return None;
         }
+        for (entity, slot) in &self.kit_slots {
+            if slot.hovered && self.pointer.allows(slot.surface) {
+                if let Some(item) = slot.item.as_ref() {
+                    let lines = item_lines(item, self.stories.of(item), slot.worn_slot, &self.stats, false);
+                    let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
+                    return Some((HoverTarget::KitSlot(entity), tip, self.compare_tip_for(item)));
+                }
+            }
+        }
         if self.pointer.allows(UiSurfaceKind::Chat) && !self.chat.link_popup_open() {
             let cursor = self.pointer.cursor_phys?;
             if let Some((entity, link, _, _)) = self.chat_items.iter().find(|(_, _, node, transform)|
-                node.size.x > 0.0 && node.contains_point(**transform, cursor))
+                hit_test(node, transform, cursor))
             {
                 return Some((
                     HoverTarget::ChatItem(entity),
@@ -974,19 +986,12 @@ fn render_tip_panel(
     icon: Option<Handle<Image>>,
     border: Option<Handle<Image>>,
 ) {
-    node.display = Display::Flex;
+    set_node_visible(node, true);
     node.left = Val::Px(at.x);
     node.top = Val::Px(at.y);
     node.width = Val::Px(parts.size.x);
     node.height = Val::Px(parts.size.y);
-    let place = |r: Rect| Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(r.min.x),
-        top: Val::Px(r.min.y),
-        width: Val::Px(r.width()),
-        height: Val::Px(r.height()),
-        ..default()
-    };
+    let place = |r: Rect| scaled_node((r.min.x, r.min.y, r.width(), r.height()), 1.0);
     commands.entity(entity).despawn_related::<Children>().with_children(|p| {
         if let Some(border) = border {
             for y in [0.0, parts.size.y - BORDER.y] {
@@ -1022,14 +1027,21 @@ fn render_tip_panel(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+fn hide_tip_panel(node: &mut Node, vis: &mut Visibility) {
+    if node.display != Display::None {
+        node.display = Display::None;
+        *vis = Visibility::Hidden;
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_item_hover(
     mut commands: Commands,
     mut sources: HoverSources,
     layout: Res<UiLayoutMetrics>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut cache: Local<HashMap<String, Handle<Image>>>,
+    mut cache: ResMut<ItemIconCache>,
     mut shown: Local<ShownPopup>,
     mut panel: Query<(Entity, &mut Node, &mut Visibility), (With<ItemHoverPanel>, Without<CompareHoverPanel>)>,
     mut compare_panel: Query<(Entity, &mut Node, &mut Visibility), (With<CompareHoverPanel>, Without<ItemHoverPanel>)>,
@@ -1037,15 +1049,9 @@ pub fn sync_item_hover(
     let Ok((entity, mut node, mut visibility)) = panel.single_mut() else { return };
     let mut compare = compare_panel.single_mut().ok();
     let Some((target, tip, compare_tip)) = sources.current() else {
-        if node.display != Display::None {
-            node.display = Display::None;
-            *visibility = Visibility::Hidden;
-        }
+        hide_tip_panel(&mut node, &mut visibility);
         if let Some((_, cmp_node, cmp_vis)) = compare.as_mut() {
-            if cmp_node.display != Display::None {
-                cmp_node.display = Display::None;
-                **cmp_vis = Visibility::Hidden;
-            }
+            hide_tip_panel(cmp_node, cmp_vis);
         }
         shown.target = None;
         shown.compare_tip = None;
@@ -1068,11 +1074,11 @@ pub fn sync_item_hover(
     if !moved && shown.tip == tip && shown.compare_tip == compare_tip {
         return;
     }
-    let icon = load_icon(&files, &mut images, &mut cache, &tip.icon);
-    let border = load_icon(&files, &mut images, &mut cache, BORDER_IMAGE);
+    let icon = cache.get_or_load(&files, &mut images, &tip.icon);
+    let border = cache.get_or_load(&files, &mut images, BORDER_IMAGE);
     let parts = popup_layout(&tip.lines, icon.as_ref().map_or(Vec2::ZERO, |_| icon_size(tip.cells)));
     if let Some(cmp_tip) = compare_tip.as_ref() {
-        let cmp_icon = load_icon(&files, &mut images, &mut cache, &cmp_tip.icon);
+        let cmp_icon = cache.get_or_load(&files, &mut images, &cmp_tip.icon);
         let cmp_parts = popup_layout(&cmp_tip.lines, cmp_icon.as_ref().map_or(Vec2::ZERO, |_| icon_size(cmp_tip.cells)));
         let (at, cmp_at) = compare_popup_positions(shown.cursor, parts.size, cmp_parts.size, screen);
         render_tip_panel(&mut commands, entity, &mut node, at, parts, &tip, icon, border.clone());
@@ -1083,10 +1089,7 @@ pub fn sync_item_hover(
         let at = popup_position(shown.cursor, parts.size, screen);
         render_tip_panel(&mut commands, entity, &mut node, at, parts, &tip, icon, border);
         if let Some((_, mut cmp_node, mut cmp_vis)) = compare {
-            if cmp_node.display != Display::None {
-                cmp_node.display = Display::None;
-                *cmp_vis = Visibility::Hidden;
-            }
+            hide_tip_panel(&mut cmp_node, &mut cmp_vis);
         }
     }
     shown.target = Some(target);
@@ -1136,17 +1139,14 @@ mod tests {
         let main = Vec2::new(200.0, 120.0);
         let compare = Vec2::new(200.0, 140.0);
 
-        // Room on the right -> compare goes to the right.
         let (m, c) = compare_popup_positions(Vec2::new(200.0, 100.0), main, compare, screen);
         assert_eq!(m, Vec2::new(100.0, 132.0));
         assert_eq!(c, Vec2::new(304.0, 132.0));
 
-        // Near the right edge -> compare goes to the left.
         let (m, c) = compare_popup_positions(Vec2::new(720.0, 100.0), main, compare, screen);
         assert_eq!(m, Vec2::new(600.0, 132.0));
         assert_eq!(c, Vec2::new(396.0, 132.0));
 
-        // Both fit together when shifted, even if neither side alone had room.
         let wide = Vec2::new(350.0, 100.0);
         let (m, c) = compare_popup_positions(Vec2::new(300.0, 100.0), wide, wide, screen);
         assert_eq!(m.x + wide.x + COMPARE_GAP, c.x);
@@ -1204,10 +1204,10 @@ mod tests {
         c.world.resource_mut::<UiPointerState>().cursor_logical = Some(Vec2::new(650.0, 200.0));
         c.schedule.run(&mut c.world);
 
-        let main_node = c.world.query_filtered::<&Node, With<ItemHoverPanel>>().single(&c.world).unwrap();
-        let cmp_node = c.world.query_filtered::<&Node, With<CompareHoverPanel>>().single(&c.world).unwrap();
-        assert_eq!(main_node.display, Display::Flex);
-        assert_eq!(cmp_node.display, Display::Flex);
+        let main_display = c.world.query_filtered::<&Node, With<ItemHoverPanel>>().single(&c.world).unwrap().display;
+        let cmp_display = c.world.query_filtered::<&Node, With<CompareHoverPanel>>().single(&c.world).unwrap().display;
+        assert_eq!(main_display, Display::Flex);
+        assert_eq!(cmp_display, Display::Flex);
         let texts: Vec<String> = c.world.query::<&BitmapText>().iter(&c.world).map(|t| t.text.clone()).collect();
         assert!(texts.iter().any(|t| t == "[Đang trang bị]"));
         assert!(texts.iter().any(|t| t == "Áo Đang Mặc"));
@@ -1603,6 +1603,7 @@ mod tests {
             world.init_resource::<SkillTexts>();
             world.init_resource::<SkillLevelCache>();
             world.init_resource::<Assets<Image>>();
+            world.init_resource::<crate::ui_kit::ItemIconCache>();
             for side in [SkillSlotSide::Left, SkillSlotSide::Right] {
                 world.spawn(HudBtn::new(crate::hud_ui::PanelKind::Always, HudBtnAction::OpenSkillPicker(side)));
             }

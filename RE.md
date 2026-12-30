@@ -162,6 +162,11 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KTeam::AddMember(int)` | `0x080e5030` | 103 | ✅ Có | Tổ đội (`team/mod.rs`, `team/glue.rs`) |
+| `KTeam::SetTeamOpen()` / `SetTeamClose()` | `0x080e51d0` / `0x080e50a0` | 452 / 304 | ✅ Có | `TeamManager::set_open`, `apply`, `reply_apply`, `close_open_if_leader` (`team/mod.rs`, `team/glue.rs`): chặn khi `CheckTrading` (`is_busy`), chặn mở khi đầy (`CheckFull`), đặt `m_nState` và phát `menu_state <id> <0\|1>` (`NPC_SET_MENU_STATE_SYNC` `0x76`) tới người chơi cùng bản đồ |
+| `KPlayer::TradeApplyOpen` / `TradeApplyClose` | `0x080c2950` / `0x080c26e0` | — | ✅ Có | `menu_state::apply_trade_open` / `apply_trade_close`, lệnh `trade_open` / `trade_close_flag` (`menu_state.rs`, `listen/commands.rs`, `module/trade.rs`): chặn khi `CheckTrading`/bày sạp, tự đóng cờ mở nhóm (`1 -> 2`), cắt lời rao `<= 255` byte UTF-8, phát `menu_state <id> <0\|2\|3> [banner]` tới vùng đồng bộ |
+| `KPlayerMenuState::SetState` | `0x080d9d60` | 1159 | ✅ Có | Trạng thái `0` (bình thường), `1` (mở nhóm), `2` (mở giao dịch + lời rao `<= 255` byte), `3` (đang giao dịch) (`menu_state.rs`, `team/glue.rs`, `module/trade.rs`) |
+| `KProtocolProcess::c2sViewEquip(...)` | `0x080f31d0` | — | ✅ Có | Lệnh `viewequip <id>` (`listen/commands.rs`): cooldown > 29 frame (`m_nLoopRate - m_nViewEquipTime <= 0x1d`), chặn tự xem (`target == m_dwID`), chỉ xem người chơi online hoặc simbot trong `in_sync_region` |
+| `KPlayer::SendEquipItemInfo(...)` | `0x080c2560` | — | ✅ Có | `equip_view_begin`/`equip_view_item`/`equip_view_end`: chỉ gửi 11 ô đang mặc (không lộ hành trang/rương), `0x080c25f6..0x080c26d0`: `pk <= 4 -> 0` else `pk.min(10)`, bỏ `m_byRenascenceCount` (hậu SHXT) |
 | `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ✅ Có | `tong::tong_name_id` (`bins/gameserver/src/tong.rs`) |
 | `KPlayerTong::Create(...)` | `0x080e9060` | 548 | ✅ Có | `TongManager::create_tong` (`bins/gameserver/src/tong.rs`) |
 | `KPlayerTong::CheckCreateCondition(int, char*)` | `0x080e7e50` | 286 | ✅ Có | Disassembly trực tiếp: mã lỗi `1` (`NpcIdx<=0`), `2` (`CheckTrading`), `3` (tên rỗng/`strlen>8` GBK — Rust cho 16 ký tự UTF-8 khớp `tong_ui.rs`), `4` (`camp∉1..=3`), `5` (đã có bang), `6` (`m_Camp!=4 \|\| m_CurrentCamp!=4`), `9` (đang tổ đội), `15` (`GetSaveVal(99)==0` do `kingofkingsoft.lua` đặt `1` sau khi thu phí; Rust tạm chỉ chặn khi task `99 < 0` cho tới khi nối NPC lập bang) + ngưỡng `tongset.ini` (`Level=50`, `LeadLeval=20`) |
@@ -170,6 +175,15 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KPlayerTong::CheckInstatePower(...)` | `0x080e8d30` | 247 | ✅ Có | `tong::check_instate_power` (disassembly `0x080e8d89`: `m_nFigure<=1` tức Bang chủ & Trưởng lão; `0x080e8dad`: `old!=new`; Trưởng lão chỉ đổi `Manager`/`Member`, Bang chủ đổi `Director`/`Manager`/`Member`) |
 | `KPlayerTong::CheckChangeMasterPower(...)` | `0x080e6f60` | 171 | ✅ Có | `tong::check_change_master_power` (chỉ Bang chủ `m_nFigure==0` truyền vị cho thành viên khác) |
 | `KNpcSet::GetRelation(KPlayer*, KPlayer*)` (cùng bang) | `0x080b63d0` (`0x080b6686`) | 1045 | ✅ Có | `pk::relation` / `pk::can_attack` (`bins/gameserver/src/pk.rs`): chặn đánh nhau cùng bang **trước** nhánh Đồ sát `pk_mode==2` (trừ cừu sát đang diễn ra hoặc phe tự do `CAMP_FREE=4`; bỏ qua `KTongWar` ngoài phạm vi SHXT) |
+| Lua `CreateTong` / `OpenTong` (`LuaOpenTong`) | `0x0812b300` | — | ✅ Có | `cb_open_tong` (`lua_vm/api/tong.rs`) → gửi `tong_create_open` |
+| Lua `GetTong` (`LuaGetTong`) | `0x0812ae20` | — | ✅ Có | `cb_get_tong` trả `(tong_name, flag)` |
+| Lua `GetTongName` (`LuaGetTongName`) | `0x0812aea0` | — | ✅ Có | `cb_get_tong_name` trả `(tong_name, tong_name_id)` |
+| Lua `GetTongCamp` (`LuaGetTongCamp`) | `0x08126810` | — | ✅ Có | `cb_get_tong_camp` trả phe bang (`0` nếu chưa bang) |
+| Lua `GetTongFigure` (`LuaGetTongFigure`) | `0x08137940` | — | ✅ Có | `cb_get_tong_figure` khớp `tong_header.lua`: `0=Bang chủ`, `1=Trưởng lão`, `2=Đội trưởng`, `3=Bang chúng`, `-1=chưa bang` |
+| Lua `GetTongMaster` (`LuaGetTongMaster`) | `0x08135470` | — | ✅ Có | `cb_get_tong_master` trả tên Bang chủ (`""` nếu chưa bang) |
+| Lua `GetTongMemberCount` (`LuaGetTongMemberCount` → `KPlayerTong::GetMemberCount`) | `0x0812b000` (`0x080e6c40`) | — | ✅ Có | `cb_get_tong_member_count` nhận bitmask tùy chọn (mặc định `0x0f`=tổng; `1=Member`, `2=Manager`, `4=Director`, `8=Master`) |
+| Lua `ForceLeaveTong` (`LuaForceLaveTong` → `KPlayer::ForceLeaveTong`) | `0x08122d30` (`0x080c1c10`) | — | ✅ Có | `cb_force_leave_tong` rời bang cưỡng bức, đặt `camp=4`, xóa khỏi `World.tongs` + `goddess`, gửi `tong_none`, trả `1`/`0` |
+| Lua `Msg2Tong` (`LuaMsg2Tong` → `ApplyMsg2Tong`) | `0x0812e560` (`0x080e7160`) | — | ✅ Có | `cb_msg2tong` nhận `Msg2Tong(dwTongID, szMsg)` (hỗ trợ fallback 1 tham số `Msg2Tong(szMsg)`), phát tới thành viên trực tuyến cùng bang |
 | `KTaskTimerList::Save(KPlayer*, int)` | `0x081127a0` | 172 | ❌ Chưa có | Lưu task timer nhiệm vụ chưa triển khai |
 | `KTaskValues::Save(KPlayer*)` | `0x08208730` | 520 | ❌ Chưa có | Lưu biến `KTaskValues` theo chuẩn gốc (hiện lưu task trong `player.rs`/`lua_vm.rs`) |
 
