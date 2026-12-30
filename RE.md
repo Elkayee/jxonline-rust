@@ -2106,7 +2106,7 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
-## Phần 47 - Tẩy Tủy đảo: tẩy điểm kỹ năng (`RollbackSkill`) và tiềm năng (`DoClearPropCore`) (`#845`)
+## Phần 49 - Tẩy Tủy đảo: tẩy điểm kỹ năng (`RollbackSkill`) và tiềm năng (`DoClearPropCore`) (`#845`)
 
 Đối chiếu trực tiếp binary `re/dump/jx_linux_y`:
 
