@@ -69,6 +69,7 @@ pub enum UiSurfaceKind {
     StoreBoxPanel,
     EnchasePanel,
     TradePanel,
+    CompanionPanel,
     /// Kỳ Trân Các and its purchase box.
     KtcPanel,
     KtcCart,
@@ -93,6 +94,7 @@ pub enum UiSurfaceKind {
     SysMsgConfirm,
     NearbyPanel,
     RankPanel,
+    ViewEquipPanel,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -625,6 +627,7 @@ pub struct EscapeParams<'w> {
     team: ResMut<'w, crate::team_ui::TeamState>,
     tong: ResMut<'w, crate::tong_ui::TongState>,
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
+    view_equip: Option<ResMut<'w, crate::view_equip_ui::ViewEquipState>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -647,7 +650,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.team.panel_open
         || p.tong.open
         || p.team.nearby_open
-        || p.rank.as_ref().is_some_and(|rank| rank.open);
+        || p.rank.as_ref().is_some_and(|rank| rank.open)
+        || p.view_equip.as_ref().is_some_and(|ve| ve.open);
     if !any_open {
         return false;
     }
@@ -689,6 +693,9 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.team.nearby_open = false;
     if let Some(rank) = &mut p.rank {
         rank.open = false;
+    }
+    if let Some(view_equip) = &mut p.view_equip {
+        view_equip.close();
     }
     true
 }
@@ -995,6 +1002,7 @@ mod tests {
         world.init_resource::<crate::friend_ui::FriendState>();
         world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
+        world.init_resource::<crate::view_equip_ui::ViewEquipState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
         (world, schedule, sent)
@@ -1215,6 +1223,15 @@ mod tests {
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<P0State>().auto.settings_open);
         assert!(!world.resource::<P0State>().datau.open);
+    }
+
+    #[test]
+    fn esc_closes_view_equip_without_opening_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        world.resource_mut::<crate::view_equip_ui::ViewEquipState>().open = true;
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<crate::view_equip_ui::ViewEquipState>().open);
+        assert!(!menu_open(&world));
     }
 
     #[test]

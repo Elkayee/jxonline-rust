@@ -81,6 +81,8 @@ pub struct PeopleMenu {
     pub pos: Vec2,
     /// Show "Mời vào nhóm" ([`TeamState::can_invite`]).
     pub invite: bool,
+    /// Show "Xin vào nhóm" when local player has no party and target is recruiting (`#620`).
+    pub can_apply: bool,
 }
 
 /// Result of clicking one entry in [`PeopleMenu`].
@@ -109,6 +111,8 @@ pub enum PeopleItem {
     Invite,
     /// Apply to join an open party (`team_apply <leader_id>`).
     ApplyTeam,
+    /// View another player's equipped items (`c2sViewEquip`).
+    ViewEquip,
     Follow,
     /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
     Blacklist,
@@ -117,13 +121,14 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
         Self::Stall,
         Self::Invite,
         Self::ApplyTeam,
+        Self::ViewEquip,
         Self::Follow,
         Self::Blacklist,
         Self::Revenge,
@@ -137,6 +142,7 @@ impl PeopleItem {
             PeopleItem::Stall => "Xem sạp bot",
             PeopleItem::Invite => "Mời vào nhóm",
             PeopleItem::ApplyTeam => "Xin vào nhóm",
+            PeopleItem::ViewEquip => "Xem trang bị",
             PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
@@ -149,8 +155,9 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::ApplyTeam | PeopleItem::Follow => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::ViewEquip | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
+            PeopleItem::ApplyTeam => menu.can_apply,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
             }
@@ -167,6 +174,7 @@ impl PeopleItem {
             PeopleItem::Stall => Some(PeopleAction::SendCommand(format!("simbot_stall {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
             PeopleItem::ApplyTeam => Some(PeopleAction::SendCommand(format!("team_apply {target}"))),
+            PeopleItem::ViewEquip => Some(PeopleAction::SendCommand(format!("viewequip {target}"))),
             PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
@@ -677,6 +685,7 @@ mod tests {
                 PeopleItem::Stall,
                 PeopleItem::Invite,
                 PeopleItem::ApplyTeam,
+                PeopleItem::ViewEquip,
                 PeopleItem::Follow,
                 PeopleItem::Blacklist,
                 PeopleItem::Revenge,
@@ -710,6 +719,14 @@ mod tests {
             Some(PeopleAction::SendCommand("team_invite 7".into()))
         );
         assert_eq!(
+            PeopleItem::ApplyTeam.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("team_apply 7".into()))
+        );
+        assert_eq!(
+            PeopleItem::ViewEquip.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("viewequip 7".into()))
+        );
+        assert_eq!(
             PeopleItem::Blacklist.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("blacklist_add Tieu_Phong".into()))
         );
@@ -727,11 +744,15 @@ mod tests {
             target_name: "Tieu Phong".into(),
             pos: Vec2::ZERO,
             invite: true,
+            can_apply: false,
         };
         let mut fr = FriendState::default();
         assert!(PeopleItem::Chat.is_visible(&menu, &fr));
         assert!(PeopleItem::AddFriend.is_visible(&menu, &fr));
         assert!(PeopleItem::Blacklist.is_visible(&menu, &fr));
+        assert!(!PeopleItem::ApplyTeam.is_visible(&menu, &fr), "ApplyTeam hidden unless target is recruiting and self has no party");
+        let open_menu = PeopleMenu { can_apply: true, ..menu.clone() };
+        assert!(PeopleItem::ApplyTeam.is_visible(&open_menu, &fr));
 
         fr.handle_line("friend_added Tieu_Phong Hảo_hữu 1");
         assert!(PeopleItem::Chat.is_visible(&menu, &fr));

@@ -1071,6 +1071,7 @@ mod tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+        last_view_equip_frame: None,
             muted_channels: 0,
             pk_switch_at: None,
             dir: 0,
