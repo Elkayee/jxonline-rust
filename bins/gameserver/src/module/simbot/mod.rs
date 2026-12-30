@@ -1029,7 +1029,7 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
         "status" => host.status_line(),
         "event" => {
             let kind = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-            let online: Vec<(String, i32)> = {
+            let mut online: Vec<(String, i32)> = {
                 let accounts = world.accounts.lock().expect("accounts");
                 accounts
                     .values()
@@ -1038,12 +1038,16 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
                     .map(|r| (r.name.clone(), r.stats.level))
                     .collect()
             };
+            online.sort_by(|a, b| a.0.cmp(&b.0));
             match kind.as_str() {
                 "tongkim" => {
-                    let tier = parts
-                        .next()
-                        .and_then(jx_simbot::TongKimTier::parse)
-                        .unwrap_or(jx_simbot::TongKimTier::Cao);
+                    let tier = match parts.next() {
+                        None => jx_simbot::TongKimTier::Cao,
+                        Some(raw) => match jx_simbot::TongKimTier::parse(raw) {
+                            Some(t) => t,
+                            None => return "fail usage: simbot event tongkim [so|trung|cao]".to_string(),
+                        },
+                    };
                     let plan = jx_simbot::plan_tongkim_assignments(
                         &host.config.activities.tong_kim,
                         0,
@@ -1061,7 +1065,11 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
                     format!("ok simbot event pld bots={}", wave.len())
                 }
                 "boss" => {
-                    let is_major = parts.next().is_some_and(|s| s.eq_ignore_ascii_case("major"));
+                    let is_major = match parts.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                        None | Some("minor") => false,
+                        Some("major") => true,
+                        _ => return "fail usage: simbot event boss [minor|major]".to_string(),
+                    };
                     let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
                     let parties = jx_simbot::plan_boss_raid_parties(
                         &host.config.activities.golden_boss,
@@ -1332,7 +1340,7 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
             format!("ok simbot reset-db {}", host.status_line())
         }
         "help" => {
-            "ok simbot cmds: status reload count <N> on off say [ctx] gather [N] scatter where inspect <name> ledger scam-test <player> reset-db quest [status | log <bot> | <bot> <quest> | <bot> stop] help".to_string()
+            "ok simbot cmds: status event <tongkim|pld|boss> reload count <N> on off say [ctx] gather [N] scatter where inspect <name> ledger scam-test <player> reset-db quest [status | log <bot> | <bot> <quest> | <bot> stop] help".to_string()
         }
         other => format!("fail unknown_simbot_cmd {other}"),
     }
@@ -1373,6 +1381,72 @@ mod tests {
         tick(&world, 10_000);
         assert!(world.accounts.lock().unwrap().is_empty());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn gm_event_plans_tongkim_pld_and_boss_deterministically() {
+        let dir = temp_dir("event");
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"{{"enabled": true, "circadian_waves": false, "data_dir": "{}", "online_min": 1, "online_max": 20, "target_online": 4}}"#,
+                dir.display()
+            ),
+        )
+        .unwrap();
+
+        let mut host = SimbotHost::from_config_path(cfg_path);
+        host.config.activities.tong_kim.enabled = true;
+        host.config.activities.tong_kim.tiers = vec!["so".into(), "trung".into(), "cao".into()];
+        host.config.activities.tong_kim.max_bots_per_side = 5;
+        host.config.activities.pld.enabled = true;
+        host.config.activities.pld.max_bots = 3;
+        host.config.activities.golden_boss.enabled = true;
+        host.config.activities.golden_boss.minor = true;
+        host.config.activities.golden_boss.major = false;
+        host.config.activities.golden_boss.party_size = 2;
+
+        let world = test_world(host);
+        tick(&world, 1);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            for acc in accounts.values_mut() {
+                if let Some(r) = acc.role.as_mut().filter(|r| r.is_simbot) {
+                    r.stats.level = 90;
+                }
+            }
+        }
+
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim cao"),
+            "ok simbot event tongkim tier=cao tong=2 kim=2"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim"),
+            "ok simbot event tongkim tier=cao tong=2 kim=2"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim so"),
+            "ok simbot event tongkim tier=so tong=0 kim=0"
+        );
+        assert!(handle_gm_command(&world, "event tongkim bogus").starts_with("fail usage:"));
+        assert_eq!(handle_gm_command(&world, "event pld"), "ok simbot event pld bots=3");
+        assert_eq!(
+            handle_gm_command(&world, "event boss"),
+            "ok simbot event boss parties=2 bots=4"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event boss major"),
+            "ok simbot event boss parties=0 bots=0"
+        );
+        assert!(handle_gm_command(&world, "event boss bogus").starts_with("fail usage:"));
+        assert!(handle_gm_command(&world, "event unknown").starts_with("fail usage:"));
+        assert!(handle_gm_command(&world, "help").contains("event <tongkim|pld|boss>"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
