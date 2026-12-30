@@ -444,7 +444,7 @@ const SECT_LINES: &[SectQuestLine] = &[
             SectQuestTier { level: 30, script: r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_chu_khuyet.lua", npc_vn: "Chu Khuyết", hint: "Gặp Chu Khuyết tại Côn Lôn Sơn nhận nhiệm vụ cấp 30." },
             SectQuestTier { level: 40, script: r"\script\tay_bac_bac_khu\con_lon_phai\tu_vi_dien\npc\lo_nhan_thanh_lien_tu.lua", npc_vn: "Thanh Liên Tử (Tử Vi Điện)", hint: "Vào Tử Vi Điện gặp Thanh Liên Tử nhận nhiệm vụ cấp 40." },
             SectQuestTier { level: 50, script: r"\script\tay_bac_bac_khu\con_lon_phai\thien_vi_dien\npc\lo_nhan_ngoc_hanh_tu.lua", npc_vn: "Ngọc Hành Tử (Thiên Vi Điện)", hint: "Vào Thiên Vi Điện gặp Ngọc Hành Tử nhận nhiệm vụ cấp 50." },
-            SectQuestTier { level: 60, script: r"\script\tay_bac_bac_khu\con_lon_phai\chinh_dien\npc\lo_nhan_tuyen_co_tu.lua", npc_vn: "Chưởng Môn Tuyền Cơ Tử", hint: "Vào Chính Điện gặp Tuyền Cơ Tử nhận nhiệm vụ Xuất sư cấp 60." },
+            SectQuestTier { level: 60, script: r"\script\tay_bac_bac_khu\con_lon_phai\chinh_dien\npc\lo_nhan_tuyen_co_tu.lua", npc_vn: "Chưởng Môn Tuyền Cơ Tử", hint: "Vào Chính Điện gặp Tuyền Cơ Tử nhận nhiệm vụ Xuất sư từ cấp 50." },
         ],
     },
 ];
@@ -550,7 +550,19 @@ impl QuestGuideIndex {
         trap_scripts: &HashMap<u32, String>,
         map_names: MapNames,
     ) -> Self {
-        let world_names: HashMap<i32, String> = map_names.pairs().into_iter().collect();
+        let mut world_names: HashMap<i32, String> = map_names.pairs().into_iter().collect();
+        // Tên dự phòng từ MapList SHXT khi pack không cung cấp tên bản đồ.
+        for (id, name) in [
+            (122, "Hoàng Hà Nguyên Đầu"), (125, "Lưu Tiên động tầng 1"),
+            (126, "Lưu Tiên động tầng 2"), (127, "Lưu Tiên động tầng 3"),
+            (128, "Lưu Tiên động tầng 4"), (129, "Lưu Tiên động tầng 5"),
+            (130, "Lưu Tiên động tầng 6"), (132, "Băng Huyệt động"),
+            (135, "Kiến Tính Phong sơn động"), (136, "Khoái Hoạt Lâm"),
+            (140, "Dược Vương Cốc"), (141, "Dược Vương động tầng 1"),
+            (145, "Tuyết Báo động tầng 1"), (228, "Hậu sơn Côn Lôn"),
+        ] {
+            world_names.entry(id).or_insert_with(|| name.to_string());
+        }
         let mut world_spawns = HashMap::new();
         let mut indoor_worlds = HashSet::new();
         for m in maps {
@@ -714,7 +726,7 @@ impl QuestGuideIndex {
         }
 
         let datau_tables = DatauTables::load(root);
-        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&map_names.pairs());
+        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&world_names.iter().map(|(&id, name)| (id, name.clone())).collect::<Vec<_>>());
         Self {
             by_script,
             all_by_script,
@@ -3687,6 +3699,123 @@ impl QuestGuideIndex {
         }
     }
 
+    fn push_kunlun_side_quests(&self, cur_world: i32, stats: &CharacterStats, entries: &mut Vec<QuestEntry>) {
+        let task = |id| stats.tasks.get(&id).copied().unwrap_or(0);
+        let at = |script, name, world, fallback| self.npc_or_fallback(cur_world, script, name, world, fallback);
+        let tong = || {
+            at(
+                r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_dong_tich_nhan.lua",
+                "Đồng Tịch Nhan",
+                131,
+                "Đồng Tịch Nhan — Côn Lôn Sơn",
+            )
+        };
+        let master = || {
+            at(
+                r"\script\tay_bac_bac_khu\con_lon_phai\chinh_dien\npc\lo_nhan_tuyen_co_tu.lua",
+                "Tuyền Cơ Tử",
+                138,
+                "Tuyền Cơ Tử — Chính Điện",
+            )
+        };
+        let elder = || {
+            at(
+                r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_than_tuc_lao_nhan.lua",
+                "Thán Tức Lão Nhân",
+                131,
+                "Thán Tức Lão Nhân — Côn Lôn Sơn",
+            )
+        };
+        let mut push = |status, title: &str, location: String, desc: &str| {
+            entries.push(QuestEntry { status, title: title.into(), location, desc: desc.into() });
+        };
+        let registered = (task(31) >> 8) & 255;
+        if registered == 10 {
+            let title = "Ký danh đệ tử Côn Lôn";
+            if stats.quest_item_count(8) > 0 {
+                push("active", title, tong(), "Giao Kim Tơ Hầu cho Đồng Tịch Nhan.");
+            } else if stats.quest_item_count(117) > 0 {
+                push("active", title, self.target_or_fallback(cur_world, "Kim Tơ Hầu Vương", r"\script\tay_bac_bac_khu\con_lon_phai\khoai_hoat_lam_me_cung\npc\chien_dau_klen_kim_ti_hau_vuong.lua", "Khoái Hoạt Lâm"), "Đánh Kim Tơ Hầu Vương bằng Sơn Lý Hồng (0/1).");
+            } else {
+                push("active", title, self.target_or_fallback(cur_world, "Sơn Lý Hồng", r"\script\tay_bac_bac_khu\con_lon_phai\khoai_hoat_lam_me_cung\obj\kiem_thap_klen_son_ly_hong.lua", "Khoái Hoạt Lâm"), "Nhặt Sơn Lý Hồng (0/1).");
+            }
+        } else if registered == 20 {
+            push("active", "Ký danh đệ tử Côn Lôn", master(), "Gặp Tuyền Cơ Tử nhận danh phận ký danh.");
+        }
+        let sect = task(9);
+        if stats.camp == 4 && stats.last_faction == 9 {
+            if sect == 70 * 256 && stats.level >= 60 {
+                push("ready", "Trùng phản Côn Lôn", master(), "Gặp Tuyền Cơ Tử xin trùng phản, cần 50.000 lượng.");
+            } else if sect == 70 * 256 + 10 || sect == 70 * 256 + 20 {
+                push(
+                    "active",
+                    "Trùng phản Côn Lôn",
+                    master(),
+                    "Hoàn tất trùng phản với Tuyền Cơ Tử, cần 50.000 lượng.",
+                );
+            }
+        }
+        let title = "Nhiệm vụ Côn Lôn cấp 90";
+        match task(130) {
+            0..=9 if stats.level >= 90 && (sect == 70 * 256 || registered == 127) => {
+                if stats.faction == "kunlun" {
+                    push("locked", title, master(), "Xin hạ sơn trước khi nhận nhiệm vụ.");
+                } else if registered != 127 {
+                    push("locked", title, tong(), "Cần ký danh đệ tử Côn Lôn trước.");
+                } else if stats.repute() < 240 {
+                    push("locked", title, elder(), "Cần danh vọng cấp 5 (240 điểm).");
+                } else {
+                    push("ready", title, elder(), "Gặp Thán Tức Lão Nhân nhận nhiệm vụ.");
+                }
+            }
+            10 => push(
+                "active",
+                title,
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_thieu_ngoc_phi.lua",
+                    "Thiếu Ngọc Phi",
+                    131,
+                    "Thiếu Ngọc Phi — Côn Lôn Sơn",
+                ),
+                "Nghe lén chuyện hai người trên Hậu sơn rồi báo Thán Tức Lão Nhân.",
+            ),
+            20 => push("active", title, elder(), "Báo Thán Tức Lão Nhân những điều đã nghe."),
+            30 | 33 | 36 if cur_world != 228 => push(
+                "active",
+                title,
+                self.npc_or_fallback(
+                    cur_world,
+                    r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_thieu_ngoc_phi.lua",
+                    "Thiếu Ngọc Phi",
+                    131,
+                    "Thiếu Ngọc Phi — Côn Lôn Sơn",
+                ),
+                "Vào Hậu sơn Côn Lôn để ngăn cuộc giao đấu.",
+            ),
+            30 | 33 | 36 => {
+                let (name, script) = if task(130) == 33 {
+                    (
+                        "Ngư Tố Trân",
+                        r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_hau_son\npc\chien_dau_ngu_to_chan.lua",
+                    )
+                } else {
+                    (
+                        "Thiếu Ngọc Phi",
+                        r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_hau_son\npc\chien_dau_thieu_ngoc_phi.lua",
+                    )
+                };
+                push(
+                    "active",
+                    title,
+                    self.target_or_fallback(cur_world, name, script, "Hậu sơn Côn Lôn"),
+                    "Ngăn cuộc giao đấu trên Hậu sơn.",
+                );
+            }
+            40 => push("active", title, elder(), "Báo Thán Tức Lão Nhân và nhận thưởng."),
+            _ => {}
+        }
+    }
     pub fn build_entries(&self, cur_world: i32, stats: &CharacterStats) -> Vec<QuestEntry> {
         let mut entries = Vec::new();
 
@@ -4416,7 +4545,7 @@ impl QuestGuideIndex {
                 };
                 let in_progress = val > tier_lv * 256;
                 // `lo_nhan_xuan_huong_ba_ba.lua` and `wdnpc02.lua` give the graduation quest at level 50.
-                let need_lv = if matches!(line.id, "cuiyan" | "wudang") { tier_lv.min(50) } else { tier_lv };
+                let need_lv = if matches!(line.id, "cuiyan" | "wudang" | "kunlun") { tier_lv.min(50) } else { tier_lv };
                 if let Some(tier) = line.tiers.iter().find(|t| t.level == tier_lv) {
                     let key = norm_script(tier.script);
                     let return_loc = self
@@ -4455,6 +4584,7 @@ impl QuestGuideIndex {
 
         self.push_cuiyan_side_quests(cur_world, stats, &mut entries);
         self.push_wudang_side_quests(cur_world, stats, &mut entries);
+        self.push_kunlun_side_quests(cur_world, stats, &mut entries);
 
         entries
     }
@@ -4676,7 +4806,7 @@ pub fn is_shenxingfu_forbidden_world(world_id: i32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::combat::{build_npcs, NpcTemplateTable};
     use crate::player::PlayerTables;
@@ -4704,7 +4834,7 @@ mod tests {
     }
     use crate::world::load_worlds;
 
-    fn build_index_for_worlds(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
+    pub(crate) fn build_index_for_worlds(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let root = DataRoot::open(path).ok()?;
         let tables = PlayerTables::load(&root);
