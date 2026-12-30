@@ -3185,6 +3185,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(Some(crate::player::SkillElement::Fire)),
             crit: false,
             fatal: false,
+            channels: [0, 0, 120, 0, 0],
         };
         assert_eq!(normal.tokens(), "elem=fire");
 
@@ -3193,6 +3194,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(None),
             crit: true,
             fatal: false,
+            channels: [240, 0, 0, 0, 0],
         };
         assert_eq!(crit_only.tokens(), "elem=phys crit");
 
@@ -3201,8 +3203,25 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(Some(crate::player::SkillElement::Cold)),
             crit: true,
             fatal: true,
+            channels: [0, 480, 0, 0, 0],
         };
         assert_eq!(both.tokens(), "elem=cold crit fatal");
+
+        let multi = HitResult {
+            dmg: 185,
+            elem: HitResult::dominant_elem(
+                Some(crate::player::SkillElement::Fire),
+                [120, 20, 45, 0, 0],
+            ),
+            crit: true,
+            fatal: false,
+            channels: [120, 20, 45, 0, 0],
+        };
+        assert_eq!(multi.tokens(), "elem=fire phys=120 cold=20 fire=45 crit");
+
+        let scaled = HitResult::scale_channels_for_display([120, 20, 45, 0, 0], 37);
+        assert_eq!(scaled.iter().sum::<i32>(), 37);
+        assert!(scaled[0] > scaled[2] && scaled[2] > scaled[1] && scaled[1] > 0);
     }
 
     #[test]

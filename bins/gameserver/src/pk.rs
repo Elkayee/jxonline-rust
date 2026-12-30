@@ -404,15 +404,14 @@ pub fn strike_detailed(
     }
     target.stat_dirty = true;
     target.pending_events.push(format!("phit {} {dmg}", fnv1a(a_acct)));
+    let display_channels =
+        crate::combat::HitResult::scale_channels_for_display(ret_channels, dmg);
     Some(crate::combat::HitResult {
         dmg,
-        elem: if m_skill_elem > 0 {
-            crate::combat::HitResult::elem_token(eval.elem)
-        } else {
-            "phys"
-        },
+        elem: crate::combat::HitResult::dominant_elem(eval.elem, display_channels),
         crit,
         fatal: fatal_extra > 0,
+        channels: display_channels,
     })
 }
 

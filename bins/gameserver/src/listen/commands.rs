@@ -4379,6 +4379,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             elem: "phys",
             crit: false,
             fatal: false,
+            channels: [0; 5],
         })
     } else {
         crate::pk::strike_detailed(&world.player_tables, attacker, attacker_name, target, &target_key, &blow)
@@ -7239,10 +7240,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     });
                     return out;
                 }
-
-                let _apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
-                    apply_skill_element_effect(target, now, &name, skill_lv, &eval_dmg, elem, base)
-                };
 
                 let atk_key = crate::combat::party_key_from(
                     &world.teams.lock().expect("teams").leader_map(),
