@@ -3,12 +3,13 @@
 //! Designed to never block the 18 Hz gameserver tick:
 //! - `ChatProvider::generate` always returns immediately (cache hit or Vietnamese template fallback).
 //! - When `llm.enabled` is true, HTTP requests run on a dedicated background thread using a bounded
-//!   channel, sliding-window rate limiter, timeout deadline, context-keyed LRU cache, and SHXT 2006
+//!   channel, sliding-window rate limiter, timeout deadline, context-keyed FIFO cache, and SHXT 2006
 //!   output guardrails.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -44,13 +45,18 @@ const FORBIDDEN_TERMS: &[&str] = &[
     "overthinking",
     "bạch kim",
     "chuyển sinh",
+    "trùng sinh",
     "kinh mạch",
+    "chân nguyên",
+    "phi phong",
     "skill 120",
     "skill 150",
+    "kỹ năng 120",
+    "kỹ năng 150",
     "bạn đồng hành",
 ];
 
-const SPEAKER_PREFIXES: &[&str] = &["Bot:", "bot:", "Người chơi:", "Nhân vật:"];
+const SPEAKER_PREFIXES: &[&str] = &["bot:", "assistant:", "người chơi:", "nhân vật:"];
 
 /// Snapshot of chat provider performance and fallback telemetry for `simbot status`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,9 +176,10 @@ pub fn build_shxt_prompt(ctx: ChatContext, vars: &ChatVars<'_>) -> (String, Stri
 
 /// Sanitize and validate one raw LLM line against SHXT 2006 guardrails.
 pub fn sanitize_llm_line(raw: &str) -> Result<String, &'static str> {
-    let mut normalized = String::with_capacity(raw.len());
+    let without_think = strip_think_blocks(raw)?;
+    let mut normalized = String::with_capacity(without_think.len());
     let mut prev_space = false;
-    for ch in raw.chars() {
+    for ch in without_think.chars() {
         if ch.is_control() || ch == '\r' || ch == '\n' || ch == '\t' {
             if !prev_space {
                 normalized.push(' ');
@@ -190,14 +197,26 @@ pub fn sanitize_llm_line(raw: &str) -> Result<String, &'static str> {
     }
 
     let mut line = normalized.trim();
-    for prefix in SPEAKER_PREFIXES {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            line = rest.trim();
-        }
-    }
-
-    // Strip matching outer wrapping quotes/backticks repeatedly if the model added them.
+    // Repeatedly strip speaker prefixes and matching outer quotes/backticks in either order.
     loop {
+        let mut changed = false;
+        let lower = line.to_lowercase();
+        for prefix in SPEAKER_PREFIXES {
+            if lower.starts_with(prefix) {
+                let prefix_chars = prefix.chars().count();
+                let cut = line
+                    .char_indices()
+                    .nth(prefix_chars)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(line.len());
+                line = line[cut..].trim();
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            continue;
+        }
         let chars: Vec<char> = line.chars().collect();
         if chars.len() >= 2 {
             let first = chars[0];
@@ -225,7 +244,10 @@ pub fn sanitize_llm_line(raw: &str) -> Result<String, &'static str> {
     if line.contains(['{', '}', '|']) {
         return Err("forbidden_chars");
     }
-    if line.is_ascii() {
+    if line.chars().any(is_cjk_char) {
+        return Err("cjk_characters");
+    }
+    if !line.chars().any(is_vietnamese_diacritic) {
         return Err("missing_vietnamese_diacritics");
     }
 
@@ -237,6 +259,64 @@ pub fn sanitize_llm_line(raw: &str) -> Result<String, &'static str> {
     }
 
     Ok(line.to_string())
+}
+
+fn strip_think_blocks(raw: &str) -> Result<String, &'static str> {
+    let mut s = raw.to_string();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let Some(open) = lower.find("<think>") else {
+            break;
+        };
+        let Some(close_rel) = lower[open + 7..].find("</think>") else {
+            return Err("unclosed_think");
+        };
+        let close_end = open + 7 + close_rel + 8;
+        s.replace_range(open..close_end, " ");
+    }
+    Ok(s)
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
+fn is_vietnamese_diacritic(ch: char) -> bool {
+    matches!(
+        ch,
+        'À'..='Ã'
+            | 'È'..='Ê'
+            | 'Ì'..='Í'
+            | 'Ò'..='Õ'
+            | 'Ù'..='Ú'
+            | 'Ý'
+            | 'à'..='ã'
+            | 'è'..='ê'
+            | 'ì'..='í'
+            | 'ò'..='õ'
+            | 'ù'..='ú'
+            | 'ý'
+            | 'Ă'
+            | 'ă'
+            | 'Đ'
+            | 'đ'
+            | 'Ĩ'
+            | 'ĩ'
+            | 'Ũ'
+            | 'ũ'
+            | 'Ơ'
+            | 'ơ'
+            | 'Ư'
+            | 'ư'
+            | '\u{1EA0}'..='\u{1EF9}'
+    )
 }
 
 fn contains_term(haystack_lower: &str, term: &str) -> bool {
@@ -371,6 +451,7 @@ struct Inner {
     cache: Mutex<ContextCache>,
     rate_limiter: Mutex<VecDeque<Instant>>,
     stats: Mutex<StatsInner>,
+    shutdown: AtomicBool,
 }
 
 impl Inner {
@@ -442,6 +523,7 @@ impl LlmChatProvider {
             cache: Mutex::new(ContextCache::default()),
             rate_limiter: Mutex::new(VecDeque::new()),
             stats: Mutex::new(StatsInner::default()),
+            shutdown: AtomicBool::new(false),
         });
 
         let tx = if enabled {
@@ -451,6 +533,9 @@ impl LlmChatProvider {
                 .name("simbot-llm-chat".to_string())
                 .spawn(move || {
                     while let Ok(job) = rx.recv() {
+                        if worker_inner.shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
                         let _ = worker_inner.fetch_and_cache(job.ctx, &job.vars.as_vars());
                     }
                 });
@@ -481,6 +566,13 @@ impl LlmChatProvider {
     }
 }
 
+impl Drop for LlmChatProvider {
+    fn drop(&mut self) {
+        self.inner.shutdown.store(true, Ordering::Release);
+        self.tx = None;
+    }
+}
+
 impl ChatProvider for LlmChatProvider {
     fn generate(&self, ctx: ChatContext, vars: &ChatVars<'_>, seed: u32) -> String {
         if !self.inner.config.enabled {
@@ -497,7 +589,7 @@ impl ChatProvider for LlmChatProvider {
             stats.requests_total += 1;
             stats.cache_hits += 1;
             drop(stats);
-            if bucket_len <= LOW_CACHE_WATERMARK {
+            if bucket_len <= LOW_CACHE_WATERMARK && bucket_len < self.inner.config.cache_size {
                 self.enqueue(ctx, vars);
             }
             return line;
@@ -528,6 +620,13 @@ struct ParsedUrl {
     path: String,
 }
 
+pub(crate) fn validate_http_endpoint(endpoint: &str) -> Result<(), String> {
+    parse_http_endpoint(endpoint).map(|_| ()).map_err(|err| match err {
+        LlmError::InvalidEndpoint(msg) => msg,
+        other => format!("{other:?}"),
+    })
+}
+
 fn parse_http_endpoint(endpoint: &str) -> Result<ParsedUrl, LlmError> {
     let trimmed = endpoint.trim();
     if trimmed.starts_with("https://") {
@@ -540,6 +639,11 @@ fn parse_http_endpoint(endpoint: &str) -> Result<ParsedUrl, LlmError> {
             "unsupported endpoint scheme: {trimmed}"
         )));
     };
+    if rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(LlmError::InvalidEndpoint(
+            "endpoint must not contain whitespace or control characters".to_string(),
+        ));
+    }
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/v1/chat/completions"),
@@ -600,13 +704,29 @@ fn post_openai_chat_completion(
         }
     };
 
-    let addr = (url.host.as_str(), url.port)
+    let addrs: Vec<_> = (url.host.as_str(), url.port)
         .to_socket_addrs()
         .map_err(|e| LlmError::Network(e.to_string()))?
-        .next()
-        .ok_or_else(|| LlmError::Network("could not resolve endpoint host".to_string()))?;
+        .collect();
+    if addrs.is_empty() {
+        return Err(LlmError::Network("could not resolve endpoint host".to_string()));
+    }
 
-    let mut stream = TcpStream::connect_timeout(&addr, remaining(deadline)?).map_err(map_io_err)?;
+    let mut last_err = None;
+    let mut connected = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, remaining(deadline)?) {
+            Ok(s) => {
+                connected = Some(s);
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let mut stream = match connected {
+        Some(s) => s,
+        None => return Err(map_io_err(last_err.expect("addrs non-empty"))),
+    };
     stream
         .set_write_timeout(Some(remaining(deadline)?))
         .map_err(map_io_err)?;
@@ -629,8 +749,9 @@ fn post_openai_chat_completion(
     let auth_header = if !cfg.api_key_env.trim().is_empty() {
         std::env::var(cfg.api_key_env.trim())
             .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(|token| format!("Authorization: Bearer {}\r\n", token.trim()))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && !v.contains(['\r', '\n']))
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
             .unwrap_or_default()
     } else {
         String::new()
@@ -650,7 +771,22 @@ fn post_openai_chat_completion(
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 2048];
+    let mut header_split: Option<usize> = None;
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
     loop {
+        if let Some(split) = header_split {
+            let body_bytes = &raw[split + 4..];
+            if is_chunked {
+                if matches!(try_decode_chunked_body(body_bytes)?, Some(_)) {
+                    break;
+                }
+            } else if let Some(expected) = content_length {
+                if body_bytes.len() >= expected {
+                    break;
+                }
+            }
+        }
         stream
             .set_read_timeout(Some(remaining(deadline)?))
             .map_err(map_io_err)?;
@@ -661,12 +797,29 @@ fn post_openai_chat_completion(
                     return Err(LlmError::InvalidResponse("response too large".to_string()));
                 }
                 raw.extend_from_slice(&chunk[..n]);
+                if header_split.is_none() {
+                    if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_split = Some(split);
+                        let headers = String::from_utf8_lossy(&raw[..split]);
+                        for line in headers.lines().skip(1) {
+                            let lower = line.to_ascii_lowercase();
+                            if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                                is_chunked = true;
+                            } else if let Some(val) = lower.strip_prefix("content-length:") {
+                                if let Ok(len) = val.trim().parse::<usize>() {
+                                    content_length = Some(len);
+                                }
+                            }
+                        }
+                    }
+                }
             }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(map_io_err(err)),
         }
     }
 
-    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+    let Some(split) = header_split else {
         return Err(LlmError::InvalidResponse("missing HTTP header terminator".to_string()));
     };
     let headers = String::from_utf8_lossy(&raw[..split]);
@@ -685,12 +838,13 @@ fn post_openai_chat_completion(
         return Err(LlmError::HttpStatus(status));
     }
 
-    let is_chunked = headers.lines().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
-    });
     let decoded_body = if is_chunked {
         decode_chunked_body(raw_body)?
+    } else if let Some(expected) = content_length {
+        if raw_body.len() < expected {
+            return Err(LlmError::InvalidResponse("truncated HTTP body".to_string()));
+        }
+        raw_body[..expected].to_vec()
     } else {
         raw_body.to_vec()
     };
@@ -709,11 +863,11 @@ fn post_openai_chat_completion(
     sanitize_llm_line(content).map_err(|reason| LlmError::RejectedByGuardrail(reason.to_string()))
 }
 
-fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, LlmError> {
+fn try_decode_chunked_body(mut data: &[u8]) -> Result<Option<Vec<u8>>, LlmError> {
     let mut out = Vec::new();
     loop {
         let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
-            return Err(LlmError::InvalidResponse("malformed chunk size line".to_string()));
+            return Ok(None);
         };
         let size_text = std::str::from_utf8(&data[..pos])
             .map_err(|_| LlmError::InvalidResponse("non-utf8 chunk size".to_string()))?;
@@ -722,15 +876,31 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, LlmError> {
             .map_err(|_| LlmError::InvalidResponse(format!("bad chunk size: {hex}")))?;
         data = &data[pos + 2..];
         if len == 0 {
-            break;
+            if data.starts_with(b"\r\n") || data.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(Some(out));
+            }
+            return Ok(None);
         }
-        if data.len() < len + 2 {
-            return Err(LlmError::InvalidResponse("truncated chunk payload".to_string()));
+        let Some(needed) = len.checked_add(2) else {
+            return Err(LlmError::InvalidResponse("chunk size overflow".to_string()));
+        };
+        if out.len().saturating_add(len) > MAX_HTTP_RESPONSE_BYTES {
+            return Err(LlmError::InvalidResponse("chunked response too large".to_string()));
+        }
+        if data.len() < needed {
+            return Ok(None);
+        }
+        if &data[len..needed] != b"\r\n" {
+            return Err(LlmError::InvalidResponse("missing chunk CRLF terminator".to_string()));
         }
         out.extend_from_slice(&data[..len]);
-        data = &data[len + 2..];
+        data = &data[needed..];
     }
-    Ok(out)
+}
+
+fn decode_chunked_body(data: &[u8]) -> Result<Vec<u8>, LlmError> {
+    try_decode_chunked_body(data)?
+        .ok_or_else(|| LlmError::InvalidResponse("truncated chunk payload".to_string()))
 }
 
 fn map_io_err(err: io::Error) -> LlmError {
@@ -1045,6 +1215,107 @@ mod tests {
             Err(LlmError::HttpStatus(500))
         );
         assert_eq!(provider.stats().llm_errors, 1);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn keep_alive_server_stops_reading_at_content_length_without_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind keep-alive mock");
+        let addr = listener.local_addr().expect("local addr");
+        let reply = "Bán Nhẫn Kháng giá mềm tại Ba Lăng Huyện!";
+        let body = openai_body(reply);
+        let handle = thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = read_http_request(&mut stream);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            // Intentionally keep socket open well past client timeout_ms.
+            thread::sleep(Duration::from_millis(600));
+        });
+
+        let cfg = LlmChatConfig {
+            enabled: true,
+            endpoint: format!("http://{addr}/v1/chat/completions"),
+            model: "qwen2.5:3b".to_string(),
+            api_key_env: String::new(),
+            timeout_ms: 250,
+            max_requests_per_min: 10,
+            cache_size: 4,
+        };
+        let provider = LlmChatProvider::new(cfg);
+        let t0 = Instant::now();
+        let got = provider.fetch_once_blocking(ChatContext::Sell, &test_vars()).unwrap();
+        assert_eq!(got, reply);
+        assert!(t0.elapsed() < Duration::from_millis(200));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn guardrails_reject_cjk_emoji_only_and_strip_think_and_quoted_prefixes() {
+        assert_eq!(
+            sanitize_llm_line("<think>suy nghĩ nội bộ</think> \"Bot: Bán Nhẫn Kháng giá mềm!\"").unwrap(),
+            "Bán Nhẫn Kháng giá mềm!"
+        );
+        assert_eq!(
+            sanitize_llm_line("<think>chưa đóng thẻ Bán Nhẫn Kháng!"),
+            Err("unclosed_think")
+        );
+        assert_eq!(sanitize_llm_line("出售戒指五万两，兄弟快来买！"), Err("cjk_characters"));
+        assert_eq!(sanitize_llm_line("Bán Nhẫn Kháng 五万两!"), Err("cjk_characters"));
+        assert_eq!(
+            sanitize_llm_line("Ban do gia re 😀"),
+            Err("missing_vietnamese_diacritics")
+        );
+        assert_eq!(
+            sanitize_llm_line("Lên cấp trùng sinh đánh sướng quá!"),
+            Err("forbidden_term")
+        );
+        assert_eq!(
+            sanitize_llm_line("Mua phi phong giá cao tại Ba Lăng!"),
+            Err("forbidden_term")
+        );
+        assert_eq!(
+            sanitize_llm_line("Học kỹ năng 120 ở đâu vậy anh em?"),
+            Err("forbidden_term")
+        );
+    }
+
+    #[test]
+    fn cache_size_one_does_not_retrigger_refresh_on_cache_hit() {
+        let reply = "Bán Nhẫn Kháng giá mềm tại Ba Lăng Huyện!";
+        let (endpoint, seen, handle) = spawn_mock_server(vec![(
+            200,
+            openai_body(reply),
+            false,
+            Duration::ZERO,
+        )]);
+        let cfg = LlmChatConfig {
+            enabled: true,
+            endpoint,
+            model: "qwen2.5:3b".to_string(),
+            api_key_env: String::new(),
+            timeout_ms: 500,
+            max_requests_per_min: 10,
+            cache_size: 1,
+        };
+        let provider = LlmChatProvider::new(cfg);
+        assert_eq!(
+            provider.fetch_once_blocking(ChatContext::Sell, &test_vars()).unwrap(),
+            reply
+        );
+        for seed in 0..5 {
+            assert_eq!(provider.generate(ChatContext::Sell, &test_vars(), seed), reply);
+        }
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(provider.stats().llm_ok, 1);
+        assert_eq!(provider.stats().cache_hits, 5);
+        assert_eq!(seen.lock().unwrap().len(), 1);
         handle.join().unwrap();
     }
 }

@@ -208,12 +208,8 @@ impl LlmChatConfig {
             return Ok(());
         }
         let endpoint = self.endpoint.trim();
-        if endpoint.is_empty()
-            || (!endpoint.starts_with("http://") && !endpoint.starts_with("https://"))
-        {
-            return Err(ConfigError::Invalid(format!(
-                "llm.endpoint ({endpoint}) must start with http:// or https://"
-            )));
+        if let Err(err) = crate::llm_chat::validate_http_endpoint(endpoint) {
+            return Err(ConfigError::Invalid(format!("llm.endpoint ({endpoint}): {err}")));
         }
         if self.model.trim().is_empty() {
             return Err(ConfigError::Invalid(
@@ -522,12 +518,18 @@ impl Default for GoldenBossConfig {
 }
 
 /// Faction/build preset driving skill priority and bot role (SHXT <= 9x skills).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ArchetypeConfig {
     pub id: String,
     pub faction: String,
     #[serde(default)]
     pub skill_priority: Vec<u16>,
+    #[serde(default)]
+    pub buff_skills: Vec<u16>,
+    #[serde(default)]
+    pub aura_skills: Vec<u16>,
+    #[serde(default)]
+    pub auto: Option<jx_auto::AutoConfig>,
     #[serde(default = "default_role_dps")]
     pub role: String,
 }
@@ -631,6 +633,10 @@ mod tests {
 
         for bad in [
             r#"{"llm":{"enabled":true,"endpoint":"ftp://127.0.0.1/v1"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"https://127.0.0.1/v1/chat/completions"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://127.0.0.1:notaport/v1"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://127.0.0.1:8080/v1 chat"}}"#,
             r#"{"llm":{"enabled":true,"model":"   "}}"#,
             r#"{"llm":{"enabled":true,"timeout_ms":0}}"#,
             r#"{"llm":{"enabled":true,"timeout_ms":49}}"#,
