@@ -10,6 +10,7 @@ mod scenario;
 #[cfg(feature = "simbot")]
 mod session;
 mod six_sects;
+mod tay_tuy_dao;
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
