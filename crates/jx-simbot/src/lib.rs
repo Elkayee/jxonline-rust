@@ -3,11 +3,17 @@
 //! Holds pure configuration, separate JSON/JSONL persistence (`SimbotStore`),
 //! and bot data models isolated from `gameserver` and `goddess`.
 
+pub mod activities;
 pub mod brain;
 pub mod chat;
 pub mod chatter;
 pub mod config;
+pub mod companion_edit;
+pub mod companion_equip;
 pub mod companion_paths;
+pub mod companion_squad;
+pub mod companion_store;
+pub mod companion_support;
 pub mod economy;
 pub mod events;
 pub mod lod;
@@ -16,6 +22,9 @@ pub mod schedule;
 pub mod sect;
 pub mod store;
 
+pub use activities::{
+    plan_boss_raid_parties, plan_pld_wave, plan_tongkim_assignments, TongKimSide, TongKimTier,
+};
 pub use chat::{ChatContext, ChatVars, TemplateChatEngine};
 pub use chatter::{ChatEventsConfig, EventChat, News};
 pub use config::{

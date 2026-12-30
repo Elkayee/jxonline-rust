@@ -2409,6 +2409,7 @@ dependencies = [
  "jx-lua",
  "jx-nav",
  "jx-pak",
+ "jx-pk",
  "jx-player",
  "jx-role",
  "jx-simbot",
@@ -2933,6 +2934,7 @@ name = "jx-events"
 version = "0.1.0"
 dependencies = [
  "jx-data",
+ "libc",
 ]
 
 [[package]]
@@ -2960,6 +2962,14 @@ dependencies = [
 [[package]]
 name = "jx-pak"
 version = "0.1.0"
+
+[[package]]
+name = "jx-pk"
+version = "0.1.0"
+dependencies = [
+ "jx-item",
+ "jx-player",
+]
 
 [[package]]
 name = "jx-player"
