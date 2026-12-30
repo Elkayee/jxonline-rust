@@ -1,34 +1,53 @@
-//! Auto-Play settings panel UI extracted from `p0_ui.rs` (#917).
+//! Compact dark-green flat Auto-Play settings panel UI (`auto_ui.rs`).
 //!
-//! Preserves exact SHXT `UiAutoPlay.ini` coordinates, sprites, and behavior while
-//! composing `ui_kit` primitives (`UiWindow`, `TabBarState`, `wheel_line_delta`).
+//! Keeps all existing Auto-Play settings and `P0Btn` actions inside a tighter
+//! `276x340 px` footprint using shared `ui_kit` primitives (`UiWindow`,
+//! `TabBarState`, `wheel_line_delta`).
 
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use crate::bitmap_font::{Align, BitmapText};
 use crate::files::Files;
-use crate::p0_ui::{
-    spawn_btn, AutoPlayTab, P0Btn, P0PanelRoot, P0State, BTN_ACTIVE, BTN_BG, BTN_DANGER, BTN_GOLD,
-    PANEL_BG, PANEL_BORDER, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED,
-};
+use crate::hud_ui::SkillCatalog;
+use crate::p0_ui::{AutoPlayTab, P0Btn, P0PanelRoot, P0State};
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_kit::{wheel_line_delta, TabBarState, UiWindow};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
-use crate::hud_ui::SkillCatalog;
 use jx_auto::PickupFilter;
 
-pub const AUTO_PANEL_SIZE: Vec2 = Vec2::new(312.0, 464.0);
-const AUTO_SCROLL_STEP_PX: f32 = 28.0;
+/// Compact panel footprint (down from legacy `312x464` sprite panel).
+pub const AUTO_PANEL_SIZE: Vec2 = Vec2::new(276.0, 340.0);
+const AUTO_SCROLL_STEP_PX: f32 = 24.0;
+
+// Shared compact dark-green translucent flat palette (matches `Công cụ thử`).
+pub(crate) const FLAT_PANEL_BG: Color = Color::srgba_u8(12, 22, 18, 232);
+pub(crate) const FLAT_HEADER_BG: Color = Color::srgba_u8(18, 34, 28, 240);
+pub(crate) const FLAT_BORDER: Color = Color::srgb_u8(54, 88, 72);
+pub(crate) const FLAT_DIVIDER: Color = Color::srgba_u8(62, 102, 82, 150);
+pub(crate) const FLAT_BTN_BG: Color = Color::srgba_u8(20, 36, 30, 238);
+pub(crate) const FLAT_BTN_BORDER: Color = Color::srgb_u8(56, 92, 76);
+pub(crate) const FLAT_BTN_ACTIVE: Color = Color::srgb_u8(46, 98, 66);
+pub(crate) const FLAT_BTN_ACTIVE_BORDER: Color = Color::srgb_u8(108, 174, 130);
+pub(crate) const FLAT_BTN_GOLD: Color = Color::srgb_u8(86, 74, 26);
+pub(crate) const FLAT_BTN_DANGER: Color = Color::srgba_u8(94, 34, 30, 238);
+pub(crate) const FLAT_TEXT_GOLD: Color = Color::srgb_u8(226, 204, 118);
+pub(crate) const FLAT_TEXT_LABEL: Color = Color::srgb_u8(188, 208, 194);
+pub(crate) const FLAT_TEXT_MAIN: Color = Color::srgb_u8(232, 244, 236);
+pub(crate) const FLAT_TEXT_MUTED: Color = Color::srgb_u8(144, 166, 152);
+
+const TAB_LABELS: [&str; 4] = ["Hồi", "Nhặt", "Đánh", "Khác"];
 
 pub fn auto_is_bare_at(p: Vec2) -> bool {
     if p.x < 0.0 || p.y < 0.0 || p.x >= AUTO_PANEL_SIZE.x || p.y >= AUTO_PANEL_SIZE.y {
         return false;
     }
     let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
-    !(inside(9.0, 39.0, 294.0, 24.0)
-        || inside(8.0, 68.0, 296.0, 358.0)
-        || inside(12.0, 432.0, 288.0, 26.0))
+    // Title bar right close button, tab strip, scrollable body, and footer buttons are interactive.
+    !(inside(AUTO_PANEL_SIZE.x - 28.0, 2.0, 26.0, 22.0)
+        || inside(6.0, 26.0, AUTO_PANEL_SIZE.x - 12.0, 22.0)
+        || inside(4.0, 50.0, AUTO_PANEL_SIZE.x - 8.0, AUTO_PANEL_SIZE.y - 82.0)
+        || inside(6.0, AUTO_PANEL_SIZE.y - 28.0, AUTO_PANEL_SIZE.x - 12.0, 24.0))
 }
 
 #[derive(Component)]
@@ -120,7 +139,7 @@ impl AutoUiArt {
     }
 }
 
-/// Convert [`AutoPlayTab`] into a `ui_kit::TabBarState` index.
+/// Convert [`AutoPlayTab`] into a `ui_kit::TabBarState`.
 pub fn tab_bar_state(active: AutoPlayTab) -> TabBarState {
     let mut bar = TabBarState::new(AutoPlayTab::ALL.len());
     let idx = AutoPlayTab::ALL
@@ -157,24 +176,53 @@ fn on_off(b: bool) -> String {
     }
 }
 
+fn spawn_flat_btn(
+    parent: &mut ChildSpawnerCommands,
+    label: impl Into<String>,
+    action: P0Btn,
+    active: bool,
+    bg_override: Option<Color>,
+    font_px: f32,
+) {
+    let bg = bg_override.unwrap_or(if active { FLAT_BTN_ACTIVE } else { FLAT_BTN_BG });
+    let border = if active { FLAT_BTN_ACTIVE_BORDER } else { FLAT_BTN_BORDER };
+    parent
+        .spawn((
+            action,
+            Node {
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(2.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(bg),
+            BorderColor::all(border),
+        ))
+        .with_children(|b| {
+            b.spawn(BitmapText::label(label, font_px, FLAT_TEXT_MAIN));
+        });
+}
+
 fn section_header(parent: &mut ChildSpawnerCommands, title: &str, top_gap: f32) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
             margin: UiRect::top(Val::Px(top_gap)),
             align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
+            column_gap: Val::Px(5.0),
             ..default()
         })
         .with_children(|h| {
-            h.spawn(BitmapText::label(title, 11.5, Color::srgb_u8(245, 226, 148)));
+            h.spawn(BitmapText::label(title, 10.5, FLAT_TEXT_GOLD));
             h.spawn((
                 Node {
                     flex_grow: 1.0,
                     height: Val::Px(1.0),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.76, 0.58, 0.28, 0.42)),
+                BackgroundColor(FLAT_DIVIDER),
             ));
         });
 }
@@ -194,8 +242,8 @@ fn row_item(
             ..default()
         })
         .with_children(|r| {
-            r.spawn(BitmapText::label(label, 12.0, Color::srgb_u8(232, 230, 214)));
-            spawn_btn(r, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 11.5);
+            r.spawn(BitmapText::label(label, 10.5, FLAT_TEXT_LABEL));
+            spawn_flat_btn(r, btn_lbl, act, active, None, 10.0);
         });
 }
 
@@ -205,553 +253,471 @@ fn compact_row(parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Bt
             width: Val::Percent(100.0),
             justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
+            column_gap: Val::Px(4.0),
             ..default()
         })
         .with_children(|r| {
             for (lbl, val, act, active) in items {
                 r.spawn(Node {
                     align_items: AlignItems::Center,
-                    column_gap: Val::Px(4.0),
+                    column_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|cell| {
-                    cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
-                    spawn_btn(
-                        cell,
-                        val,
-                        act,
-                        if active { BTN_ACTIVE } else { BTN_BG },
-                        TEXT_MAIN,
-                        10.5,
-                    );
+                    cell.spawn(BitmapText::label(lbl, 10.0, FLAT_TEXT_LABEL));
+                    spawn_flat_btn(cell, val, act, active, None, 9.5);
                 });
             }
         });
 }
 
-/// Spawn the Auto-Play settings panel using `UiAutoPlay.ini` coordinates and `ui_kit` window/tab metadata.
+/// Spawn the compact dark-green flat Auto-Play settings panel (`276x340 px`).
 pub(crate) fn spawn_auto_panel(
     commands: &mut Commands,
     p0: &P0State,
     catalog: &SkillCatalog,
     layout: &UiLayoutMetrics,
-    art: &AutoUiArt,
+    _art: &AutoUiArt,
 ) {
     let a = p0.auto.clone();
     let active_tab = p0.auto_tab;
     let tab_bar = tab_bar_state(active_tab);
-    let al = art.layout.as_ref().expect("auto_layout loaded");
-    let has_bg = art.bg.is_some();
+    let body_w = AUTO_PANEL_SIZE.x - 16.0;
 
-    let mut root = commands.spawn((
-        P0PanelRoot,
-        AutoSettingsPanelRoot,
-        UiWindow::new("auto_settings", UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT)
-            .initially_open(true),
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(layout.left_dock_top),
-            left: Val::Px(layout.left_dock_left),
-            width: Val::Px(al.main.w),
-            height: Val::Px(al.main.h),
-            border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
-            border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
-            ..default()
-        },
-        GlobalZIndex(UiLayer::DOCK_LEFT),
-        UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
-    ));
-    if let Some(bg) = art.bg.clone() {
-        root.insert(ImageNode::new(bg));
-    } else {
-        root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
-    }
-
-    root.with_children(|col| {
-        // Title centered in top bar
-        col.spawn(Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(10.0),
-            width: Val::Px(al.main.w),
-            height: Val::Px(18.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        })
-        .with_children(|h| {
-            h.spawn(BitmapText {
-                align: Align::Center,
-                ..BitmapText::label("Tự Động Luyện Công [Z]", 13.0, TEXT_GOLD)
-            });
-        });
-
-        // 4 tabs at exact UiAutoPlay.ini coordinates
-        for (idx, ((tab, _, label), rect)) in AutoPlayTab::ALL.into_iter().zip(al.tabs).enumerate()
-        {
-            let is_active = tab_bar.active == idx;
-            let frame = if is_active { 1 } else { 0 };
-            let tab_img = art
-                .tab_frames
-                .get(frame)
-                .or_else(|| art.tab_frames.first())
-                .cloned();
-            let fg = if is_active {
-                Color::srgb_u8(255, 248, 178)
-            } else {
-                Color::srgb_u8(218, 224, 186)
-            };
-            let mut b = col.spawn((
+    commands
+        .spawn((
+            P0PanelRoot,
+            AutoSettingsPanelRoot,
+            UiWindow::new("auto_settings", UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT)
+                .initially_open(true),
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(layout.left_dock_top),
+                left: Val::Px(layout.left_dock_left),
+                width: Val::Px(AUTO_PANEL_SIZE.x),
+                height: Val::Px(AUTO_PANEL_SIZE.y),
+                flex_direction: FlexDirection::Column,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            BackgroundColor(FLAT_PANEL_BG),
+            BorderColor::all(FLAT_BORDER),
+            GlobalZIndex(UiLayer::DOCK_LEFT),
+            UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
+        ))
+        .with_children(|col| {
+            // Compact header bar (24px)
+            col.spawn((
                 Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(rect.x),
-                    top: Val::Px(rect.y),
-                    width: Val::Px(rect.w),
-                    height: Val::Px(rect.h),
-                    justify_content: JustifyContent::Center,
+                    width: Val::Percent(100.0),
+                    height: Val::Px(24.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(0.0)),
+                    justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
+                    border: UiRect::bottom(Val::Px(1.0)),
                     ..default()
                 },
-                P0Btn::AutoTab(tab),
-            ));
-            if let Some(img) = tab_img {
-                b.insert(ImageNode::new(img));
-            } else {
-                b.insert(BackgroundColor(if is_active { BTN_GOLD } else { BTN_BG }));
-            }
-            b.with_children(|c| {
-                c.spawn(BitmapText {
-                    align: Align::Center,
-                    ..BitmapText::label(label, 12.0, fg)
-                });
+                BackgroundColor(FLAT_HEADER_BG),
+                BorderColor::all(FLAT_DIVIDER),
+            ))
+            .with_children(|hdr| {
+                hdr.spawn(BitmapText::label("Tự động luyện công [Z]", 11.0, FLAT_TEXT_GOLD));
+                spawn_flat_btn(hdr, "X", P0Btn::CloseModals, false, Some(FLAT_BTN_DANGER), 10.0);
             });
-        }
 
-        // Subtle horizontal hairline divider under the 4 tabs
-        col.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.page.x + 8.0),
-                top: Val::Px(al.page.y - 2.0),
-                width: Val::Px((al.page.w - 16.0).max(0.0)),
-                height: Val::Px(1.0),
+            // Single-row compact tab strip (24px)
+            col.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(24.0),
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                column_gap: Val::Px(4.0),
+                align_items: AlignItems::Center,
+                border: UiRect::bottom(Val::Px(1.0)),
                 ..default()
-            },
-            BackgroundColor(Color::srgba(0.76, 0.58, 0.28, 0.55)),
-        ));
-
-        // Page container at exact [Page] rect (scrollable with mouse wheel)
-        col.spawn((
-            AutoPageScroll,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.page.x),
-                top: Val::Px(al.page.y),
-                width: Val::Px(al.page.w),
-                height: Val::Px(al.page.h),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(7.0),
-                overflow: Overflow::scroll_y(),
-                ..default()
-            },
-            ScrollPosition::default(),
-        ))
-        .with_children(|page| {
-            match active_tab {
-                AutoPlayTab::Recovery => {
-                    section_header(page, "Tự dùng dược phẩm (% / ms)", 0.0);
-                    compact_row(
-                        page,
-                        vec![
-                            ("Bơm SL", on_off(a.config.life_enabled), P0Btn::AutoToggleLife, a.config.life_enabled),
-                            ("%", format!("{}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, a.config.life_enabled),
-                            ("ms", format!("{}", a.config.life_cd_ms), P0Btn::AutoCycleLifeCd, a.config.life_enabled),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Bơm NL", on_off(a.config.mana_enabled), P0Btn::AutoToggleMana, a.config.mana_enabled),
-                            ("%", format!("{}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, a.config.mana_enabled),
-                            ("ms", format!("{}", a.config.mana_cd_ms), P0Btn::AutoCycleManaCd, a.config.mana_enabled),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("3 ô", on_off(a.config.combo_life_enabled), P0Btn::AutoToggleComboLife, a.config.combo_life_enabled),
-                            ("Dừng", format!("{}%", a.config.combo_life_stop_pct), P0Btn::AutoCycleComboStop, a.config.combo_life_enabled),
-                            ("Gap", format!("{}ms", a.config.combo_life_gap_ms), P0Btn::AutoCycleComboGap, a.config.combo_life_enabled),
-                        ],
-                    );
-
-                    section_header(page, "Tự dùng Thổ Địa Phù", 6.0);
-                    compact_row(
-                        page,
-                        vec![
-                            ("S/L <", if a.config.tp_life_less { format!("{}", a.config.tp_life_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpLife, a.config.tp_life_less),
-                            ("N/L <", if a.config.tp_mana_less { format!("{}", a.config.tp_mana_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpMana, a.config.tp_mana_less),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Hết bình SL", on_off(a.config.tp_no_blood), P0Btn::AutoToggleTpNoBlood, a.config.tp_no_blood),
-                            ("Hết bình NL", on_off(a.config.tp_no_mana), P0Btn::AutoToggleTpNoMana, a.config.tp_no_mana),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Tiền>(v)", if a.config.tp_high_money { format!("{}v", a.config.tp_high_money_van) } else { "Tắt".into() }, P0Btn::AutoToggleTpHighMoney, a.config.tp_high_money),
-                            ("Đồ hư<", if a.config.tp_damage_equip { format!("{}", a.config.tp_damage_dur) } else { "Tắt".into() }, P0Btn::AutoToggleTpDamageEquip, a.config.tp_damage_equip),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Hết chỗ túi", on_off(a.config.tp_bag_full), P0Btn::AutoToggleTpBagFull, a.config.tp_bag_full),
-                            ("Nguy<18%", on_off(a.config.auto_portal), P0Btn::AutoTogglePortal, a.config.auto_portal),
-                        ],
-                    );
-
-                    section_header(page, "Tự động thực hiện", 6.0);
-                    compact_row(
-                        page,
-                        vec![
-                            ("Giải độc", on_off(a.config.anti_poison), P0Btn::AutoToggleAntiPoison, a.config.anti_poison),
-                            ("Trở lại", on_off(a.config.return_from_portal), P0Btn::AutoToggleReturnPortal, a.config.return_from_portal),
-                            ("Chờ", format!("{}s", a.config.return_from_portal_secs), P0Btn::AutoCycleReturnPortalSecs, a.config.return_from_portal),
-                        ],
-                    );
+            })
+            .insert(BorderColor::all(FLAT_DIVIDER))
+            .with_children(|strip| {
+                for (idx, (tab, _, _)) in AutoPlayTab::ALL.into_iter().enumerate() {
+                    let is_active = tab_bar.active == idx;
+                    let fg = if is_active { FLAT_TEXT_MAIN } else { FLAT_TEXT_LABEL };
+                    strip
+                        .spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                height: Val::Px(19.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(if is_active { FLAT_BTN_ACTIVE } else { FLAT_BTN_BG }),
+                            BorderColor::all(if is_active {
+                                FLAT_BTN_ACTIVE_BORDER
+                            } else {
+                                FLAT_BTN_BORDER
+                            }),
+                            P0Btn::AutoTab(tab),
+                        ))
+                        .with_children(|c| {
+                            c.spawn(BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(TAB_LABELS[idx], 10.5, fg)
+                            });
+                        });
                 }
-                AutoPlayTab::Pick => {
-                    const FILTER_ATTRS: &[(u16, &str)] = &[
-                        (85, "Sinh lực"),
-                        (89, "Nội lực"),
-                        (97, "Sức mạnh"),
-                        (98, "Thân pháp"),
-                        (99, "Sinh khí"),
-                        (100, "Nội công"),
-                        (101, "Kháng độc"),
-                        (102, "Kháng hỏa"),
-                        (103, "Kháng lôi"),
-                        (104, "Phòng thủ"),
-                        (105, "Kháng băng"),
-                        (111, "Tốc chạy"),
-                        (115, "Tốc đánh"),
-                    ];
-                    let (_, cur_attr_lbl) = FILTER_ATTRS[a.filter_attr_idx % FILTER_ATTRS.len()];
+            });
 
-                    section_header(page, "Tự động nhặt đồ", 0.0);
-                    compact_row(
-                        page,
-                        vec![
-                            ("Nhặt", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off),
-                            ("Loại", a.config.pick_kind.label().into(), P0Btn::AutoCyclePickKind, a.config.pick_equip),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Trong thành", on_off(a.config.pick_fight_none), P0Btn::AutoTogglePickFightNone, a.config.pick_fight_none),
-                            ("Ngân lượng", on_off(a.config.pick_money), P0Btn::AutoTogglePickMoney, a.config.pick_money),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Dược/đạo cụ", on_off(a.config.pick_not_equip), P0Btn::AutoTogglePickNotEquip, a.config.pick_not_equip),
-                            ("Chạy nhặt", on_off(a.config.follow_pick), P0Btn::AutoToggleFollowPick, a.config.follow_pick),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Trang bị", on_off(a.config.pick_equip), P0Btn::AutoTogglePickEquip, a.config.pick_equip),
-                            ("Giữ TS", on_off(a.config.save_jewelry), P0Btn::AutoToggleSaveJewelry, a.config.save_jewelry),
-                        ],
-                    );
+            // Scrollable body
+            col.spawn((
+                AutoPageScroll,
+                Node {
+                    flex_grow: 1.0,
+                    width: Val::Percent(100.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+                ScrollPosition::default(),
+            ))
+            .with_children(|page| {
+                match active_tab {
+                    AutoPlayTab::Recovery => {
+                        section_header(page, "Dược phẩm (% / ms)", 0.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("SL", on_off(a.config.life_enabled), P0Btn::AutoToggleLife, a.config.life_enabled),
+                                ("%", format!("{}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, a.config.life_enabled),
+                                ("cd", format!("{}ms", a.config.life_cd_ms), P0Btn::AutoCycleLifeCd, a.config.life_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("NL", on_off(a.config.mana_enabled), P0Btn::AutoToggleMana, a.config.mana_enabled),
+                                ("%", format!("{}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, a.config.mana_enabled),
+                                ("cd", format!("{}ms", a.config.mana_cd_ms), P0Btn::AutoCycleManaCd, a.config.mana_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("3 ô", on_off(a.config.combo_life_enabled), P0Btn::AutoToggleComboLife, a.config.combo_life_enabled),
+                                ("dừng", format!("{}%", a.config.combo_life_stop_pct), P0Btn::AutoCycleComboStop, a.config.combo_life_enabled),
+                                ("gap", format!("{}ms", a.config.combo_life_gap_ms), P0Btn::AutoCycleComboGap, a.config.combo_life_enabled),
+                            ],
+                        );
 
-                    section_header(page, "Lọc thuộc tính trang bị", 6.0);
-                    compact_row(
-                        page,
-                        vec![
-                            ("Lọc TT", on_off(a.config.filter_equip_enabled), P0Btn::AutoToggleFilterEquip, a.config.filter_equip_enabled),
-                            (cur_attr_lbl, format!(">={}", a.filter_min_val), P0Btn::AutoCycleFilterMin, a.config.filter_equip_enabled),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Thuộc tính", cur_attr_lbl.into(), P0Btn::AutoCycleFilterAttr, true),
-                            ("Thêm", "+".into(), P0Btn::AutoFilterAdd, true),
-                            ("Xóa", "-".into(), P0Btn::AutoFilterDel, !a.config.filter_magic.is_empty()),
-                            ("Hết", "×".into(), P0Btn::AutoFilterDelAll, !a.config.filter_magic.is_empty()),
-                        ],
-                    );
-                    let rules_text = if a.config.filter_magic.is_empty() {
-                        "(Chưa có bộ lọc - luôn nhặt Hoàng Kim)".to_string()
-                    } else {
-                        a.config
-                            .filter_magic
-                            .iter()
-                            .map(|r| {
-                                let name = FILTER_ATTRS
-                                    .iter()
-                                    .find(|(id, _)| *id == r.attrib_id)
-                                    .map(|(_, n)| *n)
-                                    .unwrap_or("TT");
-                                format!("{name}>={}", r.min_value)
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    page.spawn(
-                        BitmapText::label(rules_text, 10.5, Color::srgb_u8(218, 255, 165))
-                            .wrapped(al.page.w - 24.0),
-                    );
-                }
-                AutoPlayTab::Fight => {
-                    let skill_lbl = |sid: u16| -> String {
-                        if sid == 0 {
-                            "Trống".to_string()
-                        } else if let Some(m) = catalog.0.get(&sid) {
-                            m.name.clone()
+                        section_header(page, "Thổ Địa Phù", 4.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("SL<", if a.config.tp_life_less { format!("{}", a.config.tp_life_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpLife, a.config.tp_life_less),
+                                ("NL<", if a.config.tp_mana_less { format!("{}", a.config.tp_mana_val) } else { "Tắt".into() }, P0Btn::AutoToggleTpMana, a.config.tp_mana_less),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hết SL", on_off(a.config.tp_no_blood), P0Btn::AutoToggleTpNoBlood, a.config.tp_no_blood),
+                                ("Hết NL", on_off(a.config.tp_no_mana), P0Btn::AutoToggleTpNoMana, a.config.tp_no_mana),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Tiền>", if a.config.tp_high_money { format!("{}v", a.config.tp_high_money_van) } else { "Tắt".into() }, P0Btn::AutoToggleTpHighMoney, a.config.tp_high_money),
+                                ("Hư<", if a.config.tp_damage_equip { format!("{}", a.config.tp_damage_dur) } else { "Tắt".into() }, P0Btn::AutoToggleTpDamageEquip, a.config.tp_damage_equip),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đầy túi", on_off(a.config.tp_bag_full), P0Btn::AutoToggleTpBagFull, a.config.tp_bag_full),
+                                ("<18%", on_off(a.config.auto_portal), P0Btn::AutoTogglePortal, a.config.auto_portal),
+                            ],
+                        );
+
+                        section_header(page, "Tự động", 4.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("Độc", on_off(a.config.anti_poison), P0Btn::AutoToggleAntiPoison, a.config.anti_poison),
+                                ("Trở lại", on_off(a.config.return_from_portal), P0Btn::AutoToggleReturnPortal, a.config.return_from_portal),
+                                ("chờ", format!("{}s", a.config.return_from_portal_secs), P0Btn::AutoCycleReturnPortalSecs, a.config.return_from_portal),
+                            ],
+                        );
+                    }
+                    AutoPlayTab::Pick => {
+                        const FILTER_ATTRS: &[(u16, &str)] = &[
+                            (85, "Sinh lực"),
+                            (89, "Nội lực"),
+                            (97, "Sức mạnh"),
+                            (98, "Thân pháp"),
+                            (99, "Sinh khí"),
+                            (100, "Nội công"),
+                            (101, "Kháng độc"),
+                            (102, "Kháng hỏa"),
+                            (103, "Kháng lôi"),
+                            (104, "Phòng thủ"),
+                            (105, "Kháng băng"),
+                            (111, "Tốc chạy"),
+                            (115, "Tốc đánh"),
+                        ];
+                        let (_, cur_attr_lbl) = FILTER_ATTRS[a.filter_attr_idx % FILTER_ATTRS.len()];
+
+                        section_header(page, "Nhặt đồ", 0.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("Nhặt", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off),
+                                ("Loại", a.config.pick_kind.label().into(), P0Btn::AutoCyclePickKind, a.config.pick_equip),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Thành", on_off(a.config.pick_fight_none), P0Btn::AutoTogglePickFightNone, a.config.pick_fight_none),
+                                ("Bạc", on_off(a.config.pick_money), P0Btn::AutoTogglePickMoney, a.config.pick_money),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Dược/VP", on_off(a.config.pick_not_equip), P0Btn::AutoTogglePickNotEquip, a.config.pick_not_equip),
+                                ("Chạy nhặt", on_off(a.config.follow_pick), P0Btn::AutoToggleFollowPick, a.config.follow_pick),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Trang bị", on_off(a.config.pick_equip), P0Btn::AutoTogglePickEquip, a.config.pick_equip),
+                                ("Giữ TS", on_off(a.config.save_jewelry), P0Btn::AutoToggleSaveJewelry, a.config.save_jewelry),
+                            ],
+                        );
+
+                        section_header(page, "Lọc thuộc tính", 4.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("Lọc", on_off(a.config.filter_equip_enabled), P0Btn::AutoToggleFilterEquip, a.config.filter_equip_enabled),
+                                (cur_attr_lbl, format!(">={}", a.filter_min_val), P0Btn::AutoCycleFilterMin, a.config.filter_equip_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("TT", cur_attr_lbl.into(), P0Btn::AutoCycleFilterAttr, true),
+                                ("", "+".into(), P0Btn::AutoFilterAdd, true),
+                                ("", "-".into(), P0Btn::AutoFilterDel, !a.config.filter_magic.is_empty()),
+                                ("", "×".into(), P0Btn::AutoFilterDelAll, !a.config.filter_magic.is_empty()),
+                            ],
+                        );
+                        let rules_text = if a.config.filter_magic.is_empty() {
+                            "(Trống - luôn nhặt Hoàng Kim)".to_string()
                         } else {
-                            format!("#{sid}")
+                            a.config
+                                .filter_magic
+                                .iter()
+                                .map(|r| {
+                                    let name = FILTER_ATTRS
+                                        .iter()
+                                        .find(|(id, _)| *id == r.attrib_id)
+                                        .map(|(_, n)| *n)
+                                        .unwrap_or("TT");
+                                    format!("{name}>={}", r.min_value)
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        page.spawn(BitmapText::label(rules_text, 9.5, Color::srgb_u8(186, 232, 162)).wrapped(body_w));
+                    }
+                    AutoPlayTab::Fight => {
+                        let skill_lbl = |sid: u16| -> String {
+                            if sid == 0 {
+                                "Trống".to_string()
+                            } else if let Some(m) = catalog.0.get(&sid) {
+                                m.name.clone()
+                            } else {
+                                format!("#{sid}")
+                            }
+                        };
+
+                        section_header(page, "Chiến đấu", 0.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đánh", on_off(a.config.kill_npc), P0Btn::AutoToggleKillNpc, a.config.kill_npc),
+                                ("Gần", if a.config.fight_near { format!("{}px", a.config.fight_near_dist as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFightNear, a.config.fight_near),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đuổi", on_off(a.config.follow_target), P0Btn::AutoToggleFollowTarget, a.config.follow_target),
+                                ("PV", format!("{}px", a.config.radius as i32), P0Btn::AutoCycleRadius, true),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bỏ bận", on_off(a.config.over_target), P0Btn::AutoToggleOverTarget, a.config.over_target),
+                                ("Tâm", on_off(a.config.anchor_radius_enabled), P0Btn::AutoToggleAnchorRadius, a.config.anchor_radius_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("KC", if a.config.keep_distance > 0.0 { format!("{}px", a.config.keep_distance as i32) } else { "Tắt".into() }, P0Btn::AutoCycleKeepDistance, a.config.keep_distance > 0.0),
+                                ("Buff", on_off(a.config.auto_buff), P0Btn::AutoToggleBuff, a.config.auto_buff),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Tiếp", format!("{}px", a.config.fight_near_dist as i32), P0Btn::AutoCycleFightNearDist, a.config.fight_near),
+                                ("Auto", if a.state.enabled { "CHẠY".into() } else { "Tắt".into() }, P0Btn::ToggleAuto, a.state.enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Chế độ", a.config.buff_mode.label().into(), P0Btn::AutoCycleBuffMode, a.config.buff_mode == jx_auto::BuffMode::BuffOnly),
+                                ("Mở", skill_lbl(a.config.opener_skill), P0Btn::AutoCycleOpenerSkill, a.config.opener_skill != 0),
+                                ("Boss", skill_lbl(a.config.boss_skill), P0Btn::AutoCycleBossSkill, a.config.boss_skill != 0),
+                            ],
+                        );
+                        for i in 0..5 {
+                            let sid = a.config.combat_skills[i];
+                            row_item(page, &format!("Chiêu {}:", i + 1), skill_lbl(sid), P0Btn::AutoCycleCombatSkill(i as u8), sid != 0);
                         }
-                    };
-
-                    section_header(page, "Tự động luyện công", 0.0);
-                    compact_row(
-                        page,
-                        vec![
-                            ("Đánh quái", on_off(a.config.kill_npc), P0Btn::AutoToggleKillNpc, a.config.kill_npc),
-                            ("Tiếp cận", if a.config.fight_near { format!("{}px", a.config.fight_near_dist as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFightNear, a.config.fight_near),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Đuổi theo", on_off(a.config.follow_target), P0Btn::AutoToggleFollowTarget, a.config.follow_target),
-                            ("Phạm vi", format!("{}px", a.config.radius as i32), P0Btn::AutoCycleRadius, true),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Bỏ bận", on_off(a.config.over_target), P0Btn::AutoToggleOverTarget, a.config.over_target),
-                            ("Quanh điểm", on_off(a.config.anchor_radius_enabled), P0Btn::AutoToggleAnchorRadius, a.config.anchor_radius_enabled),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Giữ KC", if a.config.keep_distance > 0.0 { format!("{}px", a.config.keep_distance as i32) } else { "Tắt".into() }, P0Btn::AutoCycleKeepDistance, a.config.keep_distance > 0.0),
-                            ("Tự Buff", on_off(a.config.auto_buff), P0Btn::AutoToggleBuff, a.config.auto_buff),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Gần", format!("{}px", a.config.fight_near_dist as i32), P0Btn::AutoCycleFightNearDist, a.config.fight_near),
-                            ("Auto", if a.state.enabled { "CHẠY".into() } else { "Tắt".into() }, P0Btn::ToggleAuto, a.state.enabled),
-                        ],
-                    );
-                    compact_row(
-                        page,
-                        vec![
-                            ("Chế độ", a.config.buff_mode.label().into(), P0Btn::AutoCycleBuffMode, a.config.buff_mode == jx_auto::BuffMode::BuffOnly),
-                            ("Mở đầu", skill_lbl(a.config.opener_skill), P0Btn::AutoCycleOpenerSkill, a.config.opener_skill != 0),
-                            ("Boss", skill_lbl(a.config.boss_skill), P0Btn::AutoCycleBossSkill, a.config.boss_skill != 0),
-                        ],
-                    );
-                    for i in 0..5 {
-                        let sid = a.config.combat_skills[i];
-                        row_item(
-                            page,
-                            &format!("Chiêu {}:", i + 1),
-                            skill_lbl(sid),
-                            P0Btn::AutoCycleCombatSkill(i as u8),
-                            sid != 0,
-                        );
-                    }
-                    section_header(page, "Hỗ trợ 1-3 & Hào quang 1-3 (giây)", 6.0);
-                    for i in 0..3 {
+                        section_header(page, "Hỗ trợ & Hào quang (giây)", 4.0);
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HT", skill_lbl(a.config.support_skills[i]), P0Btn::AutoCycleSupportSkill(i as u8), a.config.support_skills[i] != 0),
+                                    ("lặp", format!("{}s", a.config.support_repeat_ms[i] / 1000), P0Btn::AutoCycleSupportRepeat(i as u8), a.config.support_skills[i] != 0),
+                                ],
+                            );
+                        }
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HQ", skill_lbl(a.config.aura_skills[i]), P0Btn::AutoCycleAuraSkill(i as u8), a.config.aura_skills[i] != 0),
+                                    ("lặp", format!("{}s", a.config.aura_repeat_ms[i] / 1000), P0Btn::AutoCycleAuraRepeat(i as u8), a.config.aura_skills[i] != 0),
+                                ],
+                            );
+                        }
                         compact_row(
                             page,
                             vec![
-                                ("HT", skill_lbl(a.config.support_skills[i]), P0Btn::AutoCycleSupportSkill(i as u8), a.config.support_skills[i] != 0),
-                                ("Lặp", format!("{}s", a.config.support_repeat_ms[i] / 1000), P0Btn::AutoCycleSupportRepeat(i as u8), a.config.support_skills[i] != 0),
+                                ("Hồi ĐĐ", if a.config.life_rep_enabled { format!("<{}%", a.config.life_rep_pct) } else { "Tắt".into() }, P0Btn::AutoToggleLifeRep, a.config.life_rep_enabled),
+                                ("%", format!("{}%", a.config.life_rep_pct), P0Btn::AutoCycleLifeRepPct, a.config.life_rep_enabled),
+                                ("K", if a.config.life_rep_skill == 0 { "Auto".into() } else { format!("#{}", a.config.life_rep_skill) }, P0Btn::AutoCycleLifeRepSkill, a.config.life_rep_enabled),
                             ],
                         );
                     }
-                    for i in 0..3 {
-                        compact_row(
-                            page,
-                            vec![
-                                ("HQ", skill_lbl(a.config.aura_skills[i]), P0Btn::AutoCycleAuraSkill(i as u8), a.config.aura_skills[i] != 0),
-                                ("Lặp", format!("{}s", a.config.aura_repeat_ms[i] / 1000), P0Btn::AutoCycleAuraRepeat(i as u8), a.config.aura_skills[i] != 0),
-                            ],
-                        );
-                    }
-                    compact_row(
-                        page,
-                        vec![
-                            ("Hồi máu ĐĐ", if a.config.life_rep_enabled { format!("<{}%", a.config.life_rep_pct) } else { "Tắt".into() }, P0Btn::AutoToggleLifeRep, a.config.life_rep_enabled),
-                            ("%", format!("{}%", a.config.life_rep_pct), P0Btn::AutoCycleLifeRepPct, a.config.life_rep_enabled),
-                            ("Skill", if a.config.life_rep_skill == 0 { "Auto".into() } else { format!("#{}", a.config.life_rep_skill) }, P0Btn::AutoCycleLifeRepSkill, a.config.life_rep_enabled),
-                        ],
-                    );
-                }
-                AutoPlayTab::Other => {
-                    section_header(page, "Hành trang & Rương", 0.0);
-                    row_item(page, "Tự quay về tâm bãi:", on_off(a.config.return_to_anchor), P0Btn::AutoToggleReturn, a.config.return_to_anchor);
-                    row_item(page, "Cất đồ vào rương:", on_off(a.config.stash_items), P0Btn::AutoToggleStashItems, a.config.stash_items);
-                    row_item(page, "Cất bạc (giữ 5 vạn):", on_off(a.config.stash_money), P0Btn::AutoToggleStashMoney, a.config.stash_money);
-                    row_item(page, "Rút bạc (tối thiểu 2 vạn):", on_off(a.config.withdraw_money), P0Btn::AutoToggleWithdrawMoney, a.config.withdraw_money);
-                    row_item(page, "Xếp hành trang định kỳ:", if a.config.sort_bag { format!("{}s", a.config.sort_bag_interval_secs) } else { "Tắt".into() }, P0Btn::AutoToggleSortBag, a.config.sort_bag);
-                    section_header(page, "Theo sau & Di chuyển", 6.0);
-                    row_item(page, "Theo sau:", if a.config.follow_enabled { format!("{}px", a.config.follow_radius as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFollow, a.config.follow_enabled);
-                    row_item(page, "Phạm vi theo sau:", format!("{}px", a.config.follow_radius as i32), P0Btn::AutoCycleFollowRadius, a.config.follow_enabled);
-                    row_item(page, "Đi theo tọa độ:", if a.config.move_waypoints_enabled { format!("{} điểm", a.config.move_waypoints.len()) } else { "Tắt".into() }, P0Btn::AutoToggleMoveWaypoints, a.config.move_waypoints_enabled);
-                    page.spawn(Node {
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(8.0),
-                        ..default()
-                    })
-                    .with_children(|r| {
-                        spawn_btn(r, "Thêm tọa độ", P0Btn::AutoWaypointAdd, BTN_ACTIVE, TEXT_MAIN, 11.0);
-                        spawn_btn(r, "Xóa hết", P0Btn::AutoWaypointDelAll, BTN_DANGER, TEXT_MAIN, 11.0);
-                    });
-                    section_header(page, "Tổ đội & Ngựa", 6.0);
-                    row_item(page, "Tổ đội tự động:", if a.config.party_enabled { a.config.party_kind.label().into() } else { "Tắt".into() }, P0Btn::AutoToggleParty, a.config.party_enabled);
-                    row_item(page, "Chế độ tổ đội:", a.config.party_kind.label().into(), P0Btn::AutoCyclePartyKind, a.config.party_enabled);
-                    row_item(page, "Tự lên/xuống ngựa:", on_off(a.config.auto_horse), P0Btn::AutoToggleAutoHorse, a.config.auto_horse);
-                    section_header(page, "Sửa đồ / Bán rác / Mua thuốc", 6.0);
-                    row_item(page, "Sửa đồ khi về thành:", on_off(a.config.auto_repair), P0Btn::AutoToggleRepair, a.config.auto_repair);
-                    row_item(page, "Bán rác (trừ đồ quý):", on_off(a.config.sell_trash), P0Btn::AutoToggleSellTrash, a.config.sell_trash);
-                    row_item(page, "Giữ trang bị giá >:", if a.config.save_trash_price > 0 { format!("{}l", a.config.save_trash_price) } else { "Tắt".into() }, P0Btn::AutoCycleSaveTrashPrice, a.config.save_trash_price > 0);
-                    row_item(page, "Mua máu (SL):", if a.config.buy_hp_enabled { format!("Giữ {}", a.config.buy_hp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyHp, a.config.buy_hp_enabled);
-                    row_item(page, "Số lượng máu giữ:", format!("{}", a.config.buy_hp_target), P0Btn::AutoCycleBuyHpTarget, a.config.buy_hp_enabled);
-                    row_item(page, "Mua nội lực (NL):", if a.config.buy_mp_enabled { format!("Giữ {}", a.config.buy_mp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyMp, a.config.buy_mp_enabled);
-                    row_item(page, "Số lượng NL giữ:", format!("{}", a.config.buy_mp_target), P0Btn::AutoCycleBuyMpTarget, a.config.buy_mp_enabled);
+                    AutoPlayTab::Other => {
+                        section_header(page, "Hành trang & Rương", 0.0);
+                        row_item(page, "Về tâm bãi:", on_off(a.config.return_to_anchor), P0Btn::AutoToggleReturn, a.config.return_to_anchor);
+                        row_item(page, "Cất đồ rương:", on_off(a.config.stash_items), P0Btn::AutoToggleStashItems, a.config.stash_items);
+                        row_item(page, "Cất bạc (giữ 5v):", on_off(a.config.stash_money), P0Btn::AutoToggleStashMoney, a.config.stash_money);
+                        row_item(page, "Rút bạc (<2v):", on_off(a.config.withdraw_money), P0Btn::AutoToggleWithdrawMoney, a.config.withdraw_money);
+                        row_item(page, "Xếp túi:", if a.config.sort_bag { format!("{}s", a.config.sort_bag_interval_secs) } else { "Tắt".into() }, P0Btn::AutoToggleSortBag, a.config.sort_bag);
 
-                    section_header(page, "Lưu / Xuất / Nhập cấu hình", 6.0);
-                    let preset_display = if a.preset_editing {
-                        format!("{}|", a.preset_name)
-                    } else if a.preset_name.is_empty() {
-                        "(nhập tên)".to_string()
-                    } else {
-                        a.preset_name.clone()
-                    };
-                    row_item(
-                        page,
-                        "Tên file cấu hình:",
-                        preset_display,
-                        P0Btn::AutoFocusPresetInput,
-                        a.preset_editing,
-                    );
-                    page.spawn(Node {
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(8.0),
-                        ..default()
-                    })
-                    .with_children(|r| {
-                        spawn_btn(r, "Xuất cấu hình", P0Btn::AutoExportConfig, BTN_GOLD, TEXT_MAIN, 11.5);
-                        spawn_btn(r, "Nhập cấu hình", P0Btn::AutoImportConfig, BTN_ACTIVE, TEXT_MAIN, 11.5);
-                    });
-                    page.spawn(Node {
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    })
-                    .with_children(|r| {
-                        r.spawn(BitmapText::label("Khôi phục mặc định:", 12.0, Color::srgb_u8(232, 230, 214)));
-                        spawn_btn(r, "Reset auto", P0Btn::AutoResetConfig, BTN_DANGER, TEXT_MAIN, 11.5);
-                    });
-                    if !a.last_notice.is_empty() {
-                        page.spawn(
-                            BitmapText::label(a.last_notice.clone(), 11.0, TEXT_GOLD)
-                                .wrapped(al.page.w - 24.0),
-                        );
+                        section_header(page, "Theo sau & Tọa độ", 4.0);
+                        row_item(page, "Theo sau:", if a.config.follow_enabled { format!("{}px", a.config.follow_radius as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFollow, a.config.follow_enabled);
+                        row_item(page, "PV theo sau:", format!("{}px", a.config.follow_radius as i32), P0Btn::AutoCycleFollowRadius, a.config.follow_enabled);
+                        row_item(page, "Đi tọa độ:", if a.config.move_waypoints_enabled { format!("{} điểm", a.config.move_waypoints.len()) } else { "Tắt".into() }, P0Btn::AutoToggleMoveWaypoints, a.config.move_waypoints_enabled);
+                        page.spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            spawn_flat_btn(r, "Thêm tọa độ", P0Btn::AutoWaypointAdd, true, None, 9.5);
+                            spawn_flat_btn(r, "Xóa hết", P0Btn::AutoWaypointDelAll, false, Some(FLAT_BTN_DANGER), 9.5);
+                        });
+
+                        section_header(page, "Tổ đội & Ngựa", 4.0);
+                        row_item(page, "Tổ đội:", if a.config.party_enabled { a.config.party_kind.label().into() } else { "Tắt".into() }, P0Btn::AutoToggleParty, a.config.party_enabled);
+                        row_item(page, "Chế độ:", a.config.party_kind.label().into(), P0Btn::AutoCyclePartyKind, a.config.party_enabled);
+                        row_item(page, "Lên/xuống ngựa:", on_off(a.config.auto_horse), P0Btn::AutoToggleAutoHorse, a.config.auto_horse);
+
+                        section_header(page, "Sửa / Bán / Mua thuốc", 4.0);
+                        row_item(page, "Sửa đồ:", on_off(a.config.auto_repair), P0Btn::AutoToggleRepair, a.config.auto_repair);
+                        row_item(page, "Bán rác:", on_off(a.config.sell_trash), P0Btn::AutoToggleSellTrash, a.config.sell_trash);
+                        row_item(page, "Giữ giá >:", if a.config.save_trash_price > 0 { format!("{}l", a.config.save_trash_price) } else { "Tắt".into() }, P0Btn::AutoCycleSaveTrashPrice, a.config.save_trash_price > 0);
+                        row_item(page, "Mua SL:", if a.config.buy_hp_enabled { format!("Giữ {}", a.config.buy_hp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyHp, a.config.buy_hp_enabled);
+                        row_item(page, "SL giữ:", format!("{}", a.config.buy_hp_target), P0Btn::AutoCycleBuyHpTarget, a.config.buy_hp_enabled);
+                        row_item(page, "Mua NL:", if a.config.buy_mp_enabled { format!("Giữ {}", a.config.buy_mp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyMp, a.config.buy_mp_enabled);
+                        row_item(page, "NL giữ:", format!("{}", a.config.buy_mp_target), P0Btn::AutoCycleBuyMpTarget, a.config.buy_mp_enabled);
+
+                        section_header(page, "Cấu hình", 4.0);
+                        let preset_display = if a.preset_editing {
+                            format!("{}|", a.preset_name)
+                        } else if a.preset_name.is_empty() {
+                            "(tên)".to_string()
+                        } else {
+                            a.preset_name.clone()
+                        };
+                        row_item(page, "Tên file:", preset_display, P0Btn::AutoFocusPresetInput, a.preset_editing);
+                        page.spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            spawn_flat_btn(r, "Xuất", P0Btn::AutoExportConfig, false, Some(FLAT_BTN_GOLD), 9.5);
+                            spawn_flat_btn(r, "Nhập", P0Btn::AutoImportConfig, true, None, 9.5);
+                            spawn_flat_btn(r, "Reset", P0Btn::AutoResetConfig, false, Some(FLAT_BTN_DANGER), 9.5);
+                        });
+                        if !a.last_notice.is_empty() {
+                            page.spawn(BitmapText::label(a.last_notice.clone(), 9.5, FLAT_TEXT_GOLD).wrapped(body_w));
+                        }
                     }
                 }
-            }
+                page.spawn(
+                    BitmapText::label("Mẹo: F2-F8/chuột phải để gán chiêu, [Z] bật/tắt ngoài thành.", 9.5, FLAT_TEXT_MUTED)
+                        .wrapped(body_w),
+                );
+            });
 
-            page.spawn(
-                BitmapText::label(
-                    "Mẹo: Gán chiêu đánh vào ô Phải hoặc F2-F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc.",
-                    11.0,
-                    TEXT_MUTED,
-                )
-                .wrapped(al.page.w - 24.0),
-            );
-        });
-
-        // Bottom Start/Stop button at exact [ActiveText]/[UnActiveText] rect
-        let toggle_img = if a.state.enabled {
-            art.stop.clone()
-        } else {
-            art.start.clone()
-        };
-        let mut start_btn = col.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.start_rect.x),
-                top: Val::Px(al.start_rect.y),
-                width: Val::Px(al.start_rect.w),
-                height: Val::Px(al.start_rect.h),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            P0Btn::ToggleAuto,
-        ));
-        if let Some(img) = toggle_img {
-            start_btn.insert(ImageNode::new(img));
-        } else {
-            start_btn.insert(BackgroundColor(if a.state.enabled { BTN_DANGER } else { BTN_ACTIVE }));
-            start_btn.with_children(|c| {
-                c.spawn(BitmapText::label(
+            // Compact footer bar (26px)
+            col.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(26.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    border: UiRect::top(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(FLAT_HEADER_BG),
+                BorderColor::all(FLAT_DIVIDER),
+            ))
+            .with_children(|foot| {
+                spawn_flat_btn(
+                    foot,
                     if a.state.enabled { "Dừng Auto" } else { "Bắt đầu" },
-                    12.0,
-                    TEXT_MAIN,
-                ));
+                    P0Btn::ToggleAuto,
+                    !a.state.enabled,
+                    Some(if a.state.enabled { FLAT_BTN_DANGER } else { FLAT_BTN_ACTIVE }),
+                    10.5,
+                );
+                spawn_flat_btn(foot, "Ẩn", P0Btn::CloseModals, false, None, 10.5);
             });
-        }
-
-        // Bottom Hide button at exact [CloseText] rect
-        let mut hide_btn = col.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.hide_rect.x),
-                top: Val::Px(al.hide_rect.y),
-                width: Val::Px(al.hide_rect.w),
-                height: Val::Px(al.hide_rect.h),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            P0Btn::CloseModals,
-        ));
-        if let Some(img) = art.hide.clone() {
-            hide_btn.insert(ImageNode::new(img));
-        } else {
-            hide_btn.insert(BackgroundColor(BTN_BG));
-            hide_btn.with_children(|c| {
-                c.spawn(BitmapText::label("Ẩn", 12.0, TEXT_MAIN));
-            });
-        }
-    });
+        });
 }
 
 #[cfg(test)]
@@ -762,12 +728,13 @@ mod tests {
     fn auto_is_bare_at_distinguishes_frame_and_interactive_zones() {
         assert!(!auto_is_bare_at(Vec2::new(-1.0, 10.0)));
         assert!(!auto_is_bare_at(Vec2::new(AUTO_PANEL_SIZE.x, 10.0)));
-        // Title bar is bare/draggable
-        assert!(auto_is_bare_at(Vec2::new(100.0, 12.0)));
-        // Tab bar, page content, and bottom buttons are interactive
-        assert!(!auto_is_bare_at(Vec2::new(20.0, 48.0)));
+        // Title bar text area is draggable
+        assert!(auto_is_bare_at(Vec2::new(100.0, 10.0)));
+        // Close button, tab strip, page body, and footer are interactive
+        assert!(!auto_is_bare_at(Vec2::new(AUTO_PANEL_SIZE.x - 12.0, 10.0)));
+        assert!(!auto_is_bare_at(Vec2::new(40.0, 36.0)));
         assert!(!auto_is_bare_at(Vec2::new(50.0, 120.0)));
-        assert!(!auto_is_bare_at(Vec2::new(50.0, 440.0)));
+        assert!(!auto_is_bare_at(Vec2::new(50.0, AUTO_PANEL_SIZE.y - 12.0)));
     }
 
     #[test]
