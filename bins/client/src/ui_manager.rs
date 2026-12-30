@@ -96,6 +96,8 @@ pub enum UiSurfaceKind {
     RankPanel,
     ViewEquipPanel,
     TradeBannerPrompt,
+    KitWindow,
+    ModalPrompt,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -375,6 +377,7 @@ pub struct PointerResolveParams<'w, 's> {
     ui_state: ResMut<'w, InGameUiState>,
     pointer: ResMut<'w, UiPointerState>,
     layout: ResMut<'w, UiLayoutMetrics>,
+    kit_windows: Query<'w, 's, &'static crate::ui_kit::UiWindow>,
     surfaces: Query<
         'w,
         's,
@@ -429,12 +432,21 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
     p.pointer.cursor_phys = cursor_phys;
     p.pointer.cursor_logical = cursor_logical.map(|c| c / ui_scale);
 
+    let kit_modal = p
+        .kit_windows
+        .iter()
+        .filter(|w| w.open && w.modal)
+        .max_by_key(|w| w.layer)
+        .map(|w| w.surface);
+
     let active_modal = if p.esc.open || p.options_ui.as_deref().is_some_and(|o| o.open) {
         Some(UiSurfaceKind::EscMenu)
     } else if p.dialog.dead {
         Some(UiSurfaceKind::DeathModal)
     } else if p.dialog.open {
         Some(UiSurfaceKind::DialogModal)
+    } else if let Some(km) = kit_modal {
+        Some(km)
     } else if p.p0.split.is_some() {
         Some(UiSurfaceKind::SplitModal)
     } else if p.p0.money_prompt().is_some() {
@@ -609,7 +621,7 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
 }
 
 #[derive(SystemParam)]
-pub struct EscapeParams<'w> {
+pub struct EscapeParams<'w, 's> {
     f: Res<'w, Form>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     net: Res<'w, Net>,
@@ -630,11 +642,17 @@ pub struct EscapeParams<'w> {
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
     view_equip: Option<ResMut<'w, crate::view_equip_ui::ViewEquipState>>,
     menu_states: Option<ResMut<'w, crate::menu_state_ui::MenuStates>>,
+    kit_windows: Query<'w, 's, (Entity, &'static mut crate::ui_kit::UiWindow)>,
+    kit_closed: Option<ResMut<'w, Messages<crate::ui_kit::UiWindowClosed>>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
 /// Returns `false` when no window was open.
-fn close_windows_in_game(p: &mut EscapeParams) -> bool {
+fn close_windows_in_game(p: &mut EscapeParams<'_, '_>) -> bool {
+    let any_kit_open = p
+        .kit_windows
+        .iter()
+        .any(|(_, w)| w.open && w.closable_by_esc);
     let any_open = p.ui_state.status_open
         || p.ui_state.inventory_open
         || p.ui_state.skills_open
@@ -653,7 +671,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.tong.open
         || p.team.nearby_open
         || p.rank.as_ref().is_some_and(|rank| rank.open)
-        || p.view_equip.as_ref().is_some_and(|ve| ve.open);
+        || p.view_equip.as_ref().is_some_and(|ve| ve.open)
+        || any_kit_open;
     if !any_open {
         return false;
     }
@@ -699,6 +718,17 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     if let Some(view_equip) = &mut p.view_equip {
         view_equip.close();
     }
+    for (ent, mut win) in &mut p.kit_windows {
+        if win.open && win.closable_by_esc {
+            win.open = false;
+            if let Some(msgs) = &mut p.kit_closed {
+                msgs.write(crate::ui_kit::UiWindowClosed {
+                    entity: ent,
+                    id: win.id,
+                });
+            }
+        }
+    }
     true
 }
 
@@ -720,6 +750,26 @@ pub fn handle_escape_key(
             p.audio.play_ui(UiSound::WndOpenClose);
             return;
         }
+    }
+    // Close the top-most modal `UiWindow` first before regular windows or EscMenu.
+    let top_kit_modal = p
+        .kit_windows
+        .iter()
+        .filter(|(_, w)| w.open && w.modal && w.closable_by_esc)
+        .max_by_key(|(_, w)| w.layer)
+        .map(|(e, _)| e);
+    if let Some(ent) = top_kit_modal {
+        if let Ok((_, mut win)) = p.kit_windows.get_mut(ent) {
+            win.open = false;
+            if let Some(msgs) = &mut p.kit_closed {
+                msgs.write(crate::ui_kit::UiWindowClosed {
+                    entity: ent,
+                    id: win.id,
+                });
+            }
+        }
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
     }
     if p.esc.open {
         p.esc.open = false;
@@ -1013,6 +1063,7 @@ mod tests {
         world.init_resource::<crate::rank_ui::RankState>();
         world.init_resource::<crate::view_equip_ui::ViewEquipState>();
         world.init_resource::<crate::menu_state_ui::MenuStates>();
+        world.init_resource::<Messages<crate::ui_kit::UiWindowClosed>>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
         (world, schedule, sent)
@@ -1233,6 +1284,44 @@ mod tests {
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<P0State>().auto.settings_open);
         assert!(!world.resource::<P0State>().datau.open);
+    }
+
+    #[test]
+    fn esc_closes_non_modal_kit_window_without_opening_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        let ent = world
+            .spawn(
+                crate::ui_kit::UiWindow::new("demo_win", UiSurfaceKind::KitWindow, UiLayer::POPUP)
+                    .initially_open(true),
+            )
+            .id();
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.get::<crate::ui_kit::UiWindow>(ent).unwrap().open);
+        assert!(!menu_open(&world));
+        let msgs = world.resource::<Messages<crate::ui_kit::UiWindowClosed>>();
+        let mut cursor = msgs.get_cursor();
+        let closed: Vec<_> = cursor.read(msgs).copied().collect();
+        assert_eq!(closed, vec![crate::ui_kit::UiWindowClosed { entity: ent, id: "demo_win" }]);
+        // Next Esc with no windows open opens EscMenu.
+        press_esc(&mut world, &mut schedule);
+        assert!(menu_open(&world));
+    }
+
+    #[test]
+    fn esc_closes_top_modal_kit_window_before_regular_windows() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+        let modal_ent = world
+            .spawn(
+                crate::ui_kit::UiWindow::new("demo_modal", UiSurfaceKind::ModalPrompt, UiLayer::POPUP + 4)
+                    .modal(true)
+                    .initially_open(true),
+            )
+            .id();
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.get::<crate::ui_kit::UiWindow>(modal_ent).unwrap().open);
+        assert!(world.resource::<InGameUiState>().inventory_open, "underlying regular window stays open");
+        assert!(!menu_open(&world));
     }
 
     #[test]
