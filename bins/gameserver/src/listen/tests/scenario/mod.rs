@@ -1425,6 +1425,7 @@ mod shaolin;
 mod simbot;
 mod tangmen;
 mod tay_son_dao;
+mod tay_tuy_dao;
 mod tianren;
 mod tianwang;
 mod tong;
