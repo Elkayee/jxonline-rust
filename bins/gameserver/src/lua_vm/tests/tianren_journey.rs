@@ -98,6 +98,9 @@ fn relog(w: &mut Walk) {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
         muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -264,6 +267,7 @@ fn tianren_continuous_journey_580() {
     w.call(TR09, "main");
     w.call(TR09, "L60_prise");
     assert_eq!(w.task(4), 70 * 256);
+    assert_eq!(w.pv.stats.faction, "");
     w.pv.stats.level = 60;
     w.pv.stats.cash = 50_000;
     check!("Trùng phản Thiên Nhẫn", "ready", "50.000");
@@ -273,8 +277,11 @@ fn tianren_continuous_journey_580() {
     check!("Trùng phản Thiên Nhẫn", "active", "50.000");
     pick(&mut w, TR09, "return_complete");
     assert_eq!(w.task(4), 80 * 256);
+    assert_eq!(w.pv.stats.faction, "tianren");
+    assert_eq!(w.pv.stats.cash, 0);
     w.call(TR09, "goff_yes");
     assert_eq!(w.task(4), 70 * 256);
+    assert_eq!(w.pv.stats.faction, "");
     w.pv.world = 45;
 
     w.call(TRNPC01, "get_yes");
@@ -290,12 +297,28 @@ fn tianren_continuous_journey_580() {
     check!("Nhiệm vụ Thiên Nhẫn cấp 90", "ready", "Lưu Viên Ngoại");
     w.call(LIU, "U127_get");
     check!("Nhiệm vụ Thiên Nhẫn cấp 90", "active", "Hoàn Nhan Tuyết Y");
+    // Mất lệnh bài 374 -> F12 chỉ quay lại Lưu Viên Ngoại lấy lại.
+    {
+        let mut lost = w.pv.stats.clone();
+        assert!(lost.remove_quest_item(374));
+        let e = guide
+            .build_entries(w.pv.world, &lost)
+            .into_iter()
+            .find(|e| e.title == "Nhiệm vụ Thiên Nhẫn cấp 90")
+            .unwrap();
+        assert!(e.location.contains("Lưu Viên Ngoại"), "{e:?}");
+    }
     w.call(TR05, "Uworld127_killer");
+    check!("Nhiệm vụ Thiên Nhẫn cấp 90", "active", "Đại điêu");
     w.hunt(BIRD, |w| w.item("369") == 1);
+    check!("Nhiệm vụ Thiên Nhẫn cấp 90", "active", "Hoàn Nhan Tuyết Y");
     w.call(TR05, "Uworld127_over");
     assert_eq!(w.task(127), 110);
     w.call(LIU, "U127_finish");
     assert_eq!(w.task(127), 255);
+    assert_eq!(w.pv.stats.have_magic(361), 1, "thiếu kỹ năng 9x Thiên Nhẫn 361");
+    assert_eq!(w.pv.stats.have_magic(362), 1, "thiếu kỹ năng 9x Thiên Nhẫn 362");
+    assert_eq!(w.pv.stats.have_magic(391), 0, "thiếu kỹ năng 9x Thiên Nhẫn 391");
     for id in [715, 1075, 1076] {
         assert_eq!(w.pv.stats.have_magic(id), -1);
     }

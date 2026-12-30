@@ -12,6 +12,10 @@ use crate::{AnimCache, Files, Form, NpcAction, NpcMark, RemotePlayers};
 
 /// A missile without a `mend` disappears this long after its last flying tick.
 const LOST_AFTER_SECS: f32 = 1.0;
+/// `MISSLE_MMK_Stand` (`KMissle::StepFly`, `0x0808cbd0`): stationary missile.
+const MOVE_STAND: i32 = 0;
+/// `MISSLE_MMK_Helix` (`KMissle::StepFly`, `0x0808cbd0`): spiral around origin (e.g. rose circles 688-691).
+const MOVE_HELIX: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndReason {
@@ -56,6 +60,17 @@ impl NewMissile {
 
     /// Scene position `ticks` after the `mnew` line, for all kinds but `MOVE_FOLLOW`.
     fn position(&self, ticks: f32) -> Vec2 {
+        if self.move_kind == MOVE_STAND {
+            return self.start;
+        }
+        if self.move_kind == MOVE_HELIX {
+            let flown = self.flown(ticks);
+            let base_angle = self.vel.y.atan2(self.vel.x);
+            let speed = self.vel.length().max(4.0);
+            let angle = base_angle + flown * 0.25;
+            let radius = 24.0 + flown * (speed * 0.25);
+            return self.start + Vec2::new(angle.cos() * radius, angle.sin() * radius);
+        }
         let mut flown = self.flown(ticks);
         if self.move_kind == MOVE_ROLL_BACK && flown > self.turn() {
             flown = 2.0 * self.turn() - flown;
@@ -566,5 +581,77 @@ mod tests {
         let fixed = new("mnew 22 555 384 20 1048 1000 16.00 0.00 3 0 36 -48");
         let (pf, _) = fixed.orbit(3.0, Some(Vec2::new(9999.0, 9999.0)));
         assert!(((pf - Vec2::new(1000.0, 1000.0)).length() - 48.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stand_missile_stays_at_start_even_with_nonzero_vel() {
+        // Thiếu Lâm 14 (Hàng Long Bất Vũ, missile 66): MoveKind=0 with Speed=20 in missles.txt.
+        let m = new("mnew 9 1 14 20 1000 1000 20.00 0.00 0 5 15 0");
+        assert_eq!(m.move_kind, MOVE_STAND);
+        assert_eq!(m.position(0.0), Vec2::new(1000.0, 1000.0));
+        assert_eq!(m.position(10.0), Vec2::new(1000.0, 1000.0));
+        assert_eq!(m.position(20.0), Vec2::new(1000.0, 1000.0));
+    }
+
+    #[test]
+    fn a_helix_missile_spirals_outward_from_start() {
+        // Vòng tròn hoa hồng (688-691, missiles 261/262): MoveKind=4.
+        let m = new("mnew 30 1 688 1 1000 1000 10.00 0.00 4 0 100 0");
+        assert_eq!(m.move_kind, MOVE_HELIX);
+        let p0 = m.position(0.0);
+        let p10 = m.position(10.0);
+        let p20 = m.position(20.0);
+        assert!(p10.distance(m.start) > p0.distance(m.start));
+        assert!(p20.distance(m.start) > p10.distance(m.start));
+    }
+
+    #[test]
+    fn reads_cuiyan_105_grid_skydrop_and_337_382_131() {
+        // 105 Vũ Đả Lê Hoa: 4x4 CastZone grid spaced 32 px apart, sky-drop from height=450 with z_acc=1024.
+        let mut grid = Vec::new();
+        for row in 0..4 {
+            for col in 0..4 {
+                let mid = 100 + row * 4 + col;
+                let x = 936 + col * 32;
+                let y = 936 + row * 32;
+                let line = format!("mnew {mid} 77 105 20 {x} {y} 0.00 0.00 1 0 30 0");
+                let m = new(&line);
+                assert_eq!(m.skill_id, 105);
+                grid.push((m.start.x as i32, m.start.y as i32, m));
+            }
+        }
+        assert_eq!(grid.len(), 16);
+        let mut xs: Vec<i32> = grid.iter().map(|(x, _, _)| *x).collect();
+        let mut ys: Vec<i32> = grid.iter().map(|(_, y, _)| *y).collect();
+        xs.sort_unstable();
+        xs.dedup();
+        ys.sort_unstable();
+        ys.dedup();
+        assert_eq!(xs, vec![936, 968, 1000, 1032]);
+        assert_eq!(ys, vec![936, 968, 1000, 1032]);
+        let h0 = grid[0].2.height(0.0, 450, 0, 1024);
+        let h15 = grid[0].2.height(15.0, 450, 0, 1024);
+        let h30 = grid[0].2.height(30.0, 450, 0, 1024);
+        let h31 = grid[0].2.height(31.0, 450, 0, 1024);
+        assert_eq!(h0, 450);
+        assert!(h15 < h0 && h15 > h30, "mid sky-drop height={h15}");
+        assert_eq!(h30, 15, "450 - 30*29/2 = 15");
+        assert_eq!(h31, h30, "flown clamps at life=30");
+
+        // 337 Băng Tâm Tiên Tử (linear) + 382 Băng Tâm Tuyết Liên (stationary).
+        let m337 = new("mnew 201 77 337 20 1000 1000 32.00 0.00 1 0 16 0");
+        assert_eq!(m337.skill_id, 337);
+        assert_eq!(m337.position(5.0), Vec2::new(1160.0, 1000.0));
+        assert_eq!(
+            parse("mend 201 1512 1000 expire"),
+            Some(MissileOp::End { mid: 201, at: Vec2::new(1512.0, 1000.0), reason: EndReason::Expire })
+        );
+        let m382 = new("mnew 202 77 382 20 1160 1000 0.00 0.00 0 0 22 0");
+        assert_eq!(m382.skill_id, 382);
+        assert_eq!(m382.position(13.0), Vec2::new(1160.0, 1000.0));
+        assert_eq!(
+            parse("mend 202 1160 1000 expire"),
+            Some(MissileOp::End { mid: 202, at: Vec2::new(1160.0, 1000.0), reason: EndReason::Expire })
+        );
     }
 }
