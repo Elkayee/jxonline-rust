@@ -37,7 +37,8 @@ pub use prompt::{
 pub use scroll_list::{wheel_line_delta, ScrollListState};
 pub use tab_bar::{update_tab_bars, TabBarBtn, TabBarState, UiTabSelected};
 pub use window::{
-    spawn_shxt_window, sync_ui_windows, UiWindow, UiWindowCloseBtn, UiWindowClosed, UiWindowSpec,
+    centered_scaled_node, scaled_node, set_node_visible, shxt_panel_image, spawn_shxt_window,
+    sync_ui_windows, sync_window_node, UiWindow, UiWindowCloseBtn, UiWindowClosed, UiWindowSpec,
 };
 
 use bevy::prelude::*;

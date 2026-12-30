@@ -19,10 +19,16 @@ use crate::inv_ui::rgb;
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace};
 use crate::jx_features::{ShopCatalog, ShopEntryView, ShopState};
 use crate::p0_ui::P0State;
-use crate::ui_kit::{InputOutcome, KeyboardFocusOwner, NumberField, UiKeyboardFocus};
+use crate::ui_kit::{
+    scaled_node, shxt_panel_image, sync_window_node, InputOutcome, ItemIconCache,
+    KeyboardFocusOwner, NumberField, UiKeyboardFocus, UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
+
+pub const KTC_WINDOW_ID: &str = "ktc";
+pub const KTC_CART_WINDOW_ID: &str = "ktc_cart";
 
 type Rect4 = (f32, f32, f32, f32);
 type Rgb = (u8, u8, u8);
@@ -429,15 +435,8 @@ pub enum KtcText {
     Left,
 }
 
-fn node_at((l, t, w, h): Rect4) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(l * SCALE),
-        top: Val::Px(t * SCALE),
-        width: Val::Px(w * SCALE),
-        height: Val::Px(h * SCALE),
-        ..default()
-    }
+fn node_at(rect: Rect4) -> Node {
+    scaled_node(rect, SCALE)
 }
 
 fn text(content: &str, color: Rgb, align: Align) -> BitmapText {
@@ -464,8 +463,7 @@ impl Art<'_> {
 
     /// The window itself. Without its art it is a dark box.
     fn panel(&mut self, path: &str) -> ImageNode {
-        let art = self.frames(path).first().cloned();
-        art.map(ImageNode::new).unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96)))
+        shxt_panel_image(self.frames(path).first().cloned())
     }
 
     /// A picture in its own size.
@@ -502,6 +500,7 @@ pub fn spawn_ktc_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::KtcPanel, UiLayer::DOCK_LEFT),
+        UiWindow::new(KTC_WINDOW_ID, UiSurfaceKind::KtcPanel, UiLayer::DOCK_LEFT),
         KtcRoot,
     ));
     root.with_children(|w| {
@@ -532,6 +531,8 @@ pub fn spawn_ktc_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::KtcCart, UiLayer::DOCK_LEFT),
+        UiWindow::new(KTC_CART_WINDOW_ID, UiSurfaceKind::KtcCart, UiLayer::DOCK_LEFT)
+            .closable_by_esc(false),
         KtcCartRoot,
     ));
     cart.with_children(|w| {
@@ -561,6 +562,7 @@ pub fn update_ktc(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut kb: MessageReader<KeyboardInput>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     audio: Res<Audio>,
     net: Res<Net>,
     metrics: Res<UiLayoutMetrics>,
@@ -573,6 +575,16 @@ pub fn update_ktc(
     mut kb_focus: Option<ResMut<UiKeyboardFocus>>,
 ) {
     const KTC_COUNT_FOCUS: KeyboardFocusOwner = KeyboardFocusOwner::Custom("ktc_count");
+    if !f.in_game {
+        win_closed.clear();
+    } else {
+        for ev in win_closed.read() {
+            if ev.id == KTC_WINDOW_ID && shop.ktc_open() {
+                let _ = net.tx.send("shop_close".into());
+                shop.open = false;
+            }
+        }
+    }
     if !f.in_game || !shop.ktc_open() {
         kb.clear();
         p0.ktc = KtcState::default();
@@ -690,8 +702,8 @@ pub fn sync_ktc(
     mouse: Res<ButtonInput<MouseButton>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
-    mut roots: Query<(&mut Node, Has<KtcCartRoot>), (Or<(With<KtcRoot>, With<KtcCartRoot>)>, Without<KtcIcon>)>,
+    mut icon_cache: ResMut<ItemIconCache>,
+    mut roots: Query<(&mut UiWindow, &mut Node, Has<KtcCartRoot>), (Or<(With<KtcRoot>, With<KtcCartRoot>)>, Without<KtcIcon>)>,
     mut faces: Query<(&KtcItem, &mut ItemFace)>,
     mut icons: Query<(&KtcIcon, &mut Node, &mut ImageNode, &mut Visibility), Without<KtcBtnArt>>,
     mut btns: Query<(&KtcBtnArt, &mut ImageNode, &mut Visibility), Without<KtcIcon>>,
@@ -700,12 +712,9 @@ pub fn sync_ktc(
 ) {
     let state = &p0.ktc;
     let open = shop.ktc_open();
-    for (mut node, is_cart) in &mut roots {
+    for (mut win, mut node, is_cart) in &mut roots {
         let on = open && (!is_cart || state.cart_open);
-        let want = if on { Display::Flex } else { Display::None };
-        if node.display != want {
-            node.display = want;
-        }
+        sync_window_node(&mut win, &mut node, on);
     }
     if !open {
         return;
@@ -1003,6 +1012,7 @@ mod tests {
             world.init_resource::<MovedWindows>();
             world.init_resource::<ButtonInput<MouseButton>>();
             world.init_resource::<Messages<KeyboardInput>>();
+            world.init_resource::<Messages<UiWindowClosed>>();
             world.init_resource::<UiPointerState>();
             let mut schedule = Schedule::default();
             schedule.add_systems(update_ktc);
