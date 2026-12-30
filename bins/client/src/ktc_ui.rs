@@ -11,7 +11,7 @@ use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bag_layout::{btn_frame, BtnSpec, SCALE};
+use crate::bag_layout::{BtnSpec, SCALE};
 use crate::bitmap_font::{Align, BitmapText};
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
@@ -19,10 +19,16 @@ use crate::inv_ui::rgb;
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace};
 use crate::jx_features::{ShopCatalog, ShopEntryView, ShopState};
 use crate::p0_ui::P0State;
-use crate::ui_kit::{InputOutcome, KeyboardFocusOwner, NumberField, UiKeyboardFocus};
+use crate::ui_kit::{
+    scaled_node, shxt_panel_image, sync_window_node, InputOutcome, ItemIconCache,
+    KeyboardFocusOwner, NumberField, SprButtonFrames, UiKeyboardFocus, UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
+
+pub const KTC_WINDOW_ID: &str = "ktc";
+pub const KTC_CART_WINDOW_ID: &str = "ktc_cart";
 
 type Rect4 = (f32, f32, f32, f32);
 type Rgb = (u8, u8, u8);
@@ -398,10 +404,7 @@ pub struct KtcRoot;
 pub struct KtcCartRoot;
 
 #[derive(Component)]
-pub struct KtcBtnArt {
-    btn: KtcBtn,
-    frames: Vec<Handle<Image>>,
-}
+pub struct KtcBtnArt(KtcBtn);
 
 #[derive(Component)]
 pub struct KtcBtnLabel(KtcBtn);
@@ -429,65 +432,26 @@ pub enum KtcText {
     Left,
 }
 
-fn node_at((l, t, w, h): Rect4) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(l * SCALE),
-        top: Val::Px(t * SCALE),
-        width: Val::Px(w * SCALE),
-        height: Val::Px(h * SCALE),
-        ..default()
-    }
-}
-
 fn text(content: &str, color: Rgb, align: Align) -> BitmapText {
     BitmapText { align, ..BitmapText::label(content, FONT * SCALE, rgb(color)) }
 }
 
 fn line_at(rect: Rect4) -> Node {
-    Node { overflow: Overflow::clip_x(), ..node_at(rect) }
+    Node { overflow: Overflow::clip_x(), ..scaled_node(rect, SCALE) }
 }
 
-struct Art<'a> {
-    files: &'a Files,
-    images: &'a mut Assets<Image>,
-}
-
-impl Art<'_> {
-    fn frames(&mut self, path: &str) -> Vec<Handle<Image>> {
-        crate::ui::load_spr_frames(self.files, self.images, path)
-    }
-
-    fn picture(&mut self, path: &str, frame: usize) -> ImageNode {
-        self.frames(path).get(frame).cloned().map(ImageNode::new).unwrap_or_default()
-    }
-
-    /// The window itself. Without its art it is a dark box.
-    fn panel(&mut self, path: &str) -> ImageNode {
-        let art = self.frames(path).first().cloned();
-        art.map(ImageNode::new).unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96)))
-    }
-
-    /// A picture in its own size.
-    fn size(&self, path: &str) -> Option<(f32, f32)> {
-        self.files.spr(path).map(|s| (s.width as f32, s.height as f32))
-    }
-
-    fn spawn_btn(&mut self, w: &mut ChildSpawnerCommands, btn: KtcBtn) {
-        let (l, t, bw, bh) = btn.rect();
-        let (aw, ah) = self.size(btn.spec().path).unwrap_or((bw, bh));
-        let frames = self.frames(btn.spec().path);
-        let art = frames.first().cloned().map(ImageNode::new).unwrap_or_default();
-        w.spawn((node_at((l, t, aw, ah)), art, KtcBtnArt { btn, frames }));
-        let (label, colors) = btn.label();
-        let node = Node { align_items: AlignItems::Center, ..node_at(btn.rect()) };
-        w.spawn((node, text(label, colors[0], Align::Center), KtcBtnLabel(btn)));
-    }
+fn spawn_ktc_btn(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets<Image>, btn: KtcBtn) {
+    let spec = btn.spec();
+    let (l, t, bw, bh) = btn.rect();
+    let (aw, ah) = files.spr(spec.path).map_or((bw, bh), |s| (s.width as f32, s.height as f32));
+    let frames = SprButtonFrames::from_btn_spec(files, images, &spec);
+    SprButtonFrames::spawn_on(w, scaled_node((l, t, aw, ah), SCALE), frames, KtcBtnArt(btn));
+    let (label, colors) = btn.label();
+    w.spawn((Node { align_items: AlignItems::Center, ..scaled_node(btn.rect(), SCALE) }, text(label, colors[0], Align::Center), KtcBtnLabel(btn)));
 }
 
 fn spawn_item_box(w: &mut ChildSpawnerCommands, rect: Rect4, card: Option<usize>) {
-    let node = Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..node_at(rect) };
-    w.spawn((node, ItemFace::default(), KtcItem(card))).with_children(|c| {
+    w.spawn((crate::ui_kit::centered_scaled_node(rect, SCALE), ItemFace::default(), KtcItem(card))).with_children(|c| {
         spawn_item_back(c, 0.0);
         c.spawn((Node { flex_shrink: 0.0, ..default() }, ImageNode::default(), Visibility::Hidden, KtcIcon(card)));
         spawn_item_ring(c, 0.0);
@@ -495,23 +459,27 @@ fn spawn_item_box(w: &mut ChildSpawnerCommands, rect: Rect4, card: Option<usize>
 }
 
 pub fn spawn_ktc_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
-    let mut art = Art { files, images };
+    let spr_img = |images: &mut Assets<Image>, path: &str, frame: usize| {
+        crate::ui::load_spr_frame(files, images, path, frame).map(ImageNode::new).unwrap_or_default()
+    };
+    let main_art = shxt_panel_image(crate::ui::load_spr_frame(files, images, MAIN_IMG, 0));
     let mut root = commands.spawn((
-        Node { display: Display::None, ..node_at((0.0, 0.0, MAIN.2, MAIN.3)) },
-        art.panel(MAIN_IMG),
+        Node { display: Display::None, ..scaled_node((0.0, 0.0, MAIN.2, MAIN.3), SCALE) },
+        main_art,
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::KtcPanel, UiLayer::DOCK_LEFT),
+        UiWindow::new(KTC_WINDOW_ID, UiSurfaceKind::KtcPanel, UiLayer::DOCK_LEFT),
         KtcRoot,
     ));
     root.with_children(|w| {
         for (path, (l, t, aw, ah)) in ARROWS {
-            let (aw, ah) = art.size(path).unwrap_or((aw, ah));
-            w.spawn((node_at((l, t, aw, ah)), art.picture(path, ARROW_DISABLED)));
+            let (aw, ah) = files.spr(path).map_or((aw, ah), |s| (s.width as f32, s.height as f32));
+            w.spawn((scaled_node((l, t, aw, ah), SCALE), spr_img(images, path, ARROW_DISABLED)));
         }
         w.spawn((line_at(PAGE_TEXT), text("", LABEL_RGB, Align::Center), KtcText::Page));
         for i in 0..CARDS {
-            w.spawn((node_at(part_of_card(i, (0.0, 0.0, CARD_SIZE.0, CARD_SIZE.1))), art.picture(CARD_IMG, 0)));
+            w.spawn((scaled_node(part_of_card(i, (0.0, 0.0, CARD_SIZE.0, CARD_SIZE.1)), SCALE), spr_img(images, CARD_IMG, 0)));
             spawn_item_box(w, part_of_card(i, CARD_ITEM), Some(i));
             for (rect, color, align, tag) in [
                 (CARD_NAME, NAME_RGB, Align::Center, KtcText::Name(i)),
@@ -523,15 +491,18 @@ pub fn spawn_ktc_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
                 w.spawn((line_at(part_of_card(i, rect)), text("", color, align), tag));
             }
         }
-        KtcBtn::all().filter(|b| !b.in_cart()).for_each(|b| art.spawn_btn(w, b));
+        KtcBtn::all().filter(|b| !b.in_cart()).for_each(|b| spawn_ktc_btn(w, files, images, b));
     });
 
+    let cart_art = shxt_panel_image(crate::ui::load_spr_frame(files, images, CART_IMG, 0));
     let mut cart = commands.spawn((
-        Node { display: Display::None, ..node_at((0.0, 0.0, CART.2, CART.3)) },
-        art.panel(CART_IMG),
+        Node { display: Display::None, ..scaled_node((0.0, 0.0, CART.2, CART.3), SCALE) },
+        cart_art,
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::KtcCart, UiLayer::DOCK_LEFT),
+        UiWindow::new(KTC_CART_WINDOW_ID, UiSurfaceKind::KtcCart, UiLayer::DOCK_LEFT)
+            .closable_by_esc(false),
         KtcCartRoot,
     ));
     cart.with_children(|w| {
@@ -540,7 +511,7 @@ pub fn spawn_ktc_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
         for (rect, label) in CART_LABELS {
             w.spawn((line_at(rect), text(label, LABEL_RGB, Align::Left)));
         }
-        w.spawn((node_at(ROW), art.picture(ROW_IMG, 0)));
+        w.spawn((scaled_node(ROW, SCALE), spr_img(images, ROW_IMG, 0)));
         spawn_item_box(w, ROW_ITEM, None);
         for (rect, color, tag) in [
             (ROW_NAME, NAME_RGB, KtcText::RowName),
@@ -552,7 +523,7 @@ pub fn spawn_ktc_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
         ] {
             w.spawn((line_at(rect), BackgroundColor::default(), text("", color, Align::Center), tag));
         }
-        KtcBtn::CART.into_iter().for_each(|b| art.spawn_btn(w, b));
+        KtcBtn::CART.into_iter().for_each(|b| spawn_ktc_btn(w, files, images, b));
     });
 }
 
@@ -561,6 +532,7 @@ pub fn update_ktc(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut kb: MessageReader<KeyboardInput>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     audio: Res<Audio>,
     net: Res<Net>,
     metrics: Res<UiLayoutMetrics>,
@@ -573,6 +545,16 @@ pub fn update_ktc(
     mut kb_focus: Option<ResMut<UiKeyboardFocus>>,
 ) {
     const KTC_COUNT_FOCUS: KeyboardFocusOwner = KeyboardFocusOwner::Custom("ktc_count");
+    if !f.in_game {
+        win_closed.clear();
+    } else {
+        for ev in win_closed.read() {
+            if ev.id == KTC_WINDOW_ID && shop.ktc_open() {
+                let _ = net.tx.send("shop_close".into());
+                shop.open = false;
+            }
+        }
+    }
     if !f.in_game || !shop.ktc_open() {
         kb.clear();
         p0.ktc = KtcState::default();
@@ -690,22 +672,19 @@ pub fn sync_ktc(
     mouse: Res<ButtonInput<MouseButton>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
-    mut roots: Query<(&mut Node, Has<KtcCartRoot>), (Or<(With<KtcRoot>, With<KtcCartRoot>)>, Without<KtcIcon>)>,
+    mut icon_cache: ResMut<ItemIconCache>,
+    mut roots: Query<(&mut UiWindow, &mut Node, Has<KtcCartRoot>), (Or<(With<KtcRoot>, With<KtcCartRoot>)>, Without<KtcIcon>)>,
     mut faces: Query<(&KtcItem, &mut ItemFace)>,
     mut icons: Query<(&KtcIcon, &mut Node, &mut ImageNode, &mut Visibility), Without<KtcBtnArt>>,
-    mut btns: Query<(&KtcBtnArt, &mut ImageNode, &mut Visibility), Without<KtcIcon>>,
+    mut btns: Query<(&KtcBtnArt, &SprButtonFrames, &mut ImageNode, &mut Visibility), Without<KtcIcon>>,
     mut labels: Query<(&KtcBtnLabel, &mut BitmapText), Without<KtcText>>,
     mut texts: Query<(&KtcText, &mut BitmapText, Option<&mut BackgroundColor>)>,
 ) {
     let state = &p0.ktc;
     let open = shop.ktc_open();
-    for (mut node, is_cart) in &mut roots {
+    for (mut win, mut node, is_cart) in &mut roots {
         let on = open && (!is_cart || state.cart_open);
-        let want = if on { Display::Flex } else { Display::None };
-        if node.display != want {
-            node.display = want;
-        }
+        sync_window_node(&mut win, &mut node, on);
     }
     if !open {
         return;
@@ -740,18 +719,11 @@ pub fn sync_ktc(
         let down = held && hot && state.pressed == state.hot;
         (state.enabled(btn, &view, &stats), hot, down)
     };
-    for (art, mut img, mut vis) in &mut btns {
-        let spec = art.btn.spec();
-        let (enabled, hot, down) = look(art.btn);
-        let frame = match art.btn {
-            KtcBtn::Tab(i) if i == state.tab => spec.down,
-            _ => btn_frame(&spec, enabled, hot, down),
-        };
-        let empty_tab = matches!(art.btn, KtcBtn::Tab(_)) && !enabled;
-        vis.set_if_neq(if empty_tab { Visibility::Hidden } else { Visibility::Inherited });
-        if let Some(h) = art.frames.get(frame).or(art.frames.first()).filter(|h| img.image != **h) {
-            img.image = h.clone();
-        }
+    for (btn, frames, mut img, mut vis) in &mut btns {
+        let (enabled, hot, down) = look(btn.0);
+        let selected = matches!(btn.0, KtcBtn::Tab(i) if i == state.tab);
+        vis.set_if_neq(if matches!(btn.0, KtcBtn::Tab(_)) && !enabled { Visibility::Hidden } else { Visibility::Inherited });
+        frames.apply(&mut img, enabled, selected, hot, down);
     }
     for (label, mut t) in &mut labels {
         let mut want = t.clone();
@@ -1003,6 +975,7 @@ mod tests {
             world.init_resource::<MovedWindows>();
             world.init_resource::<ButtonInput<MouseButton>>();
             world.init_resource::<Messages<KeyboardInput>>();
+            world.init_resource::<Messages<UiWindowClosed>>();
             world.init_resource::<UiPointerState>();
             let mut schedule = Schedule::default();
             schedule.add_systems(update_ktc);

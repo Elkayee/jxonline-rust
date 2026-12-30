@@ -788,7 +788,7 @@ pub(crate) fn spawn_ini_text(
     });
 }
 
-/// `[ItemBox]` of the bag and the chest, which have the same place and size.
+/// `[ItemBox]` of the bag (`UiItem.ini`), delegating to [`crate::ui_kit::spawn_item_grid_nodes`].
 pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
     w: &mut ChildSpawnerCommands,
     cell: impl Fn(u8, u8) -> C,
@@ -797,26 +797,6 @@ pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
     count: impl Fn(usize) -> N,
 ) {
     crate::ui_kit::spawn_item_grid_nodes(w, crate::ui_kit::ItemGridSpec::shxt_bag(), cell, tile, icon, count);
-}
-
-/// A box of `cols` x `rows` cells at an ini place. Delegates to [`crate::ui_kit::spawn_item_grid_nodes`].
-pub(crate) fn spawn_item_grid_at<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
-    w: &mut ChildSpawnerCommands,
-    origin: (f32, f32),
-    (cols, rows): (usize, usize),
-    cell: impl Fn(u8, u8) -> C,
-    tile: impl Fn(usize) -> T,
-    icon: impl Fn(usize) -> I,
-    count: impl Fn(usize) -> N,
-) {
-    crate::ui_kit::spawn_item_grid_nodes(
-        w,
-        crate::ui_kit::ItemGridSpec::shxt_grid(origin, cols, rows),
-        cell,
-        tile,
-        icon,
-        count,
-    );
 }
 
 /// Puts the tile of `it` on its cells of a grid of `cols` x `rows`. Returns its `(x, y, w, h)` in cells.

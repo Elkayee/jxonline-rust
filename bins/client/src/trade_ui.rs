@@ -8,24 +8,29 @@ use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bag_layout::{btn_frame, money_text, tab_colors, BtnSpec, CELL, SCALE, TAB_COUNT, TAB_FONT, TAB_TEXT_RGB};
+use crate::bag_layout::{money_text, tab_colors, BtnSpec, CELL, SCALE, TAB_COUNT, TAB_FONT, TAB_TEXT_RGB};
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
 use crate::inv_ui::{
-    item_grid_pos, place_item_tile, rgb, spawn_ini_text, spawn_item_grid_at, stack_text, sync_item_icon, ClientItem,
-    HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W,
+    item_grid_pos, rgb, spawn_ini_text, stack_text, ClientItem, HeldItem, HeldOrigin,
+    InventoryState, BAG_GRID_H, BAG_GRID_W,
 };
 use crate::item_face::{item_back, item_glow, ItemFace};
 use crate::item_hover::DropPreview;
 use crate::module::{add_lines, ClientSet, EnterGame, ModuleLines, ServerLine};
 use crate::p0_ui::{P0State, SplitPrompt};
-use crate::ui_kit::{InputOutcome, KeyboardFocusOwner, NumberField, UiKeyboardFocus};
+use crate::ui_kit::{
+    place_grid_item_tile, scaled_node, set_node_visible, shxt_panel_image, spawn_item_grid_nodes,
+    sync_grid_item_icon, sync_window_node, InputOutcome, ItemGridSpec, ItemIconCache,
+    KeyboardFocusOwner, NumberField, SprButtonFrames, UiKeyboardFocus, UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
 
 pub const ID: &str = "trade";
+pub const TRADE_WINDOW_ID: &str = "trade";
 
 const LINES: [&str; 9] = [
     "trade_request",
@@ -422,21 +427,7 @@ pub enum TradeText {
 pub struct TradeTab(u8);
 
 #[derive(Component)]
-pub struct TradeBtnArt {
-    btn: TradeBtn,
-    frames: Vec<Handle<Image>>,
-}
-
-fn node_at((l, t, w, h): Rect4) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(l * SCALE),
-        top: Val::Px(t * SCALE),
-        width: Val::Px(w * SCALE),
-        height: Val::Px(h * SCALE),
-        ..default()
-    }
-}
+pub struct TradeBtnArt(TradeBtn);
 
 /// The art has "Chờ xác nhận" painted in the bar of `[InfoText]`. The window writes there itself,
 /// so the bar gets its own colour back.
@@ -461,11 +452,12 @@ fn spawn_trade_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Im
         clear_info_bar(&mut image);
     }
     let mut root = commands.spawn((
-        Node { display: Display::None, ..node_at((0.0, 0.0, MAIN.2, MAIN.3)) },
-        art.map(ImageNode::new).unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
+        Node { display: Display::None, ..scaled_node((0.0, 0.0, MAIN.2, MAIN.3), SCALE) },
+        shxt_panel_image(art),
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::TradePanel, UiLayer::DOCK_LEFT),
+        UiWindow::new(TRADE_WINDOW_ID, UiSurfaceKind::TradePanel, UiLayer::DOCK_LEFT),
         TradeRoot,
     ));
     root.with_children(|w| {
@@ -474,17 +466,17 @@ fn spawn_trade_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Im
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(Val::Px(1.0)),
-                ..node_at(tab_rect(i))
+                ..scaled_node(tab_rect(i), SCALE)
             };
             w.spawn((node, BackgroundColor::default(), BorderColor::default(), TradeTab(i))).with_children(|t| {
                 t.spawn(BitmapText::label((i + 1).to_string(), TAB_FONT * SCALE, rgb(TAB_TEXT_RGB)));
             });
         }
         for grid in Grid::ALL {
-            spawn_item_grid_at(
+            let (cols, rows) = grid.cells();
+            spawn_item_grid_nodes(
                 w,
-                grid.corner(),
-                grid.cells(),
+                ItemGridSpec::shxt_grid(grid.corner(), cols, rows),
                 |x, y| TradeCell(grid, x, y),
                 |k| TradeTile(grid, k),
                 |k| TradeIcon(grid, k),
@@ -501,9 +493,8 @@ fn spawn_trade_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Im
             spawn_ini_text(w, rect, TEXT_FONT, TEXT_RGB, "", tag);
         }
         for btn in TradeBtn::ALL {
-            let frames = crate::ui::load_spr_frames(files, images, btn.spec().path);
-            let art = frames.first().cloned().map(ImageNode::new).unwrap_or_default();
-            w.spawn((node_at(btn.rect()), art, TradeBtnArt { btn, frames }));
+            let frames = SprButtonFrames::from_btn_spec(files, images, &btn.spec());
+            SprButtonFrames::spawn_on(w, scaled_node(btn.rect(), SCALE), frames, TradeBtnArt(btn));
         }
     });
 }
@@ -515,6 +506,7 @@ pub fn update_trade(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut kb: MessageReader<KeyboardInput>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     audio: Res<Audio>,
     net: Res<Net>,
     metrics: Res<UiLayoutMetrics>,
@@ -531,6 +523,15 @@ pub fn update_trade(
     state.key_used = false;
     if !f.in_game {
         state.close();
+        win_closed.clear();
+    } else {
+        for ev in win_closed.read() {
+            if ev.id == TRADE_WINDOW_ID && state.open {
+                let _ = net.tx.send("trade_cancel".into());
+                state.close();
+                inv.held = None;
+            }
+        }
     }
     if !state.open {
         if let Some(focus) = &mut kb_focus {
@@ -673,13 +674,6 @@ pub fn update_trade(
     }
 }
 
-fn show(node: &mut Mut<Node>, on: bool) {
-    let want = if on { Display::Flex } else { Display::None };
-    if node.display != want {
-        node.display = want;
-    }
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_trade(
     p0: Res<P0State>,
@@ -688,20 +682,20 @@ pub fn sync_trade(
     mouse: Res<ButtonInput<MouseButton>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
+    mut icon_cache: ResMut<ItemIconCache>,
     mut nodes: ParamSet<(
-        Query<&mut Node, With<TradeRoot>>,
+        Query<(&mut UiWindow, &mut Node), With<TradeRoot>>,
         Query<(&TradeTile, &mut Node, &mut ItemFace)>,
         Query<(&TradeIcon, &mut Node, &mut ImageNode, &mut Visibility)>,
-        Query<(&TradeBtnArt, &mut ImageNode)>,
+        Query<(&TradeBtnArt, &SprButtonFrames, &mut ImageNode)>,
     )>,
     mut cells: Query<(&TradeCell, &mut BackgroundColor), Without<TradeTab>>,
     mut tabs: Query<(&TradeTab, &mut BackgroundColor, &mut BorderColor), Without<TradeCell>>,
     mut texts: Query<(&TradeText, &mut BitmapText)>,
 ) {
     let state = &p0.trade;
-    for mut node in &mut nodes.p0() {
-        show(&mut node, state.open);
+    for (mut win, mut node) in &mut nodes.p0() {
+        sync_window_node(&mut win, &mut node, state.open);
     }
     if !state.open {
         return;
@@ -728,31 +722,24 @@ pub fn sync_trade(
         // The carried item is on the mouse, not in its cells.
         let free = |it: &ClientItem| inv.held.is_none_or(|h| h.uid != it.uid);
         let Some((i, it)) = item(tile.0, tile.1).filter(|(_, it)| free(it)) else {
-            show(&mut node, false);
+            set_node_visible(&mut node, false);
             continue;
         };
-        let on = place_item_tile(&mut node, it, i, tile.0.cells());
+        let (cols, rows) = tile.0.cells();
+        let spec = ItemGridSpec::shxt_grid(tile.0.corner(), cols, rows);
+        let on = place_grid_item_tile(&mut node, it, i, &spec);
         let back = over(tile.0, on).unwrap_or_else(|| item_back(it, &stats, hovered == Some(it.uid)));
         face.set_if_neq(ItemFace { back, glow: item_glow(it) });
     }
     for (icon, mut node, mut img, mut vis) in &mut nodes.p2() {
         let it = item(icon.0, icon.1).map(|(_, it)| it);
-        sync_item_icon(it, &files, &mut images, &mut icon_cache, &mut node, &mut img, &mut vis);
+        sync_grid_item_icon(it, &files, &mut images, &mut icon_cache, SCALE, &mut node, &mut img, &mut vis);
     }
     let pressed = mouse.pressed(MouseButton::Left);
-    for (art, mut img) in &mut nodes.p3() {
-        let spec = art.btn.spec();
-        let checked = match art.btn {
-            TradeBtn::Lock => state.mine.locked,
-            TradeBtn::Confirm => state.mine.confirmed,
-            _ => false,
-        };
-        let hot = state.hot == Some(Hot::Btn(art.btn));
-        let frame = if checked { spec.down } else { btn_frame(&spec, state.enabled(art.btn), hot, pressed) };
-        // The money buttons have one frame.
-        if let Some(h) = art.frames.get(frame).or(art.frames.first()).filter(|h| img.image != **h) {
-            img.image = h.clone();
-        }
+    for (btn, frames, mut img) in &mut nodes.p3() {
+        let checked = matches!((btn.0, state.mine.locked, state.mine.confirmed), (TradeBtn::Lock, true, _) | (TradeBtn::Confirm, _, true));
+        let hot = state.hot == Some(Hot::Btn(btn.0));
+        frames.apply(&mut img, state.enabled(btn.0), checked, hot, hot && pressed);
     }
 
     let my_cash = state
@@ -923,6 +910,7 @@ mod tests {
             world.init_resource::<ButtonInput<KeyCode>>();
             world.init_resource::<ButtonInput<MouseButton>>();
             world.init_resource::<Messages<KeyboardInput>>();
+            world.init_resource::<Messages<UiWindowClosed>>();
             world.insert_resource(UiPointerState { top_surface: Some(UiSurfaceKind::TradePanel), ..Default::default() });
             let mut schedule = Schedule::default();
             schedule.add_systems(update_trade);
