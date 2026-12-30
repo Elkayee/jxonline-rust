@@ -125,8 +125,9 @@ pub(super) fn try_use_town_portal(
 }
 
 /// Shared execution path for usable `magicscript` (`genre == 6`) items from `useitem` and `usepotion`.
-/// Mirrors `KItemList::EatMecidine` (`0x0807c190`): runs Lua `"main"`, consumes 1 unit unless the
-/// script returns `1`, stands up if sitting, syncs `stat`/`inv`, and closes trade on map change.
+/// Mirrors `KItemList::EatMecidine` (`0x0807c190`): runs Lua `"main"` with `nItemIdx` (`uid`),
+/// consumes 1 unit unless the script returns `1`, stands up if sitting, syncs `stat`/`inv`,
+/// and closes trade on map change.
 fn execute_magic_script_item(
     world: &World,
     name: &str,
@@ -134,7 +135,7 @@ fn execute_magic_script_item(
     script: String,
     ok_line: &str,
 ) -> Result<String, String> {
-    let (outcome, snap) = match run_role_script(world, name, &script, "main") {
+    let (outcome, snap) = match run_role_script_arg(world, name, &script, "main", uid as i64) {
         Ok(r) => r,
         Err(e) => return Err(format!("fail lua {}\n", clean_line(&e))),
     };
@@ -145,18 +146,23 @@ fn execute_magic_script_item(
         .map(|&(sid, lv, frames, _, _)| (sid as u16, lv, frames))
         .collect();
     let cast_skills = outcome.cast_skills.clone();
-    let (out, other_deliveries, cast_origin) = {
+    let (out, other_deliveries, cast_origin, clear_aggro) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
             return Err("fail enter first\n".to_string());
         };
         let prev_world = role.world;
         let prev_fight = role.stats.fight_state;
+        let warped = outcome.warped.is_some();
         role.world = snap.world;
         role.x = snap.x;
         role.y = snap.y;
         role.stats = snap.stats;
+        if warped {
+            role.last_trap_id = 0;
+        }
         let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        let clear_aggro = warped && (prev_world != role.world || role.stats.fight_state == 0);
         // JX convention: item script returning `1` keeps the item; `0` or nil consumes 1 unit.
         let mut consumed = false;
         if outcome.return_int != Some(1) {
@@ -215,8 +221,16 @@ fn execute_magic_script_item(
         }
         let other_deliveries =
             apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
-        (out, other_deliveries, cast_origin)
+        (out, other_deliveries, cast_origin, clear_aggro)
     };
+    if clear_aggro {
+        let mut npcs = world.npcs.lock().expect("npcs");
+        for npc in npcs.iter_mut() {
+            if npc.aggro.as_deref() == Some(name) {
+                npc.aggro = None;
+            }
+        }
+    }
     deliver_other_script_players(world, other_deliveries);
     if !cast_skills.is_empty() {
         let (cw, cx, cy) = cast_origin;
@@ -7617,7 +7631,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             format!("{status_flags}:{list}")
                         };
                         out.push_str(&format!(
-                            "npc {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                            "npc {} {} {} {} {} {} {} {} {} {} {} s{} {}\n",
                             npc.id,
                             npc.x,
                             npc.y,
@@ -7629,6 +7643,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             npc.hp_max,
                             npc.state.protocol_name(),
                             status_field,
+                            npc.series.min(4),
                             npc.name.replace(' ', "_")
                         ));
                         n += 1;
@@ -7774,7 +7789,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             format!("{}ok inv\n", role.stats.inv_lines())
         }
-        "team_invite" | "team_reply" | "team_open" | "team_close" | "team_apply" | "team_reply_apply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
+        "team_create" | "team_invite" | "team_reply" | "team_open" | "team_close" | "team_apply" | "team_reply_apply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
         | "team_nearby" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();

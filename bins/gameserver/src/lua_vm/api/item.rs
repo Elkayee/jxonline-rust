@@ -709,6 +709,144 @@ lua_cb!(cb_get_item_stack_count, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_get_item_param, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemParamLevel` (`0x08117530`, registered as `GetItemParam`):
+    // requires >= 2 args (`nItemIdx`, 1-based `nParam` in `1..=6`); returns
+    // `Item[nIdx].m_GeneratorParam.nGeneratorLevel[nParam - 1]` (`+0x1e4 + (nParam - 1)*4`),
+    // or `0` on missing args / invalid index / out-of-range param.
+    if (lib.gettop)(l) < 2 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    if idx <= 0 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let param = (lib.tointegerx)(l, 2, ptr::null_mut());
+    if !(1..=6).contains(&param) {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let uid = idx as u32;
+    let val = ctx
+        .cur_player(l)
+        .and_then(|p| {
+            p.stats
+                .bag
+                .iter()
+                .chain(p.stats.equipped.iter().flatten())
+                .chain(p.stats.store_box.iter())
+                .find(|it| it.uid == uid)
+                .map(|it| it.ma_levels[(param - 1) as usize] as i64)
+        })
+        .unwrap_or(0);
+    (lib.pushinteger)(l, val);
+    1
+});
+
+lua_cb!(cb_get_item_name, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemName` (`0x08118260`, registered as `GetItemName`):
+    // requires >= 1 arg (`nItemIdx`); pushes `Item[nIdx].m_CommonAttrib.szItemName` (`+0x2c`),
+    // or `nil` when missing / invalid index / not found.
+    if (lib.gettop)(l) < 1 {
+        (lib.pushnil)(l);
+        return 1;
+    }
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    if idx <= 0 {
+        (lib.pushnil)(l);
+        return 1;
+    }
+    let uid = idx as u32;
+    let name = ctx.cur_player(l).and_then(|p| {
+        p.stats
+            .bag
+            .iter()
+            .chain(p.stats.equipped.iter().flatten())
+            .chain(p.stats.store_box.iter())
+            .find(|it| it.uid == uid)
+            .map(|it| it.name.clone())
+    });
+    if let Some(name) = name {
+        push_str(lib, l, &name);
+    } else {
+        (lib.pushnil)(l);
+    }
+    1
+});
+
+lua_cb!(cb_set_spec_item_param, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaSetSpecItemParam` (`0x08137830`, registered as `SetSpecItemParam`):
+    // requires >= 3 args (`nItemIdx`, 1-based `nParam` in `1..=6`, `nVal`).
+    // Refuses equipment (`m_CommonAttrib.nItemGenre == 0`, checked at `0x081378d3`).
+    // Writes `Item[nIdx].m_GeneratorParam.nGeneratorLevel[nParam - 1]` and returns `1`,
+    // or returns `0` on failure.
+    if (lib.gettop)(l) < 3 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    if idx <= 0 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let param = (lib.tointegerx)(l, 2, ptr::null_mut());
+    let val = (lib.tointegerx)(l, 3, ptr::null_mut());
+    if !(1..=6).contains(&param) {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let uid = idx as u32;
+    let ok = ctx
+        .cur_slot_mut(l)
+        .and_then(|slot| {
+            slot.view
+                .stats
+                .bag
+                .iter_mut()
+                .chain(slot.view.stats.equipped.iter_mut().flatten())
+                .chain(slot.view.stats.store_box.iter_mut())
+                .find(|it| it.uid == uid)
+        })
+        .is_some_and(|it| {
+            if it.genre == crate::item::ITEM_GENRE_EQUIP {
+                return false;
+            }
+            it.ma_levels[(param - 1) as usize] =
+                val.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+            true
+        });
+    (lib.pushinteger)(l, i64::from(ok));
+    1
+});
+
+lua_cb!(cb_sync_item, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaSyncItem` (`0x08127060`, registered as `SyncItem`):
+    // calls `KItemList::SyncItem(nGameItemIdx)` (`0x080786c0`) if `nPlayerIdx > 0 && nItemIdx > 0`
+    // and the item is owned by the player (`FindSame != 0`). Returns 0 values.
+    if (lib.gettop)(l) < 1 {
+        return 0;
+    }
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    if idx > 0 {
+        let uid = idx as u32;
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            let owned = slot
+                .view
+                .stats
+                .bag
+                .iter()
+                .chain(slot.view.stats.equipped.iter().flatten())
+                .any(|it| it.uid == uid);
+            if owned {
+                slot.outcome.bag_changed = true;
+            }
+        }
+    }
+    0
+});
+
 lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {
     // Verified `jx_linux_y::LuaRemoveItemByIndex` (`0x081270e0`): calls
     // `KItemList::Remove(int)` (`0x0807af60`) and `KItemSet::Remove(idx, player, 0x0d, 1)`
