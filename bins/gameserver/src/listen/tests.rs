@@ -635,6 +635,8 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
         last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -734,6 +736,8 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
         last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -7771,4 +7775,79 @@ fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
     assert!(out.contains(&format!("equip_view_begin {bot_id} Bot_WD ")), "simbot must be viewable: {out}");
     assert!(out.contains(" 10 -\n"), "pk > 10 must clamp to 10, out={out}");
     assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn trade_open_close_banner_auto_closes_team_and_syncs_nearby_621() {
+    let Some(world) = world_with_role("alice") else { return };
+    add_role(&world, "bob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bob = accounts.get_mut("bob").unwrap().role.as_mut().unwrap();
+        bob.world = 53;
+        bob.x = ax + 32;
+        bob.y = ay;
+    }
+    let alice_id = crate::team::fnv1a("alice");
+    let bob_id = crate::team::fnv1a("bob");
+    let mut alice_acct = Some("alice".to_string());
+    let mut bob_acct = Some("bob".to_string());
+
+    // Alice creates an open recruiting party first (menu_state = 1)
+    let _ = command(&format!("team_invite {bob_id}"), &mut alice_acct, 1, &world);
+    let out = command("team_open", &mut alice_acct, 1, &world);
+    assert!(out.contains("ok team_open"), "{out}");
+    assert!(world.teams.lock().unwrap().is_leader_open("alice"));
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().pending_events.clear();
+
+    // Alice turns on trade_open with banner -> auto-closes team recruitment and broadcasts state 2
+    let out = command("trade_open Ban do HKMP gia tot", &mut alice_acct, 1, &world);
+    assert!(out.contains("team_open_state 0"), "must close team open flag: {out}");
+    let expected_open = format!("menu_state {alice_id} 2 Ban do HKMP gia tot");
+    assert!(out.contains(&expected_open), "self must get menu_state 2: {out}");
+    assert!(out.contains("ok trade_open"), "{out}");
+    assert!(!world.teams.lock().unwrap().is_leader_open("alice"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let alice_role = accounts.get("alice").unwrap().role.as_ref().unwrap();
+        assert_eq!(alice_role.menu_state, crate::menu_state::MENU_STATE_TRADE_OPEN);
+        assert_eq!(alice_role.trade_banner, "Ban do HKMP gia tot");
+        let bob_ev = std::mem::take(&mut accounts.get_mut("bob").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev.last().map(String::as_str), Some(expected_open.as_str()), "bob_ev={bob_ev:?}");
+    }
+
+    // Nearby `npcs` poll for Bob includes Alice's `menu_state <id> 2 <banner>`
+    let npcs_out = command("npcs", &mut bob_acct, 2, &world);
+    assert!(npcs_out.contains(&format!("{expected_open}\n")), "npcs must include trade banner: {npcs_out}");
+
+    // Active trade session sets state 3 and blocks trade_open & trade_close_flag
+    let _ = command(&format!("trade {bob_id}"), &mut alice_acct, 1, &world);
+    let _ = command("trade_accept", &mut bob_acct, 2, &world);
+    assert_eq!(
+        world.accounts.lock().unwrap().get("alice").unwrap().role.as_ref().unwrap().menu_state,
+        crate::menu_state::MENU_STATE_TRADING
+    );
+    let rej_open = command("trade_open X", &mut alice_acct, 1, &world);
+    assert!(rej_open.contains("fail trade_open"), "{rej_open}");
+    let rej_close = command("trade_close_flag", &mut alice_acct, 1, &world);
+    assert!(rej_close.contains("fail trade_close_flag"), "{rej_close}");
+
+    // Cancelling trade restores state 0; then trade_open -> trade_close_flag broadcasts 0
+    let _ = command("trade_cancel", &mut alice_acct, 1, &world);
+    assert_eq!(
+        world.accounts.lock().unwrap().get("alice").unwrap().role.as_ref().unwrap().menu_state,
+        crate::menu_state::MENU_STATE_NORMAL
+    );
+    let _ = command("trade_open Mua bi kip", &mut alice_acct, 1, &world);
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().pending_events.clear();
+    let out = command("trade_close_flag", &mut alice_acct, 1, &world);
+    let expected_close = format!("menu_state {alice_id} 0");
+    assert!(out.contains(&expected_close) && out.contains("ok trade_close_flag"), "{out}");
+    let bob_ev = world.accounts.lock().unwrap().get("bob").unwrap().role.as_ref().unwrap().pending_events.clone();
+    assert!(bob_ev.contains(&expected_close), "bob must receive menu_state 0: {bob_ev:?}");
 }

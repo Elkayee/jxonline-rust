@@ -136,6 +136,10 @@ pub fn apply(people: &mut People, teams: &mut TeamManager, tables: &PlayerTables
                 people.send(&acct, "team_none".to_string());
             }
             Effect::MenuState(acct, state) => {
+                if let Some(r) = people.role_mut(&acct) {
+                    r.menu_state = state;
+                    r.trade_banner.clear();
+                }
                 let line = format!("menu_state {} {state}", fnv1a(&acct));
                 let world_id = people.role(&acct).map(|r| r.world);
                 let recipients: Vec<String> = people
@@ -552,6 +556,8 @@ mod glue_tests {
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
         last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,

@@ -95,6 +95,7 @@ pub enum UiSurfaceKind {
     NearbyPanel,
     RankPanel,
     ViewEquipPanel,
+    TradeBannerPrompt,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -628,6 +629,7 @@ pub struct EscapeParams<'w> {
     tong: ResMut<'w, crate::tong_ui::TongState>,
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
     view_equip: Option<ResMut<'w, crate::view_equip_ui::ViewEquipState>>,
+    menu_states: Option<ResMut<'w, crate::menu_state_ui::MenuStates>>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -712,6 +714,13 @@ pub fn handle_escape_key(
         return;
     }
     if p.tong.prompt.take().is_some() { return; }
+    if let Some(ms) = &mut p.menu_states {
+        if ms.banner_prompt_open {
+            ms.cancel_trade_banner();
+            p.audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+    }
     if p.esc.open {
         p.esc.open = false;
         p.audio.play_ui(UiSound::WndOpenClose);
@@ -1003,6 +1012,7 @@ mod tests {
         world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
         world.init_resource::<crate::view_equip_ui::ViewEquipState>();
+        world.init_resource::<crate::menu_state_ui::MenuStates>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
         (world, schedule, sent)
@@ -1223,6 +1233,20 @@ mod tests {
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<P0State>().auto.settings_open);
         assert!(!world.resource::<P0State>().datau.open);
+    }
+
+    #[test]
+    fn esc_cancels_trade_banner_prompt_without_opening_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        {
+            let mut ms = world.resource_mut::<crate::menu_state_ui::MenuStates>();
+            ms.banner_prompt_open = true;
+            ms.banner_draft = "Ban kiem".into();
+        }
+        press_esc(&mut world, &mut schedule);
+        let ms = world.resource::<crate::menu_state_ui::MenuStates>();
+        assert!(!ms.banner_prompt_open && ms.banner_draft.is_empty());
+        assert!(!menu_open(&world));
     }
 
     #[test]

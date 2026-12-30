@@ -91,6 +91,10 @@ pub(crate) struct Role {
     pub last_chat_tick: Option<u64>,
     /// Last frame (18 FPS) `viewequip` succeeded (`KPlayer::m_nViewEquipTime`, cooldown > 29 frames).
     pub last_view_equip_frame: Option<u64>,
+    /// `KPlayerMenuState::m_nState` (0=normal, 1=team open, 2=trade open, 3=trading).
+    pub menu_state: u8,
+    /// Trade-open banner text shown overhead (`<= 255` bytes).
+    pub trade_banner: String,
     /// Bitmask of muted chat channels (`KPlayerChat::SetTakeChannel` `0x081de750`).
     /// Bit 0=near, 1=world, 2=team, 3=faction, 4=whisper, 5=tong. `system` is never mutable.
     pub muted_channels: u32,
@@ -904,6 +908,8 @@ impl Role {
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
             last_view_equip_frame: None,
+            menu_state: 0,
+            trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,

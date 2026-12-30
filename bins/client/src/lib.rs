@@ -1004,7 +1004,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui, view_equip_ui::update_view_equip_ui).chain(),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui, view_equip_ui::update_view_equip_ui, menu_state_ui::update_trade_banner_prompt).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         esc_menu::update_esc_menu,
@@ -1055,6 +1055,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
             menu_state_ui::sync_menu_state_overhead,
+            menu_state_ui::sync_trade_banner_prompt,
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
             view_equip_ui::sync_view_equip_ui,
@@ -2401,6 +2402,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
     commands.insert_resource(icons);
+    menu_state_ui::spawn_trade_banner_prompt(&mut commands);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
@@ -2870,6 +2872,7 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "say"]
                 | ["ok", "viewequip"]
                 | ["ok", "team_open" | "team_close" | "team_apply" | "team_reply_apply"]
+                | ["ok", "trade_open" | "trade_close_flag"]
                 | ["ok", "chat_filter", ..]
                 | [
                     "ok",

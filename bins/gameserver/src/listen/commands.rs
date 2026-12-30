@@ -3247,6 +3247,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
             last_view_equip_frame: None,
+            menu_state: 0,
+            trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -7084,8 +7086,20 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     ar_gold,
                     wp_gold
                 ));
-                if teams.is_leader_open(acct_name) {
-                    out.push_str(&format!("menu_state {hash} 1\n"));
+                let eff_menu_state = if other.menu_state != 0 {
+                    other.menu_state
+                } else if teams.is_leader_open(acct_name) {
+                    crate::menu_state::MENU_STATE_TEAM_OPEN
+                } else {
+                    crate::menu_state::MENU_STATE_NORMAL
+                };
+                if eff_menu_state != crate::menu_state::MENU_STATE_NORMAL {
+                    out.push_str(&crate::menu_state::format_menu_state_line(
+                        hash,
+                        eff_menu_state,
+                        &other.trade_banner,
+                    ));
+                    out.push('\n');
                 }
             }
             drop(teams);
@@ -8138,6 +8152,98 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.muted_channels |= bit;
             }
             format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
+        }
+        "trade_open" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_banner = parts.collect::<Vec<_>>().join(" ");
+            let is_trading = world.modules.is_busy(&name);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((mut cur_state, mut next_banner, my_world, my_x, my_y)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.menu_state, r.trade_banner.clone(), r.world, r.x, r.y))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            if cur_state == crate::menu_state::MENU_STATE_NORMAL {
+                let teams = world.teams.lock().expect("teams");
+                if teams.is_leader_open(&name) {
+                    cur_state = crate::menu_state::MENU_STATE_TEAM_OPEN;
+                }
+            }
+            let close_team = match crate::menu_state::apply_trade_open(
+                &mut cur_state,
+                &mut next_banner,
+                &raw_banner,
+                is_trading,
+                false,
+            ) {
+                Ok(c) => c,
+                Err(msg) => return format!("msg {msg}\nfail trade_open\n"),
+            };
+            // Close open team recruitment BEFORE setting state 2 so `Effect::MenuState(0)`
+            // never clobbers `role.menu_state = 2` or arrives after `menu_state <id> 2`.
+            let mut prefix = String::new();
+            if close_team {
+                let mut teams = world.teams.lock().expect("teams");
+                let fx = teams.close_open_if_leader(&name);
+                let mut people = crate::team::People::new(&mut accounts);
+                crate::team::apply(&mut people, &mut teams, &world.player_tables, fx);
+                if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                    for ev in me.pending_events.drain(..) {
+                        prefix.push_str(&ev);
+                        prefix.push('\n');
+                    }
+                }
+            }
+            if let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                role.menu_state = cur_state;
+                role.trade_banner = next_banner.clone();
+            }
+            let line = crate::menu_state::format_menu_state_line(crate::team::fnv1a(&name), cur_state, &next_banner);
+            for (acct_name, acct) in accounts.iter_mut() {
+                if acct_name == &name {
+                    continue;
+                }
+                if let Some(other) = acct.role.as_mut() {
+                    if other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y) {
+                        other.pending_events.push(line.clone());
+                    }
+                }
+            }
+            format!("{prefix}{line}\nok trade_open\n")
+        }
+        "trade_close_flag" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let is_trading = world.modules.is_busy(&name);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if let Err(msg) = crate::menu_state::apply_trade_close(
+                &mut role.menu_state,
+                &mut role.trade_banner,
+                is_trading,
+            ) {
+                return format!("msg {msg}\nfail trade_close_flag\n");
+            }
+            let (my_world, my_x, my_y) = (role.world, role.x, role.y);
+            let line = crate::menu_state::format_menu_state_line(crate::team::fnv1a(&name), 0, "");
+            for (acct_name, acct) in accounts.iter_mut() {
+                if acct_name == &name {
+                    continue;
+                }
+                if let Some(other) = acct.role.as_mut() {
+                    if other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y) {
+                        other.pending_events.push(line.clone());
+                    }
+                }
+            }
+            format!("{line}\nok trade_close_flag\n")
         }
         "viewequip" => {
             const VIEW_EQUIP_COOLDOWN_FRAMES: u64 = 29; // `m_nLoopRate - m_nViewEquipTime > 0x1d`
