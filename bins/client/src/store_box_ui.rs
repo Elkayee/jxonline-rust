@@ -1,19 +1,18 @@
 //! Chest window ("Rương chứa đồ", `KUiStoreBox`) and the "Số tiền" box (`KUiGetMoney`).
 //! Both are spawned once, hidden, and follow [`P0State`] every frame.
 
-use std::collections::HashMap;
-
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::keyboard::KeyboardInput;
+#[cfg(test)]
+use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bag_layout::{self, btn_frame, money_text, SCALE};
+use crate::bag_layout::{self, money_text, SCALE};
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
 use crate::inv_ui::{
-    page_items, place_item_tile, rgb, spawn_ini_text, spawn_item_grid, stack_text,
-    sync_item_icon, HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W, BAG_TABS,
+    page_items, rgb, spawn_ini_text, stack_text, HeldItem, HeldOrigin, InventoryState, BAG_TABS,
 };
 use crate::item_face::{item_back, item_glow, ItemFace};
 use crate::item_hover::{
@@ -21,14 +20,21 @@ use crate::item_hover::{
 };
 use crate::p0_ui::{P0State, SplitPrompt};
 use crate::store_box_layout::{
-    turn_page, BoxBtn, MoneyMove, Rect4, BOX_H, BOX_IMG, BOX_W, INPUT_BORDER_RGB, INPUT_FONT, INPUT_RECT,
+    turn_page, BoxBtn, MoneyMove, MoneyPrompt, Rect4, BOX_H, BOX_IMG, BOX_W, INPUT_BORDER_RGB, INPUT_FONT, INPUT_RECT,
     INPUT_RGB, MONEY_H, MONEY_IMG, MONEY_RECT, MONEY_W, PAGE_COUNT, PAGE_NAMES, PAGE_RECT, POINTS_IMG, POINTS_TITLE,
     TEXT_FONT, TEXT_RGB, TITLE_RECT, TITLE_RGB,
 };
-use crate::p0_ui::{NumberInputKind, NumberPrompt};
+use crate::ui_kit::{
+    hit_test_opt, place_grid_item_tile, scaled_node, set_node_visible, shxt_panel_image,
+    spawn_item_grid_nodes, sync_grid_item_icon, sync_window_node, InputOutcome, ItemGridSpec,
+    ItemIconCache, KeyboardFocusOwner, SprButtonFrames, UiKeyboardFocus, UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
+
+pub const STORE_BOX_WINDOW_ID: &str = "store_box";
+pub const MONEY_BOX_WINDOW_ID: &str = "money_box";
 
 #[derive(Component)]
 pub struct StoreBoxPanelRoot;
@@ -64,67 +70,32 @@ pub enum BoxText {
 pub struct BoxBtnArea(pub BoxBtn);
 
 #[derive(Component)]
-pub struct BoxBtnArt {
-    btn: BoxBtn,
-    frames: Vec<Handle<Image>>,
-}
-
-fn window_root(size: (f32, f32), image: Option<Handle<Image>>) -> (Node, ImageNode) {
-    (
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Px(size.0 * SCALE),
-            height: Val::Px(size.1 * SCALE),
-            display: Display::None,
-            ..default()
-        },
-        image.map(ImageNode::new).unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
-    )
-}
+pub struct BoxBtnArt(BoxBtn);
 
 fn spawn_button(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets<Image>, btn: BoxBtn) {
     let spec = btn.spec();
-    let frames = crate::ui::load_spr_frames(files, images, spec.path);
+    let frames = SprButtonFrames::from_btn_spec(files, images, &spec);
     let art = files.spr(spec.path).map_or((spec.w, spec.h), |s| (s.width as f32, s.height as f32));
-    w.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(spec.left * SCALE),
-            top: Val::Px(spec.top * SCALE),
-            width: Val::Px(spec.w * SCALE),
-            height: Val::Px(spec.h * SCALE),
-            ..default()
-        },
-        BoxBtnArea(btn),
-    ))
-    .with_children(|area| {
-        area.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Px(art.0 * SCALE),
-                height: Val::Px(art.1 * SCALE),
-                ..default()
-            },
-            frames.first().cloned().map(ImageNode::new).unwrap_or_default(),
-            BoxBtnArt { btn, frames },
-        ));
-    });
+    w.spawn((scaled_node((spec.left, spec.top, spec.w, spec.h), SCALE), BoxBtnArea(btn)))
+        .with_children(|a| {
+            SprButtonFrames::spawn_on(a, scaled_node((0.0, 0.0, art.0, art.1), SCALE), frames, BoxBtnArt(btn));
+        });
 }
 
 pub fn spawn_store_box(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
     let chest = crate::ui::load_spr_frame(files, images, BOX_IMG, 0);
     commands
         .spawn((
-            window_root((BOX_W, BOX_H), chest),
+            Node { display: Display::None, ..scaled_node((0.0, 0.0, BOX_W, BOX_H), SCALE) },
+            shxt_panel_image(chest),
             GlobalZIndex(UiLayer::DOCK_RIGHT_AUX),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::StoreBoxPanel, UiLayer::DOCK_RIGHT_AUX),
+            UiWindow::new(STORE_BOX_WINDOW_ID, UiSurfaceKind::StoreBoxPanel, UiLayer::DOCK_RIGHT_AUX),
             StoreBoxPanelRoot,
         ))
         .with_children(|w| {
-            spawn_item_grid(w, BoxCell, BoxTile, BoxIcon, BoxText::Count);
+            spawn_item_grid_nodes(w, ItemGridSpec::shxt_bag(), BoxCell, BoxTile, BoxIcon, BoxText::Count);
             spawn_ini_text(w, MONEY_RECT, TEXT_FONT, TEXT_RGB, "", BoxText::Money);
             spawn_ini_text(w, PAGE_RECT, TEXT_FONT, TEXT_RGB, "", BoxText::Page);
             for b in BoxBtn::CHEST {
@@ -136,10 +107,13 @@ pub fn spawn_store_box(commands: &mut Commands, files: &Files, images: &mut Asse
     let points = crate::ui::load_spr_frame(files, images, POINTS_IMG, 0);
     commands
         .spawn((
-            window_root((MONEY_W, MONEY_H), money.clone()),
+            Node { display: Display::None, ..scaled_node((0.0, 0.0, MONEY_W, MONEY_H), SCALE) },
+            shxt_panel_image(money.clone()),
             GlobalZIndex(UiLayer::MONEY_BOX),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::MoneyModal, UiLayer::MONEY_BOX),
+            UiWindow::new(MONEY_BOX_WINDOW_ID, UiSurfaceKind::MoneyModal, UiLayer::MONEY_BOX)
+                .closable_by_esc(false),
             MoneyBoxRoot { money, points },
         ))
         .with_children(|w| {
@@ -152,13 +126,13 @@ pub fn spawn_store_box(commands: &mut Commands, files: &Files, images: &mut Asse
 }
 
 fn cancel_money(p0: &mut P0State, net: &Net) {
-    if let Some(cmd) = p0.number_prompt.take().and_then(|m| m.cancel_command()) {
+    if let Some(cmd) = p0.money_box.take().and_then(|m| m.cancel_command()) {
         let _ = net.tx.send(cmd);
     }
 }
 
 fn confirm_money(p0: &mut P0State, net: &Net) {
-    if let Some(cmd) = p0.number_prompt.take().and_then(|m| m.command()) {
+    if let Some(cmd) = p0.money_box.take().and_then(|m| m.command()) {
         let _ = net.tx.send(cmd);
     }
 }
@@ -168,21 +142,41 @@ pub fn update_store_box(
     f: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
     mut kb: MessageReader<KeyboardInput>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
     net: Res<Net>,
     mut p0: ResMut<P0State>,
     mut inv: ResMut<InventoryState>,
     mut pointer: ResMut<UiPointerState>,
+    mut kb_focus: Option<ResMut<UiKeyboardFocus>>,
     btns: Query<(&BoxBtnArea, &ComputedNode, &UiGlobalTransform)>,
     tiles: Query<(&BoxTile, &ComputedNode, &UiGlobalTransform)>,
     cells: Query<(&BoxCell, &ComputedNode, &UiGlobalTransform)>,
 ) {
     p0.hovered_box_cell = None;
     p0.hovered_box_uid = None;
-    if !f.in_game || !(p0.box_open || p0.active_number_prompt().is_some()) {
+    if !f.in_game {
+        win_closed.clear();
+    } else {
+        for ev in win_closed.read() {
+            if ev.id == STORE_BOX_WINDOW_ID && p0.box_open {
+                let _ = net.tx.send("box_close".into());
+                p0.close_box();
+                if inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
+                    inv.held = None;
+                }
+            }
+        }
+    }
+    if !f.in_game || !(p0.box_open || p0.money_prompt().is_some()) {
         p0.hovered_box_btn = None;
-        p0.number_prompt = None;
+        p0.money_box = None;
+        if let Some(focus) = &mut kb_focus {
+            if p0.split.is_none() {
+                focus.release(KeyboardFocusOwner::P0Input);
+            }
+        }
         kb.clear();
         return;
     }
@@ -190,28 +184,35 @@ pub fn update_store_box(
     // `KUiGetMoney` is exclusive: the keys and the mouse go to it only.
     let money_on_top = pointer.allows(UiSurfaceKind::MoneyModal);
     if money_on_top {
+        if let Some(focus) = &mut kb_focus {
+            focus.claim(KeyboardFocusOwner::P0Input);
+        }
         let mut confirm = false;
-        for ev in kb.read().filter(|ev| ev.state.is_pressed()) {
-            let Some(m) = p0.number_prompt.as_mut() else { break };
-            match &ev.logical_key {
-                Key::Enter => confirm = true,
-                Key::Backspace => m.input.backspace(),
-                _ => ev.text.iter().flat_map(|t| t.chars()).filter_map(|c| c.to_digit(10)).for_each(|d| m.input.push_digit(d)),
+        for ev in kb.read() {
+            let Some(m) = p0.money_box.as_mut() else { break };
+            if m.handle_key(ev) == InputOutcome::Submit {
+                confirm = true;
             }
         }
         if confirm {
             confirm_money(&mut p0, &net);
+            if let Some(focus) = &mut kb_focus {
+                focus.release(KeyboardFocusOwner::P0Input);
+            }
             audio.play_ui(UiSound::WndOpenClose);
             return;
         }
     } else {
+        if let Some(focus) = &mut kb_focus {
+            if p0.money_prompt().is_none() && p0.split.is_none() {
+                focus.release(KeyboardFocusOwner::P0Input);
+            }
+        }
         kb.clear();
     }
 
     let on_chest = pointer.allows(UiSurfaceKind::StoreBoxPanel);
-    let under = |cn: &ComputedNode, tf: &UiGlobalTransform| {
-        cn.size.x > 0.0 && pointer.cursor_phys.is_some_and(|pt| cn.contains_point(*tf, pt))
-    };
+    let under = |cn: &ComputedNode, tf: &UiGlobalTransform| hit_test_opt(pointer.cursor_phys, cn, tf);
     let hot = btns
         .iter()
         .filter(|(b, ..)| if BoxBtn::MONEY.contains(&b.0) { money_on_top } else { on_chest })
@@ -248,7 +249,7 @@ pub fn update_store_box(
         pointer.consume_left();
         audio.play_ui(UiSound::WndOpenClose);
         match btn {
-            BoxBtn::Withdraw => p0.number_prompt = Some(NumberPrompt::store_money(MoneyMove::Withdraw, p0.store_cash)),
+            BoxBtn::Withdraw => p0.money_box = Some(MoneyPrompt::new(MoneyMove::Withdraw, p0.store_cash)),
             BoxBtn::Close => {
                 let _ = net.tx.send("box_close".into());
                 p0.close_box();
@@ -317,27 +318,20 @@ pub fn update_store_box(
 /// Place of the "Số tiền" box (`KUiGetMoney::Show`): at the money line of the window whose
 /// button opened it. The box of a question of the server is in the middle of the screen, and
 /// the one for points at the mouse (`KUiGetString::Show`).
-fn number_prompt_place(kind: NumberInputKind, cursor: Option<Vec2>, windows: &MovedWindows, m: &UiLayoutMetrics) -> Vec2 {
+fn money_box_place(kind: MoneyMove, cursor: Option<Vec2>, windows: &MovedWindows, m: &UiLayoutMetrics) -> Vec2 {
     let size = Vec2::new(MONEY_W, MONEY_H) * SCALE;
     let (window, (l, t, w, _)): (MovableWindow, Rect4) = match kind {
-        NumberInputKind::Stat(_) if cursor.is_some() => {
+        MoneyMove::Stat(_) if cursor.is_some() => {
             return popup_position(cursor.unwrap_or_default(), size, Vec2::new(m.win_w, m.win_h));
         }
-        NumberInputKind::Ask | NumberInputKind::Stat(_) => {
+        MoneyMove::Ask | MoneyMove::Stat(_) => {
             return ((Vec2::new(m.win_w, m.win_h) - size) / 2.0).max(Vec2::ZERO).floor();
         }
-        NumberInputKind::StoreMoney(MoneyMove::Deposit) => (MovableWindow::Bag, bag_layout::MONEY_RECT),
-        NumberInputKind::StoreMoney(MoneyMove::Withdraw) => (MovableWindow::Chest, MONEY_RECT),
+        MoneyMove::Deposit => (MovableWindow::Bag, bag_layout::MONEY_RECT),
+        MoneyMove::Withdraw => (MovableWindow::Chest, MONEY_RECT),
     };
     let line = windows.place(window, m) + Vec2::new(l + w / 2.0, t) * SCALE;
     popup_position(line, size, Vec2::new(m.win_w, m.win_h))
-}
-
-fn show(node: &mut Mut<Node>, on: bool) {
-    let want = if on { Display::Flex } else { Display::None };
-    if node.display != want {
-        node.display = want;
-    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -351,33 +345,33 @@ pub fn sync_store_box(
     mouse: Res<ButtonInput<MouseButton>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<ItemIconCache>,
     mut roots: ParamSet<(
-        Query<&mut Node, With<StoreBoxPanelRoot>>,
-        Query<(&MoneyBoxRoot, &mut Node, &mut ImageNode)>,
+        Query<(&mut UiWindow, &mut Node), With<StoreBoxPanelRoot>>,
+        Query<(&MoneyBoxRoot, &mut UiWindow, &mut Node, &mut ImageNode)>,
         Query<(&BoxTile, &mut Node, &mut ItemFace)>,
         Query<(&BoxIcon, &mut Node, &mut ImageNode, &mut Visibility)>,
     )>,
     mut cells: Query<(&BoxCell, &mut BackgroundColor), Without<BoxTile>>,
     mut texts: Query<(&BoxText, &mut BitmapText)>,
-    mut btns: Query<(&BoxBtnArt, &mut ImageNode), (Without<BoxIcon>, Without<MoneyBoxRoot>)>,
+    mut btns: Query<(&BoxBtnArt, &SprButtonFrames, &mut ImageNode), (Without<BoxIcon>, Without<MoneyBoxRoot>)>,
 ) {
-    for mut node in &mut roots.p0() {
-        show(&mut node, p0.box_open);
+    for (mut win, mut node) in &mut roots.p0() {
+        sync_window_node(&mut win, &mut node, p0.box_open);
     }
-    let money = p0.active_number_prompt();
-    for (art, mut node, mut img) in &mut roots.p1() {
+    let money = p0.money_prompt();
+    for (art, mut win, mut node, mut img) in &mut roots.p1() {
         let opened = node.display == Display::None;
-        show(&mut node, money.is_some());
+        sync_window_node(&mut win, &mut node, money.is_some());
         let Some(m) = money else { continue };
-        let for_points = matches!(m.kind, NumberInputKind::Stat(_));
+        let for_points = matches!(m.kind, MoneyMove::Stat(_));
         let picture = if for_points { &art.points } else { &art.money };
         if let Some(h) = picture.as_ref().filter(|h| img.image != **h) {
             img.image = h.clone();
         }
         // The box for points stays where the mouse was.
         if opened || !for_points {
-            let at = number_prompt_place(m.kind, pointer.cursor_logical, &windows, &layout);
+            let at = money_box_place(m.kind, pointer.cursor_logical, &windows, &layout);
             node.left = Val::Px(at.x);
             node.top = Val::Px(at.y);
         }
@@ -398,16 +392,17 @@ pub fn sync_store_box(
         bg.0 = held_preview.and_then(|p| p.color_over(cell.0 as usize, cell.1 as usize, 1, 1)).unwrap_or(Color::NONE);
     }
 
+    let bag_spec = ItemGridSpec::shxt_bag();
     let shown = page_items(&p0.box_items, page);
     let item = |k: usize| shown.get(k).map(|&i| (i, &p0.box_items[i]));
     for (tile, mut node, mut face) in &mut roots.p2() {
         // The carried item is on the mouse, not in its cells.
         let carried = |uid| inv.held == Some(HeldItem { origin: HeldOrigin::StoreBox, uid });
         let Some((idx, it)) = item(tile.0).filter(|(_, it)| !carried(it.uid)) else {
-            show(&mut node, false);
+            set_node_visible(&mut node, false);
             continue;
         };
-        let (x, y, w, h) = place_item_tile(&mut node, it, idx, (BAG_GRID_W, BAG_GRID_H));
+        let (x, y, w, h) = place_grid_item_tile(&mut node, it, idx, &bag_spec);
         let hot = p0.hovered_box_uid == Some(it.uid);
         let back = held_preview
             .and_then(|p| p.color_over(x, y, w, h))
@@ -416,7 +411,7 @@ pub fn sync_store_box(
     }
     for (icon, mut node, mut img, mut vis) in &mut roots.p3() {
         let it = item(icon.0).map(|(_, it)| it);
-        sync_item_icon(it, &files, &mut images, &mut icon_cache, &mut node, &mut img, &mut vis);
+        sync_grid_item_icon(it, &files, &mut images, &mut icon_cache, SCALE, &mut node, &mut img, &mut vis);
     }
 
     for (kind, mut t) in &mut texts {
@@ -425,21 +420,19 @@ pub fn sync_store_box(
             BoxText::Page => PAGE_NAMES[page.min(PAGE_COUNT - 1) as usize].into(),
             BoxText::Amount => {
                 t.border = rgb(INPUT_BORDER_RGB);
-                format!("{}|", money.map_or(0, |m| m.input.amount))
+                format!("{}|", money.map_or(0, |m| m.amount))
             }
             BoxText::Title => match money.map(|m| m.kind) {
-                Some(NumberInputKind::Stat(_)) => POINTS_TITLE.into(),
+                Some(MoneyMove::Stat(_)) => POINTS_TITLE.into(),
                 _ => String::new(),
             },
             BoxText::Count(k) => item(k).map(|(_, it)| stack_text(it)).unwrap_or_default(),
         };
     }
     let pressed = mouse.pressed(MouseButton::Left);
-    for (art, mut img) in &mut btns {
-        let frame = btn_frame(&art.btn.spec(), true, p0.hovered_box_btn == Some(art.btn), pressed);
-        if let Some(h) = art.frames.get(frame).filter(|h| img.image != **h) {
-            img.image = h.clone();
-        }
+    for (btn, frames, mut img) in &mut btns {
+        let hot = p0.hovered_box_btn == Some(btn.0);
+        frames.apply(&mut img, true, false, hot, hot && pressed);
     }
 }
 
@@ -468,6 +461,7 @@ mod tests {
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<ButtonInput<MouseButton>>();
         world.init_resource::<Messages<KeyboardInput>>();
+        world.init_resource::<Messages<UiWindowClosed>>();
         world.insert_resource(UiPointerState { cursor_phys: Some(Vec2::ZERO), top_surface: Some(top), ..Default::default() });
         world.spawn((ComputedNode { size: Vec2::splat(10.0), ..ComputedNode::DEFAULT }, UiGlobalTransform::default(), under));
         let mut schedule = Schedule::default();
@@ -515,44 +509,41 @@ mod tests {
     fn withdraw_opens_the_money_box_and_enter_sends_the_amount() {
         let mut c = client(UiSurfaceKind::StoreBoxPanel, BoxBtnArea(BoxBtn::Withdraw));
         assert!(c.release(MouseButton::Left).is_empty(), "the click sends nothing by itself");
-        assert_eq!(c.p0().number_prompt, Some(NumberPrompt::store_money(MoneyMove::Withdraw, 500)));
+        assert_eq!(c.p0().money_box, Some(MoneyPrompt { kind: MoneyMove::Withdraw, amount: 0, max: 500 }));
         c.world.resource_mut::<UiPointerState>().top_surface = Some(UiSurfaceKind::MoneyModal);
         for d in ["4", "x", "2"] {
             assert!(c.key(Key::Character(d.into()), Some(d)).is_empty());
         }
         assert_eq!(c.key(Key::Enter, None), ["box_withdraw 42"]);
-        assert!(c.p0().number_prompt.is_none() && c.p0().box_open);
+        assert!(c.p0().money_box.is_none() && c.p0().box_open);
     }
 
     #[test]
     fn ok_with_zero_and_cancel_close_the_money_box_and_send_nothing() {
         for (btn, amount) in [(BoxBtn::MoneyOk, 0), (BoxBtn::MoneyCancel, 9)] {
             let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(btn));
-            c.p0().number_prompt = Some(NumberPrompt {
-                kind: NumberInputKind::StoreMoney(MoneyMove::Deposit),
-                input: crate::ui::number_input::NumberInput { amount, max: 50 },
-            });
+            c.p0().money_box = Some(MoneyPrompt { kind: MoneyMove::Deposit, amount, max: 50 });
             assert!(c.release(MouseButton::Left).is_empty(), "{btn:?}");
-            assert!(c.p0().number_prompt.is_none(), "{btn:?}");
+            assert!(c.p0().money_box.is_none(), "{btn:?}");
         }
     }
 
     #[test]
     fn a_number_for_the_server_needs_no_chest() {
-        let prompt = Some(NumberPrompt::ask(100_000));
+        let prompt = Some(MoneyPrompt::new(MoneyMove::Ask, 100_000));
         let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::MoneyCancel));
         c.p0().box_open = false;
-        c.p0().number_prompt = prompt;
+        c.p0().money_box = prompt;
         assert!(c.p0().blocks_keyboard());
         c.key(Key::Character("7".into()), Some("7"));
         assert_eq!(c.key(Key::Enter, None), ["dlg_number 7"]);
-        assert!(c.p0().number_prompt.is_none());
+        assert!(c.p0().money_box.is_none());
 
-        c.p0().number_prompt = prompt;
+        c.p0().money_box = prompt;
         assert_eq!(c.release(MouseButton::Left), ["dialog_close"]);
-        assert!(c.p0().number_prompt.is_none());
+        assert!(c.p0().money_box.is_none());
 
-        c.p0().number_prompt = Some(NumberPrompt::store_money(MoneyMove::Deposit, 5));
+        c.p0().money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, 5));
         assert!(!c.p0().blocks_keyboard(), "money needs the open chest");
     }
 
@@ -560,8 +551,8 @@ mod tests {
     fn the_points_box_needs_no_chest_and_sends_one_command() {
         let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::MoneyCancel));
         c.p0().box_open = false;
-        let prompt = Some(NumberPrompt::stat("str", 30));
-        c.p0().number_prompt = prompt;
+        let prompt = Some(MoneyPrompt::new(MoneyMove::Stat("str"), 30));
+        c.p0().money_box = prompt;
         assert!(c.p0().blocks_keyboard());
         for d in ["4", "5"] {
             assert!(c.key(Key::Character(d.into()), Some(d)).is_empty());
@@ -569,10 +560,10 @@ mod tests {
         assert_eq!(c.key(Key::Enter, None), ["addstat str 30"]);
         assert!(c.key(Key::Enter, None).is_empty());
 
-        c.p0().number_prompt = prompt;
+        c.p0().money_box = prompt;
         c.key(Key::Character("4".into()), Some("4"));
         assert!(c.release(MouseButton::Left).is_empty(), "Hủy bỏ");
-        assert!(c.p0().number_prompt.is_none());
+        assert!(c.p0().money_box.is_none());
     }
 
     #[test]
@@ -588,9 +579,9 @@ mod tests {
     #[test]
     fn the_chest_is_dead_behind_the_money_box() {
         let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::Close));
-        c.p0().number_prompt = Some(NumberPrompt::store_money(MoneyMove::Deposit, 50));
+        c.p0().money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, 50));
         assert!(c.release(MouseButton::Left).is_empty());
-        assert!(c.p0().box_open && c.p0().number_prompt.is_some());
+        assert!(c.p0().box_open && c.p0().money_box.is_some());
     }
 
     #[test]
@@ -635,6 +626,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(Files::scan(&root));
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<crate::ui_kit::ItemIconCache>();
         world.init_resource::<P0State>();
         world.init_resource::<InventoryState>();
         world.init_resource::<UiLayoutMetrics>();
@@ -688,10 +680,7 @@ mod tests {
         assert_eq!(shown::<BoxTile>(&mut world), 1, "the carried item leaves its cells");
 
         world.resource_mut::<P0State>().box_active_tab = 2;
-        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt {
-            kind: NumberInputKind::StoreMoney(MoneyMove::Deposit),
-            input: crate::ui::number_input::NumberInput { amount: 70, max: 90 },
-        });
+        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt { kind: MoneyMove::Deposit, amount: 70, max: 90 });
         sync.run(&mut world);
         assert_eq!((shown::<BoxTile>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (1, 1));
         assert_eq!(text(&mut world, |k| matches!(k, BoxText::Page)), "Rương mở rộng 2");
@@ -701,10 +690,7 @@ mod tests {
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 0));
 
-        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt {
-            kind: NumberInputKind::Ask,
-            input: crate::ui::number_input::NumberInput { amount: 8, max: 9 },
-        });
+        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt { kind: MoneyMove::Ask, amount: 8, max: 9 });
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 1));
         assert_eq!(text(&mut world, |k| matches!(k, BoxText::Amount)), "8|");
@@ -712,9 +698,9 @@ mod tests {
         let picture = |world: &mut World| world.query::<(&MoneyBoxRoot, &ImageNode)>().single(world).unwrap().1.image.clone();
         let money = picture(&mut world);
 
-        world.resource_mut::<P0State>().number_prompt = None;
+        world.resource_mut::<P0State>().money_box = None;
         sync.run(&mut world);
-        world.resource_mut::<P0State>().number_prompt = Some(NumberPrompt::stat("str", 9));
+        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt::new(MoneyMove::Stat("str"), 9));
         world.resource_mut::<UiPointerState>().cursor_logical = Some(Vec2::new(300.0, 50.0));
         let left = |world: &mut World| world.query_filtered::<&Node, With<MoneyBoxRoot>>().single(world).unwrap().left;
         sync.run(&mut world);

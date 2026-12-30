@@ -72,13 +72,84 @@ pub fn turn_page(page: u8, forward: bool) -> u8 {
     if forward { (page + 1).min(PAGE_COUNT - 1) } else { page.saturating_sub(1) }
 }
 
-/// Money transfer direction between the bag and the store box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoneyMove {
     /// "Gửi tiền" of the bag.
     Deposit,
     /// "Rút tiền" of the chest.
     Withdraw,
+    /// The server asks for a number (`Input` of the scripts). It needs no open chest.
+    Ask,
+    /// `Ctrl` + click on a "+" of the status window, with the name of the attribute for `addstat`.
+    Stat(&'static str),
+}
+
+impl MoneyMove {
+    pub fn needs_chest(self) -> bool {
+        matches!(self, MoneyMove::Deposit | MoneyMove::Withdraw)
+    }
+}
+
+use bevy::input::keyboard::KeyboardInput;
+use crate::ui_kit::{InputOutcome, NumberField};
+
+/// The open "Số tiền" box (`KUiGetMoney`): it starts at 0 and never holds more than `max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoneyPrompt {
+    pub kind: MoneyMove,
+    pub amount: i32,
+    pub max: i32,
+}
+
+impl MoneyPrompt {
+    pub fn new(kind: MoneyMove, max: i32) -> Self {
+        Self { kind, amount: 0, max: max.max(0) }
+    }
+
+    pub fn to_number_field(&self) -> NumberField {
+        NumberField::new(0, i64::from(self.max.max(0))).with_value(i64::from(self.amount.max(0)))
+    }
+
+    /// `OnCheckInput` after a typed digit (backed by [`NumberField`]).
+    pub fn push_digit(&mut self, digit: u32) {
+        if let Some(ch) = char::from_digit(digit, 10) {
+            let mut nf = self.to_number_field();
+            nf.push_digit(ch);
+            self.amount = nf.value() as i32;
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        let mut nf = self.to_number_field();
+        nf.pop();
+        self.amount = nf.value() as i32;
+    }
+
+    /// Process one [`KeyboardInput`] event via shared [`NumberField`].
+    pub fn handle_key(&mut self, ev: &KeyboardInput) -> InputOutcome {
+        let mut nf = self.to_number_field();
+        let outcome = nf.handle_key(ev);
+        if outcome == InputOutcome::Changed {
+            self.amount = nf.value() as i32;
+        }
+        outcome
+    }
+
+    /// The command of "Xác nhận"; nothing for 0 (`KUiStoreBox::OnGetMoney`).
+    pub fn command(&self) -> Option<String> {
+        let verb = match self.kind {
+            MoneyMove::Deposit => "box_deposit",
+            MoneyMove::Withdraw => "box_withdraw",
+            MoneyMove::Ask => "dlg_number",
+            MoneyMove::Stat(stat) => &format!("addstat {stat}"),
+        };
+        (self.amount > 0).then(|| format!("{verb} {}", self.amount)).or_else(|| self.cancel_command())
+    }
+
+    /// The server waits for an answer only when it asked for the number.
+    pub fn cancel_command(&self) -> Option<String> {
+        (self.kind == MoneyMove::Ask).then(|| "dialog_close".into())
+    }
 }
 
 #[cfg(test)]
@@ -147,5 +218,38 @@ mod tests {
         assert_eq!(turn_page(1, true), 2);
         assert_eq!(turn_page(2, true), 2);
         assert_eq!(turn_page(2, false), 1);
+    }
+
+    #[test]
+    fn the_amount_starts_at_zero_and_stops_at_the_money_that_is_there() {
+        let mut m = MoneyPrompt::new(MoneyMove::Withdraw, 1234);
+        assert_eq!((m.amount, m.command()), (0, None));
+        for d in [0, 5, 6] {
+            m.push_digit(d);
+        }
+        assert_eq!(m.amount, 56);
+        m.backspace();
+        assert_eq!(m.command().as_deref(), Some("box_withdraw 5"));
+        for _ in 0..12 {
+            m.push_digit(9);
+        }
+        assert_eq!(m.amount, 1234);
+
+        let mut ask = MoneyPrompt::new(MoneyMove::Ask, 100);
+        assert_eq!(ask.command().as_deref(), Some("dialog_close"));
+        ask.push_digit(7);
+        assert_eq!(ask.command().as_deref(), Some("dlg_number 7"));
+
+        let mut stat = MoneyPrompt::new(MoneyMove::Stat("dex"), 30);
+        assert_eq!((stat.command(), stat.cancel_command()), (None, None));
+        [4, 5].into_iter().for_each(|d| stat.push_digit(d));
+        assert_eq!(stat.command().as_deref(), Some("addstat dex 30"));
+
+        let mut none = MoneyPrompt::new(MoneyMove::Deposit, 0);
+        none.push_digit(7);
+        assert_eq!(none.command(), None);
+        let mut all = MoneyPrompt::new(MoneyMove::Deposit, i32::MAX);
+        (0..12).for_each(|_| all.push_digit(9));
+        assert_eq!(all.command(), Some(format!("box_deposit {}", i32::MAX)));
     }
 }

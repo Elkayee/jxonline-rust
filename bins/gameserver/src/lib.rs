@@ -37,6 +37,7 @@ mod map_names;
 mod map_rules;
 mod map_spawns;
 use jx_events::mission;
+mod menu_state;
 mod module;
 mod pak_overlay;
 mod pk;

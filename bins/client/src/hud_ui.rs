@@ -2352,13 +2352,12 @@ fn spawn_status_panel(
 /// "Gửi tiền" opens the "Số tiền" box while the chest is open (`KUiItem::WndProc`).
 pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State, cash: i32) {
     use crate::bag_layout::BagBtn;
-    use crate::store_box_layout::MoneyMove;
-    use crate::p0_ui::NumberPrompt;
+    use crate::store_box_layout::{MoneyMove, MoneyPrompt};
     match b {
         BagBtn::OpenStatus => ui_state.status_open = true,
         BagBtn::Close => ui_state.inventory_open = false,
         BagBtn::GetMoney if p0.box_open => {
-            p0.number_prompt = Some(NumberPrompt::store_money(MoneyMove::Deposit, cash));
+            p0.money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, cash));
         }
         BagBtn::GetMoney | BagBtn::MakeAdv | BagBtn::MarkPrice | BagBtn::MakeStall => {}
     }
@@ -2541,6 +2540,36 @@ pub struct HudInputCtx<'w> {
     audio: Res<'w, Audio>,
     options: Option<Res<'w, crate::options::Options>>,
     options_ui: Option<ResMut<'w, crate::options_ui::OptionsUi>>,
+    modal_prompt: Option<ResMut<'w, crate::ui_kit::ModalPromptState>>,
+}
+
+/// Opens the shared `ui_kit::ModalPromptState` numeric dialog to allocate `1..=attr_pts`
+/// points to a character attribute (`str`/`dex`/`vit`/`eng`).
+pub fn open_add_stat_prompt(
+    prompt: &mut crate::ui_kit::ModalPromptState,
+    stat: &'static str,
+    attr_pts: i32,
+) -> bool {
+    if attr_pts <= 0 {
+        return false;
+    }
+    let label = match stat {
+        "str" => "Sức mạnh",
+        "dex" => "Thân pháp",
+        "vit" => "Sinh khí",
+        "eng" => "Nội công",
+        _ => stat,
+    };
+    let p = prompt.open_number(
+        "add_stat",
+        format!("Cộng điểm {label}"),
+        crate::ui_kit::NumberField::new(1, attr_pts as i64).with_initial(1),
+    );
+    if let crate::ui_kit::PromptKind::Number { subtitle, .. } = &mut p.kind {
+        *subtitle = format!("Điểm tiềm năng hiện có: {attr_pts}");
+    }
+    p.wire_template = Some(format!("addstat {stat} {{value}}"));
+    true
 }
 
 /// Processes hotkeys according to [`crate::options::ShortcutSet`] (`Mặc định`, `Kết hợp`), blocks clicks over UI panels, and dispatches button actions.
@@ -2569,7 +2598,7 @@ pub fn update_ui_input(
         Without<UiBlocker>,
     >,
 ) {
-    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui } = ctx;
+    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui, mut modal_prompt } = ctx;
     let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         ui_state.pointer_over_ui = false;
@@ -2698,8 +2727,11 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    p0.number_prompt = Some(crate::p0_ui::NumberPrompt::stat(stat, stats.attr_pts));
-                    ui_pointer.consume_left();
+                    if let Some(prompt) = modal_prompt.as_deref_mut() {
+                        if open_add_stat_prompt(prompt, stat, stats.attr_pts) {
+                            ui_pointer.consume_left();
+                        }
+                    }
                 }
             }
         }
@@ -2847,7 +2879,7 @@ pub fn sync_top_and_bars(
     ui_state: Res<InGameUiState>,
     assets: HudSyncAssets,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut bars: Query<
         (&BarFill, &mut Node),
         (Without<TargetPanel>, Without<StatusPanel>, Without<HudTextTag>),
@@ -2933,7 +2965,7 @@ pub fn sync_top_and_bars(
         });
         let icon_path = stats.quick_potions[idx].and_then(|q| quick_slot_icon(q, &potions, &magics));
         if let Some(path) = icon_path.filter(|_| !being_dragged) {
-            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, path) {
+            if let Some(h) = icon_cache.get_or_load(&files, &mut images, path) {
                 if img.image != h {
                     img.image = h;
                 }
@@ -2957,7 +2989,7 @@ pub fn sync_top_and_bars(
         };
         if let Some(sid) = sid_opt {
             if let Some(meta) = catalog.0.get(&sid) {
-                if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &meta.icon) {
+                if let Some(h) = icon_cache.get_or_load(&files, &mut images, &meta.icon) {
                     if img.image != h {
                         img.image = h;
                     }
@@ -2980,7 +3012,7 @@ pub fn sync_buff_hud(
     catalog: Res<SkillCatalog>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut roots: Query<(&BuffSlotRoot, &mut Node)>,
     mut icons: Query<(&BuffSlotIcon, &mut ImageNode, &mut Visibility)>,
     mut timers: Query<(&BuffSlotTimer, &mut BitmapText)>,
@@ -3016,7 +3048,7 @@ pub fn sync_buff_hud(
                 .map(|s| s.to_string())
                 .or_else(|| catalog.0.get(&st.skill_id).map(|m| m.icon.clone()).filter(|s| !s.is_empty()));
             if let Some(p) = path {
-                if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &p) {
+                if let Some(h) = icon_cache.get_or_load(&files, &mut images, &p) {
                     if img.image != h {
                         img.image = h;
                     }
@@ -3112,20 +3144,19 @@ mod tests {
     #[test]
     fn get_money_opens_the_money_box_only_while_the_chest_is_open() {
         use crate::bag_layout::BagBtn;
-        use crate::store_box_layout::MoneyMove;
-        use crate::p0_ui::NumberPrompt;
+        use crate::store_box_layout::{MoneyMove, MoneyPrompt};
         let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
         let mut p0 = crate::p0_ui::P0State::default();
         apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
-        assert!(p0.number_prompt.is_none());
+        assert!(p0.money_box.is_none());
         p0.box_open = true;
         apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
-        assert_eq!(p0.number_prompt, Some(NumberPrompt::store_money(MoneyMove::Deposit, 70)));
+        assert_eq!(p0.money_box, Some(MoneyPrompt { kind: MoneyMove::Deposit, amount: 0, max: 70 }));
     }
 
     #[test]
     fn a_plus_opens_number_prompt_capped_by_attr_pts() {
-        use crate::p0_ui::NumberPrompt;
+        use crate::ui_kit::{ModalPromptState, PromptKind, PromptValue};
         use bevy::ecs::system::RunSystemOnce;
         for (key, points) in [(None, 9), (Some(KeyCode::ControlLeft), 9), (Some(KeyCode::ControlRight), 9), (None, 0)] {
             let mut world = World::new();
@@ -3141,6 +3172,7 @@ mod tests {
             world.init_resource::<crate::minimap::MinimapState>();
             world.init_resource::<crate::p0_ui::P0State>();
             world.init_resource::<crate::inv_ui::InventoryState>();
+            world.init_resource::<ModalPromptState>();
             world.insert_resource(crate::ui_manager::UiPointerState {
                 cursor_phys: Some(Vec2::ZERO),
                 top_surface: Some(UiSurfaceKind::StatusPanel),
@@ -3162,16 +3194,28 @@ mod tests {
             ));
             world.run_system_once(sync_button_states).expect("button states");
             world.run_system_once(update_ui_input).expect("click");
-            let (added, fill, asked) = (
-                world.resource::<HudActions>().add_stat,
-                world.resource::<HudActions>().add_stat_fill,
-                world.resource::<crate::p0_ui::P0State>().number_prompt,
-            );
-            let want = match points {
-                0 => (None, false, None),
-                n => (None, false, Some(NumberPrompt::stat("dex", n))),
-            };
-            assert_eq!((added, fill, asked), want, "{key:?} with {points} points");
+
+            assert_eq!(world.resource::<HudActions>().add_stat, None);
+            assert!(!world.resource::<HudActions>().add_stat_fill);
+
+            let mut mp = world.resource_mut::<ModalPromptState>();
+            if points == 0 {
+                assert!(!mp.is_open(), "{key:?} with 0 points must not open prompt");
+            } else {
+                let active = mp.active.as_mut().expect("must open ui_kit::ModalPromptState");
+                assert_eq!(active.tag, "add_stat");
+                assert_eq!(active.wire_template.as_deref(), Some("addstat dex {value}"));
+                let PromptKind::Number { field, .. } = &mut active.kind else {
+                    panic!("expected PromptKind::Number");
+                };
+                assert_eq!((field.min, field.max, field.value()), (1, points as i64, 1));
+                field.push_digit('9');
+                field.push_digit('9');
+                assert_eq!(field.value(), points as i64, "must clamp to attr_pts");
+                let (res, wire) = mp.submit().expect("submit");
+                assert_eq!(res.value, Some(PromptValue::Number(points as i64)));
+                assert_eq!(wire.as_deref(), Some("addstat dex 9"));
+            }
         }
     }
 
