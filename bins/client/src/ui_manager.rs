@@ -377,6 +377,7 @@ pub struct PointerResolveParams<'w, 's> {
     ui_state: ResMut<'w, InGameUiState>,
     pointer: ResMut<'w, UiPointerState>,
     layout: ResMut<'w, UiLayoutMetrics>,
+    modal_prompt: Option<Res<'w, crate::ui_kit::ModalPromptState>>,
     kit_windows: Query<'w, 's, &'static crate::ui_kit::UiWindow>,
     surfaces: Query<
         'w,
@@ -445,6 +446,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::DeathModal)
     } else if p.dialog.open {
         Some(UiSurfaceKind::DialogModal)
+    } else if p.modal_prompt.as_deref().is_some_and(|mp| mp.is_open()) {
+        Some(UiSurfaceKind::ModalPrompt)
     } else if let Some(km) = kit_modal {
         Some(km)
     } else if p.p0.split.is_some() {
@@ -642,6 +645,9 @@ pub struct EscapeParams<'w, 's> {
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
     view_equip: Option<ResMut<'w, crate::view_equip_ui::ViewEquipState>>,
     menu_states: Option<ResMut<'w, crate::menu_state_ui::MenuStates>>,
+    modal_prompt: Option<ResMut<'w, crate::ui_kit::ModalPromptState>>,
+    modal_prompt_results: Option<ResMut<'w, Messages<crate::ui_kit::ModalPromptResult>>>,
+    kb_focus: Option<ResMut<'w, crate::ui_kit::UiKeyboardFocus>>,
     kit_windows: Query<'w, 's, (Entity, &'static mut crate::ui_kit::UiWindow)>,
     kit_closed: Option<ResMut<'w, Messages<crate::ui_kit::UiWindowClosed>>>,
 }
@@ -747,6 +753,18 @@ pub fn handle_escape_key(
     if let Some(ms) = &mut p.menu_states {
         if ms.banner_prompt_open {
             ms.cancel_trade_banner();
+            p.audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+    }
+    if let Some(mp) = &mut p.modal_prompt {
+        if let Some(res) = mp.cancel() {
+            if let Some(focus) = &mut p.kb_focus {
+                focus.release(crate::ui_kit::KeyboardFocusOwner::ModalPrompt);
+            }
+            if let Some(msgs) = &mut p.modal_prompt_results {
+                msgs.write(res);
+            }
             p.audio.play_ui(UiSound::WndOpenClose);
             return;
         }
@@ -1063,6 +1081,9 @@ mod tests {
         world.init_resource::<crate::rank_ui::RankState>();
         world.init_resource::<crate::view_equip_ui::ViewEquipState>();
         world.init_resource::<crate::menu_state_ui::MenuStates>();
+        world.init_resource::<crate::ui_kit::ModalPromptState>();
+        world.init_resource::<crate::ui_kit::UiKeyboardFocus>();
+        world.init_resource::<Messages<crate::ui_kit::ModalPromptResult>>();
         world.init_resource::<Messages<crate::ui_kit::UiWindowClosed>>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
@@ -1284,6 +1305,29 @@ mod tests {
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<P0State>().auto.settings_open);
         assert!(!world.resource::<P0State>().datau.open);
+    }
+
+    #[test]
+    fn esc_cancels_modal_prompt_and_releases_focus_without_opening_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+        world
+            .resource_mut::<crate::ui_kit::ModalPromptState>()
+            .open_number("deposit", "Gửi tiền", crate::ui_kit::NumberField::new(1, 500));
+        world
+            .resource_mut::<crate::ui_kit::UiKeyboardFocus>()
+            .claim(crate::ui_kit::KeyboardFocusOwner::ModalPrompt);
+
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<crate::ui_kit::ModalPromptState>().is_open());
+        assert!(!world.resource::<crate::ui_kit::UiKeyboardFocus>().is_blocked());
+        assert!(world.resource::<InGameUiState>().inventory_open, "underlying window stays open");
+        assert!(!menu_open(&world));
+
+        let msgs = world.resource::<Messages<crate::ui_kit::ModalPromptResult>>();
+        let mut cursor = msgs.get_cursor();
+        let res: Vec<_> = cursor.read(msgs).cloned().collect();
+        assert_eq!(res, vec![crate::ui_kit::ModalPromptResult { tag: "deposit", value: None }]);
     }
 
     #[test]

@@ -930,8 +930,10 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
         .init_resource::<ui_kit::UiKeyboardFocus>()
+        .init_resource::<ui_kit::ModalPromptState>()
         .add_message::<ui_kit::UiButtonClicked>()
         .add_message::<ui_kit::UiWindowClosed>()
+        .add_message::<ui_kit::ModalPromptResult>()
         .insert_resource(moved_windows)
         .insert_resource(world::MapView::default())
         .init_resource::<bitmap_font::FontSet>()
@@ -1013,6 +1015,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         (
                             esc_menu::update_esc_menu,
+                            ui_kit::update_modal_prompt,
                             ui_kit::update_spr_buttons,
                             ui_manager::handle_escape_key,
                             ui_kit::sync_keyboard_focus,
@@ -1068,7 +1071,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
             view_equip_ui::sync_view_equip_ui,
-                            ui_kit::sync_ui_windows,
+                            (ui_kit::sync_ui_windows, ui_kit::sync_modal_prompt).chain(),
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                             nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         )
@@ -2413,6 +2416,7 @@ fn enter_game(
     let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
     commands.insert_resource(icons);
     menu_state_ui::spawn_trade_banner_prompt(&mut commands);
+    ui_kit::spawn_modal_prompt(&mut commands);
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);

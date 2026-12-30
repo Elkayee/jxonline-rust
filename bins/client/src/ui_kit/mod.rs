@@ -8,12 +8,19 @@
 
 pub mod button;
 pub mod focus;
+pub mod input;
+pub mod prompt;
 pub mod window;
 
 pub use button::{
     spawn_spr_button_from_ini, update_spr_buttons, SprButton, SprButtonFrames, UiButtonClicked,
 };
 pub use focus::{sync_keyboard_focus, KeyboardFocusOwner, UiKeyboardFocus};
+pub use input::{truncate_utf8_bytes, InputOutcome, NumberField, TextField};
+pub use prompt::{
+    spawn_modal_prompt, sync_modal_prompt, update_modal_prompt, ActivePrompt, ModalPromptResult,
+    ModalPromptState, PromptKind, PromptValue,
+};
 pub use window::{
     spawn_shxt_window, sync_ui_windows, UiWindow, UiWindowCloseBtn, UiWindowClosed, UiWindowSpec,
 };
