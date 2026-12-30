@@ -624,19 +624,6 @@ lua_cb!(cb_get_item_prop, |ctx, lib, l| {
     }
 });
 
-lua_cb!(cb_get_item_stack_count, |ctx, lib, l| {
-    // Verified `jx_linux_y::LuaGetItemStackCount` (`0x08115fd0`): returns stack count (>= 1)
-    // for item uid in player's bag, or 0 if not found.
-    let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
-    let cnt = ctx
-        .cur_player(l)
-        .and_then(|p| p.stats.bag.iter().find(|it| it.uid == uid))
-        .map(|it| (it.count as i64).max(1))
-        .unwrap_or(0);
-    (lib.pushinteger)(l, cnt);
-    1
-});
-
 lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
     // Verified `jx_linux_y::LuaGetItemMagicAttrib` (`0x08138770`): only equipment (`genre == 0`)
     // and 1-based slot index `1..=6` return (nAttribType, nValue[0], nValue[1], nValue[2]).
@@ -667,6 +654,32 @@ lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
         }
     }
     4
+});
+
+lua_cb!(cb_get_item_stack_count, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemStackCount` (`0x08115fd0`):
+    // requires 1 argument (`lua_gettop == 1`), returns `-1` if missing or invalid item index,
+    // otherwise returns `m_nStackNum` (+0x218, clamped to >= 1).
+    if (lib.gettop)(l) != 1 {
+        (lib.pushnumber)(l, -1.0);
+        return 1;
+    }
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    if idx <= 0 {
+        (lib.pushnumber)(l, -1.0);
+        return 1;
+    }
+    let uid = idx as u32;
+    let stack = ctx.cur_player(l).and_then(|p| {
+        p.stats
+            .bag
+            .iter()
+            .chain(p.stats.equipped.iter().flatten())
+            .find(|it| it.uid == uid)
+            .map(|it| it.count.max(1) as f64)
+    });
+    (lib.pushnumber)(l, stack.unwrap_or(-1.0));
+    1
 });
 
 lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {

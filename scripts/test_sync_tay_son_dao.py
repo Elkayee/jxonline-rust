@@ -83,6 +83,49 @@ class SyncTaySonDaoTests(unittest.TestCase):
             self.assertEqual(sync.check_or_apply(root, apply=False), [])
             self.assertIn("=342", (root / "server/maps/WorldSet.ini").read_text(encoding="utf-8"))
 
+    def test_case_insensitive_ini_names_on_linux(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_reg = root / "client/maps/giang_nam_khu/tay_son_du/v_001"
+            srv_reg = root / "server/maps/giang_nam_khu/tay_son_du/v_001"
+            cli_reg.mkdir(parents=True)
+            srv_reg.mkdir(parents=True)
+            (cli_reg / "001_region_c.dat").write_bytes(b"c")
+            (srv_reg / "001_region_s.dat").write_bytes(b"s")
+
+            (root / "server/maps/worldset.ini").write_text(
+                "[Init]\nCount=1\n[World]\nWorld00=342\n",
+                encoding="utf-8",
+            )
+            (root / "server/settings").mkdir(parents=True)
+            (root / "server/settings/maplist.ini").write_text(
+                "[List]\n"
+                "342_NpcAutoLevelFlag=1\n"
+                "342_NpcAutoLevelMin=95\n"
+                "342_NpcAutoLevelMax=95\n"
+                "342_NormalDropRate=\\settings\\droprate\\npcdroprate90.ini\n"
+                "342_GoldenDropRate=\\settings\\droprate\\goldennpc\\goldendroprate_jinshandao.ini\n",
+                encoding="utf-8",
+            )
+            (root / "server/settings/revivepos.ini").write_text(
+                "[175]\nregion=1,1\n1=53440, 101440\n",
+                encoding="utf-8",
+            )
+            gold_dir = root / "server/settings/droprate/goldennpc"
+            gold_dir.mkdir(parents=True)
+            (root / "server/settings/droprate/npcdroprate90.ini").write_text("[Main]\n", encoding="utf-8")
+            (gold_dir / "goldendroprate_jinshandao.ini").write_text(
+                "[144]\nGenre=6\nDetail=1\nParticular=1672\nRandRate=0\n",
+                encoding="utf-8",
+            )
+            island = root / "server/script/giang_nam_khu/kim_son_dao"
+            for rel in sync.REQUIRED_ISLAND_SCRIPTS:
+                fp = island / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("-- ok\n", encoding="utf-8")
+            self.assertEqual(sync.check_or_apply(root, apply=True), [])
+            self.assertEqual(sync.check_or_apply(root, apply=False), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -207,6 +207,26 @@ def first_existing(base: Path, candidates: tuple[str, ...]) -> Path | None:
     return None
 
 
+def find_file_ci(base: Path, rel: str) -> Path | None:
+    """Tìm file không phân biệt hoa-thường trên Linux/Windows."""
+    direct = base / rel
+    if direct.is_file():
+        return direct
+    cur = base
+    for part in Path(rel).parts:
+        nxt = cur / part
+        if nxt.exists():
+            cur = nxt
+            continue
+        if not cur.is_dir():
+            return None
+        match = next((p for p in cur.iterdir() if p.name.casefold() == part.casefold()), None)
+        if match is None:
+            return None
+        cur = match
+    return cur if cur.is_file() else None
+
+
 def parse_worldset(raw: bytes) -> tuple[int, list[tuple[int, int]]]:
     section = ""
     count = -1
@@ -351,8 +371,8 @@ def check_or_apply(data_root: Path, apply: bool) -> list[str]:
         issues.append("server: thiếu vùng _region_s.dat cho map 342 (nguồn server 6.0)")
 
     # 3. WorldSet.ini
-    ws_path = server / "maps/WorldSet.ini"
-    if not ws_path.is_file():
+    ws_path = find_file_ci(server, "maps/WorldSet.ini")
+    if ws_path is None:
         issues.append("server: thiếu maps/WorldSet.ini")
     else:
         raw = ws_path.read_bytes()
@@ -360,13 +380,13 @@ def check_or_apply(data_root: Path, apply: bool) -> list[str]:
         if changed:
             if apply:
                 ws_path.write_bytes(new_raw)
-                updated.append("maps/WorldSet.ini (thêm World=342)")
+                updated.append(f"{ws_path.relative_to(server)} (thêm World=342)")
             else:
-                issues.append("server: maps/WorldSet.ini chưa có map 342")
+                issues.append(f"server: {ws_path.relative_to(server)} chưa có map 342")
 
     # 4. MapList.ini & RevivePos.ini
-    ml_path = server / "settings/MapList.ini"
-    if not ml_path.is_file():
+    ml_path = find_file_ci(server, "settings/MapList.ini")
+    if ml_path is None:
         issues.append("server: thiếu settings/MapList.ini")
     else:
         try:
@@ -374,8 +394,8 @@ def check_or_apply(data_root: Path, apply: bool) -> list[str]:
         except SyncError as exc:
             issues.append(str(exc))
 
-    rp_path = server / "settings/RevivePos.ini"
-    if not rp_path.is_file():
+    rp_path = find_file_ci(server, "settings/RevivePos.ini")
+    if rp_path is None:
         issues.append("server: thiếu settings/RevivePos.ini")
     else:
         try:
@@ -384,10 +404,10 @@ def check_or_apply(data_root: Path, apply: bool) -> list[str]:
             issues.append(str(exc))
 
     # 5. Droprate files (tắt mục hậu SHXT 6,1,1672)
-    if not (server / NORMAL_DROPRATE_REL).is_file():
+    if find_file_ci(server, NORMAL_DROPRATE_REL) is None:
         issues.append(f"server: thiếu {NORMAL_DROPRATE_REL}")
-    gold_path = server / GOLDEN_DROPRATE_REL
-    if not gold_path.is_file():
+    gold_path = find_file_ci(server, GOLDEN_DROPRATE_REL)
+    if gold_path is None:
         issues.append(f"server: thiếu {GOLDEN_DROPRATE_REL}")
     else:
         gold_txt = gold_path.read_text(encoding="utf-8", errors="replace")
@@ -395,9 +415,9 @@ def check_or_apply(data_root: Path, apply: bool) -> list[str]:
         if changed:
             if apply:
                 gold_path.write_text(patched_txt, encoding="utf-8", newline="")
-                updated.append(f"{GOLDEN_DROPRATE_REL} (tắt RandRate mục hậu SHXT 6,1,1672)")
+                updated.append(f"{gold_path.relative_to(server)} (tắt RandRate mục hậu SHXT 6,1,1672)")
             else:
-                issues.append(f"server: {GOLDEN_DROPRATE_REL} còn RandRate > 0 ở mục hậu SHXT 6,1,1672")
+                issues.append(f"server: {gold_path.relative_to(server)} còn RandRate > 0 ở mục hậu SHXT 6,1,1672")
 
     # 6. Island scripts (nguồn server 6.0)
     island_dir = first_existing(server, ISLAND_SCRIPT_CANDIDATES)

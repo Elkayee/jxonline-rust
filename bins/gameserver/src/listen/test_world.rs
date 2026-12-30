@@ -70,6 +70,7 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -117,5 +118,6 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         map_names,
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
     }
 }
