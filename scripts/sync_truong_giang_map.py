@@ -23,6 +23,11 @@ MAPS = {
     12: "西南北区/成都/成都信相寺后院地道迷宫",
     23: "西南北区/青城山/神仙洞迷宫",
 }
+MAPS_NEW = {
+    9: "tay_nam_bac_khu/truong_giang_nguyen_dau/truong_giang_nguyen_dau",
+    12: "tay_nam_bac_khu/thanh_do/thanh_do_tin_tuong_tu_hau_vien_dia_dao_me_cung",
+    23: "tay_nam_bac_khu/thanh_thanh_son/than_tien_dong_me_cung",
+}
 TRAPS = (
     "西南北区/长江源头/长江源头/trap/长江源头to成都.lua",
     "西南北区/长江源头/长江源头/trap/长江源头to峨嵋派.lua",
@@ -40,6 +45,23 @@ TRAPS = (
         )
     ),
 )
+TRAPS_NEW = {
+    "西南北区/长江源头/长江源头/trap/长江源头to成都.lua": "tay_nam_bac_khu/truong_giang_nguyen_dau/truong_giang_nguyen_dau/trap/truong_giang_nguyen_dau_to_thanh_do.lua",
+    "西南北区/长江源头/长江源头/trap/长江源头to峨嵋派.lua": "tay_nam_bac_khu/truong_giang_nguyen_dau/truong_giang_nguyen_dau/trap/truong_giang_nguyen_dau_to_nga_my_phai.lua",
+    "西南北区/长江源头/长江源头/trap/长江源头to雁石洞.lua": "tay_nam_bac_khu/truong_giang_nguyen_dau/truong_giang_nguyen_dau/trap/truong_giang_nguyen_dau_to_nhan_thach_dong.lua",
+    "西南北区/成都/成都/连接trap/成都to长江源头.lua": "tay_nam_bac_khu/thanh_do/thanh_do/lien_tiep_trap/thanh_do_to_truong_giang_nguyen_dau.lua",
+    "西南北区/峨嵋派/峨嵋派/trap/峨嵋派to长江源头.lua": "tay_nam_bac_khu/nga_my_phai/nga_my_phai/trap/nga_my_phai_to_truong_giang_nguyen_dau.lua",
+    "西南北区/成都/成都/连接trap/成都to信相寺后院地道迷宫.lua": "tay_nam_bac_khu/thanh_do/thanh_do/lien_tiep_trap/thanh_do_to_tin_tuong_tu_hau_vien_dia_dao_me_cung.lua",
+    "西南北区/成都/信相寺后院地道/trap/信相寺后院地道to成都.lua": "tay_nam_bac_khu/thanh_do/tin_tuong_tu_hau_vien_dia_dao/trap/tin_tuong_tu_hau_vien_dia_dao_to_thanh_do.lua",
+    **{
+        f"西南北区/青城山/{folder}/trap/{name}.lua": f"tay_nam_bac_khu/thanh_thanh_son/{folder_new}/trap/{name_new}.lua"
+        for n in (6, 8, 9)
+        for folder, name, folder_new, name_new in (
+            ("青城山", f"青城山to神仙洞接口{n}", "thanh_thanh_son", f"thanh_thanh_son_to_than_tien_dong_tiep_khau_{n}"),
+            ("神仙洞迷宫", f"神仙洞接口{n}to青城山", "than_tien_dong_me_cung", f"than_tien_dong_tiep_khau_{n}_to_thanh_thanh_son"),
+        )
+    },
+}
 
 
 def locate(root: Path, rel: str) -> Path:
@@ -73,9 +95,7 @@ def sync(data: Path, client: Path | None = None, server: Path | None = None,
         if mid not in paths or paths[mid][0] != rel:
             raise SyncError(f"MapList: đường dẫn map {mid} không khớp")
     raw = ws.read_bytes()
-    _, entries = parse_worldset(raw)
-    if 10 in {mid for _, mid in entries}:
-        raise SyncError("Map 10 đã được đăng ký, cần kiểm tra riêng")
+    parse_worldset(raw)
 
     if not check and (client or server):
         if not client or not server:
@@ -183,6 +203,20 @@ def install(data: Path, ws: Path, raw: bytes, map_client: Path, map_server: Path
     return inspect(data) | {"registered": added}
 
 
+def has_map_side(root: Path, mid: int, rel: str, side: str) -> bool:
+    for cand in (rel, MAPS_NEW[mid]):
+        if locate(root, f"maps/{cand}.wor").is_file() and regions(root, cand, side):
+            return True
+    return False
+
+
+def has_trap(server_root: Path, rel: str) -> bool:
+    for cand in (rel, TRAPS_NEW[rel]):
+        if locate(server_root, f"script/{cand}").is_file():
+            return True
+    return False
+
+
 def inspect(data: Path) -> dict:
     ws = locate(data / "server", "maps/worldset.ini")
     _, entries = parse_worldset(ws.read_bytes())
@@ -190,13 +224,12 @@ def inspect(data: Path) -> dict:
     missing = [
         (mid, side) for mid, rel in MAPS.items()
         for kind, side in (("client", "c"), ("server", "s"))
-        if not locate(data / kind, f"maps/{rel}.wor").is_file()
-        or not regions(data / kind, rel, side)
+        if not has_map_side(data / kind, mid, rel, side)
     ]
     return {
         "missing_worlds": [mid for mid in MAPS if mid not in ids],
         "missing_regions": missing,
-        "missing_traps": [rel for rel in TRAPS if not locate(data / "server", f"script/{rel}").is_file()],
+        "missing_traps": [rel for rel in TRAPS if not has_trap(data / "server", rel)],
         "map10_closed": 10 not in ids,
     }
 
@@ -216,7 +249,7 @@ def main() -> int:
         return 1
     print(result)
     return int(bool(result["missing_worlds"] or result["missing_regions"]
-                    or result["missing_traps"] or not result["map10_closed"]))
+                    or result["missing_traps"]))
 
 
 if __name__ == "__main__":

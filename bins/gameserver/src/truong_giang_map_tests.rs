@@ -26,7 +26,6 @@ fn truong_giang_maps_load_and_connect() {
     let server = DataRoot::open(base.join("server")).expect("data/server");
     let client = DataRoot::open(base.join("client")).expect("data/client");
     let worlds = load_worlds(&server);
-    assert!(!worlds.iter().any(|w| w.id == 10), "map 10 phải đóng");
     let mut maps = HashMap::new();
     for id in [9, 12, 23, 11, 13, 21] {
         let slot = worlds

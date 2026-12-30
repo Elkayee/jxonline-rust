@@ -75,13 +75,17 @@ class TruongGiangSyncTests(unittest.TestCase):
             maps.sync(data, client, server, extracted=True)
             self.assertEqual((data / f"client/maps/{rel}/v_001/001_region_c.dat").read_bytes(), bytes([12]))
 
-    def test_refuses_existing_map10(self):
+    def test_preserves_existing_map10_and_never_adds_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             data, client, server = self.fixture(Path(tmp))
             ws = data / "server/maps/worldset.ini"
             ws.write_bytes(ws.read_bytes().replace(b"World00=11", b"World00=10"))
-            with self.assertRaises(maps.SyncError):
-                maps.sync(data, client, server, extracted=True)
+            result = maps.sync(data, client, server, extracted=True)
+            self.assertEqual(result["registered"], [9, 12, 23])
+            self.assertFalse(result["map10_closed"])
+            self.assertEqual(result["missing_worlds"], [])
+            self.assertEqual(result["missing_regions"], [])
+            self.assertEqual(result["missing_traps"], [])
 
 
 if __name__ == "__main__":

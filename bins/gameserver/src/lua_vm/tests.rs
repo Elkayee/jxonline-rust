@@ -55,11 +55,13 @@ mod tianren_30_50;
 mod tianren_90;
 mod tianren_disciple;
 mod tianren_graduation;
+mod tianren_journey;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
 mod tianwang_90;
 mod tianwang_disciple;
+mod tianwang_journey;
 mod wudu_enrollment;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
@@ -2277,6 +2279,7 @@ fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
             str_stack: Vec::new(),
             rand_seed: 1,
             bench: None,
+            tongs: HashMap::new(),
         };
         unsafe {
             let lib = ctx.lib;
@@ -3921,3 +3924,5 @@ fn swear_brother_real_monk_script_728() {
     let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
     assert_eq!(reloaded.social.brothers, ["B"]);
 }
+
+mod kunlun_journey;
