@@ -892,7 +892,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
             })
             .set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "JX Online".into(),
+                    title: name.clone().unwrap_or_else(|| "JX Online".into()),
                     resolution: window_size.into(),
                     mode: start_mode,
                     resizable: true,
