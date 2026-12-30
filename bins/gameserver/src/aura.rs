@@ -1,236 +1,13 @@
-//! Data-driven aura/light-ring support modeled after Minh Phụng `KNpc::SetAuraSkill`
-//! & `m_ActiveAuraID -> GetChildSkillId() -> Cast()`, reading skill/script parameters
-//! from `Skills.txt` + Lua level scripts rather than hardcoding per-skill IDs.
+//! World-tick aura glue connecting `jx_aura` with server `Account`.
 
 use std::collections::HashMap;
 
-use crate::combat::{in_skill_cells, NpcDeathEvent, NpcInstance, NpcState, SKILL_CELL_SIZE};
+use crate::combat::{in_missile_damage_cells, NpcDeathEvent, NpcInstance, NpcState};
 use crate::late_maps::{Lookup, SafeCells};
 use crate::listen::Account;
-use crate::player::{PlayerTables, SkillDef, SkillElement};
+use crate::player::{PlayerTables, SkillElement};
 
-/// Interval (in 18-FPS server ticks) between aura pulses, matching Minh Phụng `GAME_UPDATE_TIME` (`KNpc.cpp:63,618`).
-pub const AURA_PULSE_INTERVAL_TICKS: u64 = 10;
-
-#[derive(Clone, Debug, Default)]
-#[allow(dead_code)]
-pub(crate) struct AuraEffectSpec {
-    skill_id: u16,
-    skill_level: i32,
-    cells: i32,
-    target_enemy: bool,
-    target_ally: bool,
-    target_self: bool,
-    poison_dmg: i32,
-    poison_ticks: u8,
-    poison_interval: u64,
-    heal_life: i32,
-    heal_mana: i32,
-    replenish_frames: i32,
-    speed_pct: i32,
-    speed_frames: i32,
-    life_max_pct: i32,
-    life_max_frames: i32,
-    allres_p: i32,
-    allres_frames: i32,
-    hit_recover: i32,
-    freeze_reduce: i32,
-    poison_reduce: i32,
-    stun_reduce: i32,
-    def_buff_frames: i32,
-    timed_bonus: crate::player::AuraStateBonus,
-    timed_frames: i32,
-}
-
-/// Resolves an NPC's `AuraSkillId` / `AuraSkillLevel` without player equipment bonuses.
-pub(crate) fn resolve_npc_aura_spec(
-    tables: &PlayerTables,
-    root: &jx_data::DataRoot,
-    aura_id: u16,
-    level: i32,
-) -> Option<AuraEffectSpec> {
-    if aura_id == 0 || level <= 0 {
-        return None;
-    }
-    let dummy_stats = crate::player::CharacterStats::new_wood(tables);
-    resolve_aura_spec(tables, root, &dummy_stats, aura_id, level)
-}
-
-fn resolve_aura_spec(
-    tables: &PlayerTables,
-    root: &jx_data::DataRoot,
-    stats: &crate::player::CharacterStats,
-    aura_id: u16,
-    level: i32,
-) -> Option<AuraEffectSpec> {
-    let aura_def = tables.skill_def(aura_id)?;
-    if !aura_def.is_aura || level <= 0 {
-        return None;
-    }
-
-    let child_def: Option<&SkillDef> = if aura_def.child_skill_id > 0 {
-        tables.skill_def(aura_def.child_skill_id as u16)
-    } else {
-        None
-    };
-
-    let cells = child_def
-        .filter(|skill| skill.missle_dmg_range > 0)
-        .map_or_else(
-            || (aura_def.attack_radius.max(1) - 1) / SKILL_CELL_SIZE + 1,
-            |skill| skill.missle_dmg_range,
-        );
-
-    let target_enemy = aura_def.target_enemy || child_def.is_some_and(|c| c.target_enemy);
-    let target_ally = aura_def.target_ally || child_def.is_some_and(|c| c.target_ally);
-    let target_self = aura_def.target_self
-        || child_def.is_some_and(|c| c.target_self)
-        || (!target_enemy && !target_ally);
-
-    let mut attrs: HashMap<String, (i32, i32, i32)> = HashMap::new();
-    let boosted_skills = stats.skills_with_equip_bonus(tables);
-    // Normalize script path separators so both `\script\skill\wudu\vo_hinh_co.lua`
-    // and `/script/skill/wudu/vo_hinh_co.lua` resolve consistently across platforms.
-    for def in std::iter::once(Some(aura_def)).chain(std::iter::once(child_def)).flatten() {
-        let norm_script = def.lvl_set_script.replace('/', "\\");
-        let mut eval = crate::player::SkillDef::evaluate_skill_damage_with_passives(
-            root,
-            Some(tables),
-            &boosted_skills,
-            Some(&SkillDef {
-                lvl_set_script: norm_script.clone(),
-                ..def.clone()
-            }),
-            def.child_skill_id.max(0) as u16,
-            10,
-            level,
-            (aura_id as u64) ^ ((level as u64) << 16),
-        );
-        stats.snapshot_equip_elem_damage(&mut eval);
-        if eval.poison_dmg > 0 {
-            let entry = attrs.entry("poison".to_string()).or_insert((0, 0, 0));
-            entry.0 = entry.0.max(eval.poison_dmg);
-            let t = if eval.poison_ticks > 0 { eval.poison_ticks } else { 3 };
-            entry.1 = entry.1.max(t as i32);
-            let iv = if eval.poison_interval > 0 { eval.poison_interval } else { 18 };
-            entry.2 = iv as i32;
-        }
-        for (k, v) in crate::lua_vm::eval_skill_script_attribs(
-            root,
-            &norm_script,
-            &def.lvl_settings,
-            level,
-        ) {
-            attrs.entry(k).or_insert(v);
-        }
-    }
-
-    let mut poison_dmg = 0;
-    let mut poison_ticks = 0u8;
-    let mut poison_interval = 18u64;
-    if let Some(&(pd, pt, pi)) = attrs.get("poison") {
-        poison_dmg = pd;
-        poison_ticks = pt.clamp(1, 255) as u8;
-        poison_interval = (pi.max(1)) as u64;
-    }
-    if poison_dmg <= 0 {
-        if let Some(&(v1, v2, v3)) = attrs.get("poisondamage_v") {
-            poison_dmg = v1.max(1);
-            poison_ticks = if v2 > 0 { v2.clamp(1, 255) as u8 } else { 3 };
-            poison_interval = if v3 > 0 { v3 as u64 } else { 18 };
-        }
-    }
-
-    let heal_life = attrs
-        .get("lifereplenish_v")
-        .or_else(|| attrs.get("addlife_v"))
-        .map(|&(v, _, _)| v.max(0))
-        .unwrap_or(0);
-    let heal_mana = attrs
-        .get("manareplenish_v")
-        .or_else(|| attrs.get("addmana_v"))
-        .map(|&(v, _, _)| v.max(0))
-        .unwrap_or(0);
-    let replenish_frames = attrs
-        .get("lifereplenish_v")
-        .or_else(|| attrs.get("manareplenish_v"))
-        .map(|&(_, f, _)| f.max(18))
-        .unwrap_or(18);
-    let (speed_pct, speed_frames) = attrs
-        .get("fastwalkrun_p")
-        .map(|&(v, f, _)| (v.max(0), f.max(18)))
-        .unwrap_or((0, 0));
-    let (life_max_pct, life_max_frames) = attrs
-        .get("lifemax_p")
-        .map(|&(v, f, _)| (v.max(0), f.max(18)))
-        .unwrap_or((0, 0));
-    let (allres_p, allres_frames) = attrs
-        .get("allres_p")
-        .map(|&(v, f, _)| (v.max(0), f.max(18)))
-        .unwrap_or((0, 0));
-    let hit_recover = attrs.get("fasthitrecover_v").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
-    let freeze_reduce = attrs.get("freezetimereduce_p").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
-    let poison_reduce = attrs.get("poisontimereduce_p").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
-    let stun_reduce = attrs.get("stuntimereduce_p").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
-    let def_buff_frames = attrs
-        .get("fasthitrecover_v")
-        .or_else(|| attrs.get("poisontimereduce_p"))
-        .or_else(|| attrs.get("freezetimereduce_p"))
-        .or_else(|| attrs.get("stuntimereduce_p"))
-        .map(|&(_, f, _)| f.max(18))
-        .unwrap_or(0);
-
-    let (timed_bonus, timed_frames) = extract_timed_bonus_from_attrs(&attrs);
-
-    Some(AuraEffectSpec {
-        skill_id: aura_id,
-        skill_level: level,
-        cells,
-        target_enemy,
-        target_ally,
-        target_self,
-        poison_dmg,
-        poison_ticks,
-        poison_interval,
-        heal_life,
-        heal_mana,
-        replenish_frames,
-        speed_pct,
-        speed_frames,
-        life_max_pct,
-        life_max_frames,
-        allres_p,
-        allres_frames,
-        hit_recover,
-        freeze_reduce,
-        poison_reduce,
-        stun_reduce,
-        def_buff_frames,
-        timed_bonus,
-        timed_frames,
-    })
-}
-
-/// Extracts generic timed stat bonuses and max duration (frames) from any skill Lua script.
-pub(crate) use crate::player::extract_timed_bonus_from_attrs;
-
-fn apply_aura_poison(
-    npc: &mut NpcInstance,
-    now: u64,
-    caster_acct: &str,
-    dmg: i32,
-    ticks: u8,
-    interval: u64,
-) {
-    if dmg <= 0 || ticks == 0 {
-        return;
-    }
-    npc.status
-        .apply_poison_mix(now, caster_acct, dmg, ticks as u16, interval, 0);
-    if npc.aggro.is_none() {
-        npc.aggro = Some(caster_acct.to_string());
-    }
-}
+pub use jx_aura::*;
 
 /// Advances active auras for all online roles each tick:
 /// - Deactivates auras when dead or pauses offensive auras inside a safe zone (`KNpc::CastAura` `0x0809f4a0`).
@@ -309,7 +86,7 @@ pub fn tick_auras(
                 if npc.world != job.world || npc.kind != 0 || npc.state.is_dead() {
                     continue;
                 }
-                if in_skill_cells((job.x, job.y), (npc.x, npc.y), job.spec.cells) {
+                if in_missile_damage_cells((job.x, job.y), (npc.x, npc.y), job.spec.cells, false) {
                     // Immediate poison hit matching KNpc::ReceiveDamage (`KNpc.cpp:2412`)
                     let imm_dmg = npc.apply_resist(job.spec.poison_dmg, Some(SkillElement::Poison));
                     let key = crate::combat::party_key_from(team_leaders, &job.caster_acct);
@@ -392,7 +169,7 @@ pub fn tick_auras(
                             && !r.stats.is_dead()
                             && r.stats.fight_state != 0
                             && !t_safe
-                            && in_skill_cells((job.x, job.y), (r.x, r.y), job.spec.cells)
+                            && in_missile_damage_cells((job.x, job.y), (r.x, r.y), job.spec.cells, false)
                             && crate::pk::can_attack(caster, r, acct).is_ok()
                     })
                     .map(|(acct, _)| acct.clone())
@@ -453,7 +230,7 @@ pub fn tick_auras(
                 if !is_self && !job.spec.target_ally {
                     continue;
                 }
-                if !in_skill_cells((job.x, job.y), (*tx, *ty), job.spec.cells) {
+                if !in_missile_damage_cells((job.x, job.y), (*tx, *ty), job.spec.cells, false) {
                     continue;
                 }
                 if let Some(trole) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
@@ -487,7 +264,7 @@ pub fn tick_auras(
                     let in_safe = safe_zones
                         .get(&role.world)
                         .is_some_and(|s| s.contains(&(role.x.div_euclid(32), role.y.div_euclid(32))));
-                    if in_safe || !in_skill_cells((sx, sy), (role.x, role.y), spec.cells) {
+                    if in_safe || !in_missile_damage_cells((sx, sy), (role.x, role.y), spec.cells, false) {
                         continue;
                     }
                     let rpois = role.stats.resistances(tables).4;
@@ -512,7 +289,7 @@ pub fn tick_auras(
                         }
                         let is_self = t_idx == src_idx;
                         if (is_self && spec.target_self)
-                            || (!is_self && spec.target_ally && in_skill_cells((sx, sy), (other.x, other.y), spec.cells))
+                            || (!is_self && spec.target_ally && in_missile_damage_cells((sx, sy), (other.x, other.y), spec.cells, false))
                         {
                             other.hp = (other.hp + heal).min(other.hp_max);
                         }
@@ -622,7 +399,7 @@ pub(crate) fn apply_aura_buff_now(
         if !is_self && !spec.target_ally {
             continue;
         }
-        if !is_self && !in_skill_cells((cx, cy), (trole.x, trole.y), spec.cells) {
+        if !is_self && !in_missile_damage_cells((cx, cy), (trole.x, trole.y), spec.cells, false) {
             continue;
         }
         if !is_self && !is_aura_ally(camp, pk_mode, team_id, trole) {
@@ -636,7 +413,7 @@ pub(crate) fn apply_aura_buff_now(
 pub(crate) mod tests {
     use super::*;
     use std::collections::HashSet;
-    use crate::combat::NpcGoldTemplateTable;
+    use crate::combat::{in_skill_cells, NpcGoldTemplateTable, SKILL_CELL_SIZE};
     use crate::listen::Role;
     use crate::player::CharacterStats;
     use std::path::Path;
@@ -686,18 +463,49 @@ pub(crate) mod tests {
         for (id, range) in [(86, 10), (89, 10), (92, 10), (282, 10), (332, 14)] {
             let spec = resolve_aura_spec(&tables, &root, &stats, id, 1).unwrap();
             assert_eq!(spec.cells, range, "aura {id}");
-            let edge = (range - 1) * SKILL_CELL_SIZE;
-            assert!(in_skill_cells((0, 0), (edge, edge), spec.cells));
-            assert!(!in_skill_cells((0, 0), (edge + SKILL_CELL_SIZE, 0), spec.cells));
+            let axis_edge = range * SKILL_CELL_SIZE;
+            assert!(in_missile_damage_cells((0, 0), (axis_edge, 0), spec.cells, false), "aura {id} axis edge");
+            assert!(!in_missile_damage_cells((0, 0), (axis_edge + SKILL_CELL_SIZE, 0), spec.cells, false), "aura {id} beyond axis");
+            let corner = (range - 1) * SKILL_CELL_SIZE;
+            assert!(!in_missile_damage_cells((0, 0), (corner, corner), spec.cells, false), "aura {id} square corner outside round radius");
         }
         let range = tables.skill_def(302).unwrap().aoe_cells();
         assert_eq!(range, 4);
+        // CheckCollision uses square cells (`GetNextNpc`: 7x7 for R=4).
         assert!(in_skill_cells((0, 0), (96, 96), range));
         assert!(!in_skill_cells((0, 0), (128, 0), range));
+        // ProcessCollision uses round cells (`GetNextNpcRound`: dx²+dy² <= R²).
+        assert!(in_missile_damage_cells((0, 0), (128, 0), range, false));
+        assert!(!in_missile_damage_cells((0, 0), (160, 0), range, false));
+        assert!(!in_missile_damage_cells((0, 0), (96, 96), range, false));
         std::fs::remove_file(path.join("settings/Skills.txt")).unwrap();
         std::fs::remove_file(path.join("settings/Missles.txt")).unwrap();
         std::fs::remove_dir(path.join("settings")).unwrap();
         std::fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn aura_real_data_85l6_ranges_match_shxt() {
+        let root = jx_data::DataRoot::open(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
+        )
+        .expect("data/server");
+        let tables = PlayerTables::load(&root);
+        let stats = CharacterStats::new_wood(&tables);
+        for (id, expected_cells) in [
+            (86, 10),
+            (89, 10),
+            (92, 10),
+            (282, 10),
+            (332, 14),
+            (69, 4),
+            (16, 10),
+        ] {
+            let spec = resolve_aura_spec(&tables, &root, &stats, id, 1)
+                .unwrap_or_else(|| panic!("missing aura spec for {id}"));
+            assert_eq!(spec.cells, expected_cells, "aura {id}");
+        }
     }
 
     pub(crate) fn make_test_npc(id: u32, world: i32, x: i32, y: i32, hp: i32) -> NpcInstance {
@@ -820,6 +628,9 @@ pub(crate) mod tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -854,7 +665,7 @@ pub(crate) mod tests {
             },
         );
 
-        // `69` Vô Hình Độc -> `M94` has `DmgRange = 4` (`|dx| < 4`, max 3 cells from cell 1166 -> 1169).
+        // `69` Vô Hình Độc -> `M94` has `DmgRange = 4` (`GetNextNpcRound`: dx²+dy² <= 16; cell 1166 -> 1169 has dx=3, dy=0).
         let near_npc = make_test_npc(10, 193, 37410, 93758, 500);
         let far_npc = make_test_npc(11, 193, 39000, 93758, 500);
         let mut npcs = vec![near_npc.clone(), far_npc.clone()];

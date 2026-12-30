@@ -2400,13 +2400,16 @@ dependencies = [
 name = "gameserver"
 version = "0.1.0"
 dependencies = [
+ "jx-aura",
  "jx-auto",
+ "jx-combat",
  "jx-data",
  "jx-events",
  "jx-item",
  "jx-lua",
  "jx-nav",
  "jx-pak",
+ "jx-pk",
  "jx-player",
  "jx-role",
  "jx-simbot",
@@ -2892,11 +2895,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "jx-aura"
+version = "0.1.0"
+dependencies = [
+ "jx-combat",
+ "jx-data",
+ "jx-player",
+]
+
+[[package]]
 name = "jx-auto"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "jx-combat"
+version = "0.1.0"
+dependencies = [
+ "jx-data",
+ "jx-item",
+ "jx-lua",
+ "jx-player",
 ]
 
 [[package]]
@@ -2912,6 +2934,7 @@ name = "jx-events"
 version = "0.1.0"
 dependencies = [
  "jx-data",
+ "libc",
 ]
 
 [[package]]
@@ -2939,6 +2962,14 @@ dependencies = [
 [[package]]
 name = "jx-pak"
 version = "0.1.0"
+
+[[package]]
+name = "jx-pk"
+version = "0.1.0"
+dependencies = [
+ "jx-item",
+ "jx-player",
+]
 
 [[package]]
 name = "jx-player"
