@@ -322,7 +322,7 @@ pub fn apply_npc_skill_hit_to_player_with_team(
     let total = (phys + m_cold + m_fire + m_light + m_poison)
         .max(if ch.iter().any(|&v| v > 0) { 1 } else { 0 });
 
-    apply_hit_element_effects(
+    apply_hit_element_effects_with_series_delta(
         &mut role.status,
         now,
         target_acct,
@@ -334,6 +334,7 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         eb.poison_reduce,
         eb.poison_dmg_reduce,
         eval.eq_poison,
+        series_delta,
         1,
         1,
         0,
@@ -733,7 +734,7 @@ pub fn tick_npcs_with_skill_casts(
             if let Some(ref acct) = credit_acct {
                 if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
                     role.pending_events
-                        .push(format!("hit {} {} {} {}", npc.id, pdmg, npc.hp, npc.hp_max));
+                        .push(format!("hit {} {} {} {} elem=poison", npc.id, pdmg, npc.hp, npc.hp_max));
                 }
             }
             if npc.hp <= 0 {

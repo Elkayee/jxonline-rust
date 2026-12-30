@@ -1284,7 +1284,7 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                         dot_caster_hits.push((
                             caster.clone(),
                             format!(
-                                "hit {} {pdmg} {} {}",
+                                "hit {} {pdmg} {} {} elem=poison",
                                 crate::team::fnv1a(acct),
                                 role.stats.life,
                                 role.stats.life_max
