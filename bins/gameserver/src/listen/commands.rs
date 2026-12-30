@@ -7582,7 +7582,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             format!("{status_flags}:{list}")
                         };
                         out.push_str(&format!(
-                            "npc {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                            "npc {} {} {} {} {} {} {} {} {} {} {} s{} {}\n",
                             npc.id,
                             npc.x,
                             npc.y,
@@ -7594,6 +7594,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             npc.hp_max,
                             npc.state.protocol_name(),
                             status_field,
+                            npc.series.min(4),
                             npc.name.replace(' ', "_")
                         ));
                         n += 1;
@@ -7739,7 +7740,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             format!("{}ok inv\n", role.stats.inv_lines())
         }
-        "team_invite" | "team_reply" | "team_open" | "team_close" | "team_apply" | "team_reply_apply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
+        "team_create" | "team_invite" | "team_reply" | "team_open" | "team_close" | "team_apply" | "team_reply_apply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain"
         | "team_nearby" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();

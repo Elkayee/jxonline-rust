@@ -2146,5 +2146,21 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
   - `execute_magic_script_item` (`bins/gameserver/src/listen/commands.rs`) chuyển sang `run_role_script_arg(..., "main", uid as i64)` để truyền `nItemIdx`, và dọn aggro NPC khi script dịch chuyển nhân vật sang map khác hoặc về khu an toàn.
   - `cb_use_town_portal` (`bins/gameserver/src/lua_vm/api/world.rs`) tra tọa độ `(rw, rx, ry)` từ `revive_positions` / `loaded_worlds` và cập nhật trực tiếp `slot.view.(world, x, y)` lẫn `outcome.warped`.
 
+---
+
+## Phần 51 - Icon ngũ hành tên quái (`series0..4.spr`) & Cờ tổ đội đội trưởng (`menustate01.spr`)
+
+Đối chiếu `re/dump/jx_linux_y` và gói gốc SHXT 2006 (`update01.pak` / `spr.pak`):
+
+- **Icon ngũ hành tên quái (`SHXT 2006`):**
+  - 5 biểu tượng ngũ hành 18×18 px nằm tại `\spr\ui3\npc\series0.spr` (Kim), `series1.spr` (Mộc), `series2.spr` (Thủy), `series3.spr` (Hỏa), `series4.spr` (Thổ) trong `update01.pak` / `spr.pak`.
+  - Tên quái chiến đấu (`kind == 0`) chỉ hiển thị `[icon ngũ hành 18×18] + tên quái`, không gắn hậu tố `Lv.X`.
+  - Gameserver gửi `s<0..4>` theo `npc.series` trong dòng đồng bộ `npc`; client giải mã, hiển thị icon bên trái tên quái và trên khung mục tiêu (`TargetPanel`).
+- **Cờ tổ đội trên đầu đội trưởng (`jx_linux_y`):**
+  - `KPlayerTeam::CreateTeam` (`0x080e53a0`, 554 byte): sau khi tạo đội (`KTeamSet::CreateTeam` `0x080e4b20`) và gửi gói tạo đội, lập tức gọi `KTeam::SetTeamOpen()` (`0x080e51d0` tại `0x080e5528`) → đặt `m_nState = 1`, gọi `KPlayerMenuState::SetState(captain, 1)` và phát `NPC_SET_MENU_STATE_SYNC(captain, 1)` để hiện cờ tổ đội (`\spr\npcres\style\menustate01.spr`, 10 khung, `interval = 150ms`) ngay trên đầu đội trưởng.
+  - `KPlayer::TeamChangeCaptain` (`0x080d0260`, 1177 byte): kiểm tra `KTeam::IsOpen()` (`0x080d03e9`), đóng trạng thái ở đội trưởng cũ (`KTeam::SetTeamClose` `0x080d068b`) và nếu đội đang mở (và đội trưởng mới chưa đầy) thì gọi `KTeam::SetTeamOpen()` (`0x080d0603`) để chuyển cờ tổ đội sang đội trưởng mới.
+  - Phía client chỉ đồng bộ `MENU_STATE_TEAM_OPEN` cho bản thân khi snapshot hoàn tất và `team.is_synced_leader_open(&f.role)` đúng (tránh hiện nhầm cờ lên thành viên thường hoặc xóa nhầm cờ giữa snapshot), đồng thời phát hoạt ảnh đầy đủ mọi khung hình của `menustate01..04.spr` và bám theo tư thế đứng/ngồi/cưỡi ngựa/nhảy (`player_overhead_y`).
+
+
 
 
