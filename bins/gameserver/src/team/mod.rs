@@ -62,6 +62,8 @@ pub enum Effect {
     Snapshot(u32),
     /// Send `team_none` to this account.
     NoTeam(String),
+    /// Broadcast `menu_state <player_id> <state>` (`NPC_SET_MENU_STATE_SYNC`, `0x76`) to nearby players.
+    MenuState(String, u8),
 }
 
 /// A refused party operation: `code` goes into `fail <code>`, `text` is the Vietnamese message.
@@ -153,6 +155,11 @@ impl TeamManager {
 
     pub fn team_by_id(&self, id: u32) -> Option<&Team> {
         self.teams.iter().find(|t| t.id == id)
+    }
+
+    /// True when `acct` leads a party that is currently open for recruitment (`KTeam::m_nState == 1`).
+    pub fn is_leader_open(&self, acct: &str) -> bool {
+        self.teams.iter().any(|t| t.leader == acct && t.open)
     }
 
     /// Maps every online team member (including leader) to their party leader's account.
@@ -310,6 +317,7 @@ impl TeamManager {
         t.members.push(target.to_string());
         if t.open && t.members.len() >= member_cap(&leader_facts) {
             t.open = false;
+            fx.push(Effect::MenuState(t.leader.clone(), 0));
         }
         fx.push(Effect::SetCamp(target.to_string(), leader_facts.camp));
         fx.push(Effect::Line(
@@ -347,6 +355,9 @@ impl TeamManager {
     fn dismiss_at(&mut self, idx: usize) -> Vec<Effect> {
         let t = self.teams.remove(idx);
         let mut fx = Vec::new();
+        if t.open {
+            fx.push(Effect::MenuState(t.leader.clone(), 0));
+        }
         for p in t.people() {
             fx.push(Effect::Line(p.clone(), "msg Đội ngũ đã giải tán.".to_string()));
             fx.push(Effect::RestoreCamp(p.clone()));
@@ -355,7 +366,7 @@ impl TeamManager {
         fx
     }
 
-    /// `team_open` / `team_close` (`KTeam::SetTeamOpen` / `KTeam::SetTeamClose`).
+    /// `team_open` / `team_close` (`KTeam::SetTeamOpen` `0x080e51d0` / `KTeam::SetTeamClose` `0x080e50a0`).
     pub fn set_open(
         &mut self,
         leader: &str,
@@ -369,6 +380,9 @@ impl TeamManager {
             return Err(err("team_full", "Đội ngũ đã đủ người, không thể mở tuyển thành viên."));
         }
         t.open = open;
+        if !open {
+            t.applications.clear();
+        }
         let msg = if open {
             "msg Đã mở tuyển thành viên nhóm."
         } else {
@@ -376,6 +390,7 @@ impl TeamManager {
         };
         Ok(vec![
             Effect::Line(leader.to_string(), msg.to_string()),
+            Effect::MenuState(leader.to_string(), u8::from(open)),
             Effect::Snapshot(t.id),
         ])
     }
@@ -386,7 +401,11 @@ impl TeamManager {
             return Vec::new();
         };
         t.open = false;
-        vec![Effect::Snapshot(t.id)]
+        t.applications.clear();
+        vec![
+            Effect::MenuState(acct.to_string(), 0),
+            Effect::Snapshot(t.id),
+        ]
     }
 
     /// `team_apply`: non-member applies to join an open party led by `leader`.
@@ -479,6 +498,7 @@ impl TeamManager {
         t.members.push(applicant.to_string());
         if t.open && t.members.len() >= member_cap(&leader_facts) {
             t.open = false;
+            fx.push(Effect::MenuState(t.leader.clone(), 0));
         }
         fx.push(Effect::SetCamp(applicant.to_string(), leader_facts.camp));
         fx.push(Effect::Line(
@@ -544,11 +564,17 @@ impl TeamManager {
                 format!("[{}] không đủ thống lĩnh để làm đội trưởng.", target_facts.name),
             ));
         }
+        let was_open = t.open;
         t.members[slot] = leader.to_string();
         t.leader = target.to_string();
         t.invites = Default::default();
         t.invite_pos = 0;
+        t.open = false;
+        t.applications.clear();
         let mut fx = vec![Effect::RestoreCamp(target.to_string())];
+        if was_open {
+            fx.push(Effect::MenuState(leader.to_string(), 0));
+        }
         for m in &t.members {
             fx.push(Effect::SetCamp(m.clone(), target_facts.camp));
         }
@@ -853,9 +879,11 @@ mod tests {
         // Apply before open fails
         assert_eq!(m.apply("b", "a", &lookup(&w)).unwrap_err().code, "team_not_open");
 
-        // Leader opens party
-        m.set_open("a", true, &lookup(&w)).unwrap();
+        // Leader opens party -> emits MenuState("a", 1)
+        let fx = m.set_open("a", true, &lookup(&w)).unwrap();
         assert!(m.team_of("a").unwrap().open);
+        assert!(m.is_leader_open("a"));
+        assert!(fx.contains(&Effect::MenuState("a".into(), 1)));
 
         // Both b and c apply
         let fx = m.apply("b", "a", &lookup(&w)).unwrap();
@@ -866,19 +894,37 @@ mod tests {
         m.reply_apply("a", "c", false, &lookup(&w)).unwrap();
         assert_eq!(m.team_of("a").unwrap().applications.len(), 1);
 
-        // Approve b -> party is now full (cap = 1), so `open` auto-closes!
-        m.reply_apply("a", "b", true, &lookup(&w)).unwrap();
+        // Approve b -> party is now full (cap = 1), so `open` auto-closes and emits MenuState("a", 0)!
+        let fx = m.reply_apply("a", "b", true, &lookup(&w)).unwrap();
         assert!(!m.team_of("a").unwrap().open);
+        assert!(!m.is_leader_open("a"));
+        assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
         assert!(m.team_of("b").is_some());
 
         // Cannot re-open while full
         assert_eq!(m.set_open("a", true, &lookup(&w)).unwrap_err().code, "team_full");
 
-        // b leaves -> can re-open -> close_open_if_leader closes it
+        // b leaves -> can re-open -> close_open_if_leader closes it with MenuState("a", 0)
         m.leave("b", &lookup(&w));
         m.set_open("a", true, &lookup(&w)).unwrap();
         let fx = m.close_open_if_leader("a");
-        assert!(!fx.is_empty());
+        assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
         assert!(!m.team_of("a").unwrap().open);
+
+        // Transferring captain clears old leader's open state and emits MenuState("a", 0)
+        let w2 = world(&[("a", 1, 3), ("b", 1, 3)]);
+        m.invite("a", "b", &lookup(&w2)).unwrap();
+        m.reply("b", "a", true, &lookup(&w2)).unwrap();
+        m.set_open("a", true, &lookup(&w2)).unwrap();
+        let fx = m.change_leader("a", "b", &lookup(&w2)).unwrap();
+        assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
+        assert!(!m.is_leader_open("a"));
+        assert!(!m.is_leader_open("b"));
+
+        // Dismissing an open party emits MenuState(leader, 0)
+        m.set_open("b", true, &lookup(&w2)).unwrap();
+        let fx = m.dismiss("b").unwrap();
+        assert!(fx.contains(&Effect::MenuState("b".into(), 0)));
+        assert!(!m.is_leader_open("b"));
     }
 }
