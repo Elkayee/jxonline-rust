@@ -15,6 +15,7 @@
 //! `tong_none` clears membership; `tong_create_open` opens the creation prompt.
 //!
 //! Out of scope: tác phường, công thành, nhiệm vụ tuần, bang chiến (`KTongWar`), liên minh bang.
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -260,21 +261,42 @@ pub fn check_leave_power(role: &Role) -> Result<(), TongError> {
 }
 
 /// Check `KPlayerTong::CheckInstatePower` (`0x080e8d30`).
+///
+/// Verified against `jx_linux_y` (`0x080e8d89`, `0x080e8dad`):
+/// - Actor must be Master (`m_nFigure == 0` in C++) or Director (`m_nFigure == 1` in C++).
+/// - `new_figure` must differ from `target_figure`.
+/// - Cannot instate to/from `Master` (use `transfer_master`).
+/// - A `Director` can only promote/demote ranks strictly below `Director` (`Manager` <-> `Member`).
 pub fn check_instate_power(
     actor_figure: TongFigure,
     target_figure: TongFigure,
     new_figure: TongFigure,
 ) -> Result<(), TongError> {
-    if actor_figure != TongFigure::Master {
-        return Err(TongError::new(1, "Chỉ Bang chủ mới có quyền phong chức!"));
-    }
     if target_figure == TongFigure::Master {
         return Err(TongError::new(2, "Không thể đổi chức vụ của Bang chủ bằng lệnh này!"));
     }
     if new_figure == TongFigure::Master {
         return Err(TongError::new(3, "Hãy dùng chức năng truyền vị để chuyển Bang chủ!"));
     }
-    Ok(())
+    if new_figure == target_figure {
+        return Err(TongError::new(4, "Thành viên này đã giữ chức vụ này rồi!"));
+    }
+    match actor_figure {
+        TongFigure::Master => Ok(()),
+        TongFigure::Director
+            if target_figure < TongFigure::Director && new_figure < TongFigure::Director =>
+        {
+            Ok(())
+        }
+        TongFigure::Director => Err(TongError::new(
+            1,
+            "Trưởng lão chỉ có thể bổ nhiệm/giáng chức Đội trưởng và Bang chúng!",
+        )),
+        _ => Err(TongError::new(
+            1,
+            "Chỉ Bang chủ hoặc Trưởng lão mới có quyền phong chức!",
+        )),
+    }
 }
 
 /// Check `KPlayerTong::CheckChangeMasterPower` (`0x080e6f60`).
@@ -353,9 +375,19 @@ pub fn find_online_acct_by_name(accounts: &HashMap<String, Account>, role_name: 
         .map(|(k, _)| k.clone())
 }
 
-/// Synchronize a role's camp and figure against `TongManager` (e.g. on login).
+/// Synchronize a role's camp and figure against `TongManager` (e.g. on login or simbot spawn).
 pub fn sync_role_with_manager(mgr: &TongManager, role: &mut Role) {
     if role.stats.tong_name.is_empty() {
+        if role.is_simbot {
+            if let Some((tong, member)) = mgr.tongs.values().find_map(|t| {
+                t.members
+                    .iter()
+                    .find(|m| m.is_bot && m.name == role.name)
+                    .map(|m| (t, m))
+            }) {
+                apply_membership_to_role(role, tong, member.figure, member.joined_at_unix);
+            }
+        }
         return;
     }
     let Some(tong) = mgr.tongs.get(&role.stats.tong_name) else {
@@ -482,6 +514,7 @@ impl TongManager {
             .find(|m| m.name == creator.name)
             .map(|m| m.joined_at_unix)
             .unwrap_or(now);
+        self.remove_applicant_everywhere(&creator.name);
         apply_membership_to_role(creator, &tong, TongFigure::Master, joined);
         self.tongs.insert(tong.name.clone(), tong.clone());
         Ok(tong)
@@ -533,7 +566,12 @@ impl TongManager {
         if !tong.recruiting {
             return Err(TongError::new(4, "Bang hội hiện đang đóng chiêu mộ!"));
         }
-        if !bot_role.stats.tong_name.is_empty() {
+        if !bot_role.stats.tong_name.is_empty()
+            || self
+                .tongs
+                .values()
+                .any(|t| t.members.iter().any(|m| m.name == bot_role.name))
+        {
             return Err(TongError::new(5, "Bot này đã ở trong một bang hội khác!"));
         }
         let member = TongMember {
@@ -605,7 +643,7 @@ impl TongManager {
             t.saved_at_unix = now_unix();
             t
         };
-        self.remove_applicant(tong_name, applicant_name);
+        self.remove_applicant_everywhere(applicant_name);
         apply_membership_to_role(applicant_role, &updated, TongFigure::Member, member.joined_at_unix);
         self.tongs.insert(updated.name.clone(), updated.clone());
         Ok(updated)
@@ -644,6 +682,13 @@ impl TongManager {
         removed
     }
 
+    fn remove_applicant_everywhere(&mut self, applicant_name: &str) {
+        self.applicants.retain(|_, list| {
+            list.retain(|n| n != applicant_name);
+            !list.is_empty()
+        });
+    }
+
     /// Leave guild voluntarily (`KPlayerTong::CheckLeavePower` `0x080e7f70`).
     pub fn leave_tong(
         &mut self,
@@ -668,6 +713,43 @@ impl TongManager {
         clear_membership_from_role(role);
         self.tongs.insert(updated.name.clone(), updated.clone());
         Ok(updated)
+    }
+
+    /// Force-remove a member (`LuaForceLaveTong` `0x08122d30` -> `KPlayer::ForceLeaveTong` `0x080c1c10`).
+    /// Returns the updated guild snapshot (or `None` if the guild no longer exists / became empty).
+    pub fn force_remove_member(
+        &mut self,
+        goddess: Option<&GoddessClient>,
+        tong_name: &str,
+        member_name: &str,
+    ) -> Option<TongData> {
+        if !self.tongs.contains_key(tong_name) {
+            return None;
+        }
+        let updated = if let Some(g) = goddess {
+            match g.remove_tong_member(tong_name, member_name) {
+                Ok(t) => t,
+                Err(_) => {
+                    let mut t = self.tongs.get(tong_name)?.clone();
+                    t.members.retain(|m| m.name != member_name);
+                    t.saved_at_unix = now_unix();
+                    t
+                }
+            }
+        } else {
+            let mut t = self.tongs.get(tong_name)?.clone();
+            t.members.retain(|m| m.name != member_name);
+            t.saved_at_unix = now_unix();
+            t
+        };
+        if updated.members.is_empty() {
+            self.tongs.remove(tong_name);
+            self.applicants.remove(tong_name);
+            None
+        } else {
+            self.tongs.insert(updated.name.clone(), updated.clone());
+            Some(updated)
+        }
     }
 
     /// Kick a member from the guild.
@@ -846,8 +928,19 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
+    fn test_tables() -> crate::player::PlayerTables {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        if path.is_dir() {
+            crate::player::PlayerTables::load(&DataRoot::open(path).expect("server data"))
+        } else {
+            let empty = std::env::temp_dir().join("jx-tong-test-empty");
+            let _ = std::fs::create_dir_all(&empty);
+            crate::player::PlayerTables::load(&DataRoot::open(&empty).expect("empty root"))
+        }
+    }
+
     fn test_role(name: &str, level: i32, lead_level: i32, camp: i32) -> Role {
-        let tables = pk::tests::tables();
+        let tables = test_tables();
         let mut r = pk::tests::person(&tables, name, camp, 1);
         r.world = 53;
         r.stats.level = level;
@@ -978,7 +1071,7 @@ mod tests {
         mgr.approve_apply(None, "A", "Hắc Hổ", "C", &mut m2, false, 53)
             .unwrap();
 
-        // Appoint B as Director (Master only)
+        // Appoint B as Director (Master only; Member B cannot appoint anyone yet)
         assert!(mgr
             .appoint_member(None, "B", "Hắc Hổ", "C", TongFigure::Manager, None, Some(&mut m2))
             .is_err());
@@ -994,10 +1087,26 @@ mod tests {
         .unwrap();
         assert_eq!(m1.stats.tong_figure, Some(TongFigure::Director));
 
+        // Same-rank appointment rejected (`0x080e8dad`)
+        assert_eq!(
+            mgr.appoint_member(None, "A", "Hắc Hổ", "B", TongFigure::Director, None, Some(&mut m1))
+                .unwrap_err()
+                .code,
+            4
+        );
+
+        // Director B (`0x080e8d89`) can appoint Member C -> Manager, but CANNOT promote C -> Director
+        assert!(mgr
+            .appoint_member(None, "B", "Hắc Hổ", "C", TongFigure::Director, None, Some(&mut m2))
+            .is_err());
+        mgr.appoint_member(None, "B", "Hắc Hổ", "C", TongFigure::Manager, None, Some(&mut m2))
+            .unwrap();
+        assert_eq!(m2.stats.tong_figure, Some(TongFigure::Manager));
+
         // Master cannot leave before transferring
         assert!(mgr.leave_tong(None, &mut master).is_err());
 
-        // Director B can kick Member C, but not Master A
+        // Director B can kick Manager C, but not Master A
         assert!(mgr.kick_member(None, "B", "Hắc Hổ", "A", Some(&mut master)).is_err());
         mgr.kick_member(None, "B", "Hắc Hổ", "C", Some(&mut m2))
             .unwrap();
@@ -1009,6 +1118,14 @@ mod tests {
             .unwrap();
         assert_eq!(master.stats.tong_figure, Some(TongFigure::Member));
         assert_eq!(m1.stats.tong_figure, Some(TongFigure::Master));
+
+        // Sync role on login reconciles offline promotion/kick/disband
+        let mut offline_member = test_role("OfflineKicked", 50, 5, CAMP_JUSTICE);
+        offline_member.stats.tong_name = "Hắc Hổ".into();
+        offline_member.stats.tong_figure = Some(TongFigure::Member);
+        sync_role_with_manager(&mgr, &mut offline_member);
+        assert!(offline_member.stats.tong_name.is_empty());
+        assert_eq!(offline_member.stats.camp, CAMP_FREE);
 
         // Former master A can now leave
         mgr.leave_tong(None, &mut master).unwrap();
@@ -1033,7 +1150,20 @@ mod tests {
         b.stats.pk_mode = 1;
 
         assert_eq!(pk::relation(&a, &b, "acct_b"), pk::Relation::Ally);
-        assert!(pk::can_attack(&a, &b, "acct_b").is_err());
+        assert_eq!(
+            pk::can_attack(&a, &b, "acct_b"),
+            Err("Không thể tấn công thành viên cùng bang!")
+        );
+
+        // Even when `cur_camp` temporarily differs (e.g., cross-camp party), Đồ sát still
+        // respects same-tong protection (`KNpcSet::GetRelation` `0x080b6686`).
+        b.stats.cur_camp = CAMP_EVIL;
+        assert_eq!(pk::relation(&a, &b, "acct_b"), pk::Relation::Ally);
+        assert_eq!(
+            pk::can_attack(&a, &b, "acct_b"),
+            Err("Không thể tấn công thành viên cùng bang!")
+        );
+        b.stats.cur_camp = CAMP_JUSTICE;
 
         // Active revenge overrides same-tong block
         a.revenge = Some(pk::Revenge {
@@ -1204,6 +1334,9 @@ mod tests {
         assert_eq!(bot.stats.tong_name, "Minh Giáo");
         assert_eq!(bot.stats.tong_figure, Some(TongFigure::Member));
 
+        // Duplicate invite must be rejected.
+        assert!(mgr.invite_bot_to_tong(Some(&client), "BangChu", "Minh Giáo", &mut bot).is_err());
+
         mgr.appoint_member(
             Some(&client),
             "BangChu",
@@ -1216,18 +1349,25 @@ mod tests {
         .unwrap();
         assert_eq!(bot.stats.tong_figure, Some(TongFigure::Director));
 
-        // Simulate server restart: reload into fresh TongManager from goddess.
+        // Simulate server restart: reload into fresh TongManager from goddess, and verify a
+        // freshly respawned bot (empty `tong_name`) regains membership + `Director` figure.
         let mut restarted = TongManager::default();
         assert_eq!(restarted.load_from_goddess(&client).unwrap(), 1);
         let saved_bot = restarted.get_member("Minh Giáo", "BotHiepKhach").unwrap();
         assert!(saved_bot.is_bot);
         assert_eq!(saved_bot.figure, TongFigure::Director);
 
+        let mut respawned_bot = test_role("BotHiepKhach", 60, 25, CAMP_FREE);
+        respawned_bot.is_simbot = true;
+        sync_role_with_manager(&restarted, &mut respawned_bot);
+        assert_eq!(respawned_bot.stats.tong_name, "Minh Giáo");
+        assert_eq!(respawned_bot.stats.tong_figure, Some(TongFigure::Director));
+
         // Kick bot and verify member count updates in goddess.
         restarted
-            .kick_member(Some(&client), "BangChu", "Minh Giáo", "BotHiepKhach", Some(&mut bot))
+            .kick_member(Some(&client), "BangChu", "Minh Giáo", "BotHiepKhach", Some(&mut respawned_bot))
             .unwrap();
-        assert!(bot.stats.tong_name.is_empty());
+        assert!(respawned_bot.stats.tong_name.is_empty());
         assert_eq!(restarted.get("Minh Giáo").unwrap().members.len(), 1);
         assert_eq!(client.get_tong("Minh Giáo").unwrap().members.len(), 1);
     }
