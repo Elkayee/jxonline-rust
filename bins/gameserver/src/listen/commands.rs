@@ -1124,16 +1124,9 @@ pub(super) fn run_role_script_arg_at(
             role.stats = pv.stats.clone();
         }
     }
-    apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
-    if has_mission_hook {
-        let accounts = world.accounts.lock().expect("accounts");
-        if let Some(role) = accounts.get(acct_name).and_then(|a| a.role.as_ref()) {
-            pv.world = role.world;
-            pv.x = role.x;
-            pv.y = role.y;
-            pv.stats = role.stats.clone();
-        }
-    }
+    // Mission hooks can modify other party members (JoinMission, OnLeave).
+    // Commit the script's changes before invoking those hooks, otherwise the
+    // caller would later overwrite their results with the older snapshots.
     let mut others = Vec::with_capacity(multi.others.len());
     for (pid, (view, out)) in multi.others {
         if let Some(other_acct) = pid_to_acct.get(&pid) {
@@ -1145,6 +1138,23 @@ pub(super) fn run_role_script_arg_at(
                 stats: view.stats,
                 outcome: out,
             });
+        }
+    }
+    if has_mission_hook && !others.is_empty() {
+        let deliveries = {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            apply_other_script_players_locked(world, &mut accounts, script, std::mem::take(&mut others))
+        };
+        deliver_other_script_players(world, deliveries);
+    }
+    apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
+    if has_mission_hook {
+        let accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get(acct_name).and_then(|a| a.role.as_ref()) {
+            pv.world = role.world;
+            pv.x = role.x;
+            pv.y = role.y;
+            pv.stats = role.stats.clone();
         }
     }
     Ok((
@@ -1297,6 +1307,16 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         let npcs = world.npcs.lock().expect("npcs");
         npcs.iter().map(|n| (n.id, (n.x, n.y, n.world))).collect()
     };
+    let map_players = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let mut maps: HashMap<i32, Vec<u32>> = HashMap::new();
+        for (acct, account) in accounts.iter().filter(|(_, a)| a.active_session.is_some()) {
+            if let Some(role) = &account.role {
+                maps.entry(role.world).or_default().push(crate::team::fnv1a(acct));
+            }
+        }
+        maps
+    };
     crate::lua_vm::LuaWorldSnapshot {
         player_count,
         server_name,
@@ -1309,6 +1329,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         glb_values,
         map_info_files: world.map_info_files.clone(),
         npc_positions,
+        map_players,
     }
 }
 
@@ -1557,13 +1578,33 @@ pub(super) fn run_mission_player_hook(
     }) else {
         return;
     };
+    let other_views = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let teams = world.teams.lock().expect("teams");
+        accounts.iter().filter_map(|(acct, acc)| {
+            let pid = crate::team::fnv1a(acct);
+            if acct == target_acct || pid == 0 || acc.active_session.is_none() {
+                return None;
+            }
+            let role = acc.role.as_ref()?;
+            let team = teams.team_of(acct).map(|t| crate::lua_vm::ScriptTeamView {
+                id: t.id,
+                is_leader: t.leader == *acct,
+                members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
+            }).unwrap_or_default();
+            Some((pid, ScriptPlayerView {
+                name: role.name.clone(), team, world: role.world, x: role.x, y: role.y,
+                stats: role.stats.clone(),
+            }))
+        }).collect()
+    };
     let world_snap = build_lua_world_snapshot(world, target_acct);
     let tong_snap = build_lua_tong_snapshot(world);
     let outcome = {
         let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
         let root = world.root.lock().expect("root");
         crate::lua_vm::api::tong::with_tong_snapshot(tong_snap, || {
-            crate::lua_vm::run_script_in_subworld(
+            crate::lua_vm::run_script_in_subworld_multi(
                 &root,
                 &world.player_tables,
                 &world.loaded_worlds,
@@ -1573,10 +1614,26 @@ pub(super) fn run_mission_player_hook(
                 args,
                 effective_pid,
                 &mut pv,
+                other_views,
             )
         })
     };
-    if let Ok(out) = outcome {
+    if let Ok(multi) = outcome {
+        let out = multi.caller;
+        let others = multi.others.into_iter().filter_map(|(pid, (view, outcome))| {
+            let acct = {
+                let accounts = world.accounts.lock().expect("accounts");
+                accounts.keys().find(|a| crate::team::fnv1a(a) == pid).cloned()
+            }?;
+            Some(OtherPlayerScriptUpdate {
+                acct, world: view.world, x: view.x, y: view.y, stats: view.stats, outcome,
+            })
+        }).collect();
+        let deliveries = {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            apply_other_script_players_locked(world, &mut accounts, script, others)
+        };
+        deliver_other_script_players(world, deliveries);
         if out.leave_team {
             crate::team::leave_party(world, target_acct);
         }
@@ -1629,6 +1686,8 @@ pub(super) fn run_mission_player_hook(
                 trigger_mission_on_leave_world(world, target_acct, lw, now);
             }
         }
+    } else if let Err(err) = outcome {
+        eprintln!("[mission player hook] {script}::{func} (world={world_id}) failed: {err}");
     }
 }
 
@@ -2051,6 +2110,26 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                             .expect("npc_script_params")
                             .entry(*npc_id as u32)
                             .or_insert([0; 11])[*idx as usize] = *val;
+                    }
+                }
+                crate::lua_vm::NpcOp::DropItem { world_id, x, y, genre, detail, particular, level, series } => {
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    if let Some(item) = world.item_catalog.make_lua_item(*genre, *detail, *particular, *level, *series, uid) {
+                        let mut ground = crate::item::GroundItem {
+                            id: uid,
+                            world: *world_id,
+                            x: *x,
+                            y: *y,
+                            spawned_tick: now,
+                            owner: None,
+                            belong_until: now,
+                            life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
+                            kind: crate::item::GroundKind::Item(item),
+                        };
+                        ground.life_ticks = world.item_catalog.obj_lifetime(ground.obj_idx());
+                        drop(npcs);
+                        world.ground_items.lock().expect("ground_items").push(ground);
+                        npcs = world.npcs.lock().expect("npcs");
                     }
                 }
                 crate::lua_vm::NpcOp::DropRateItem {

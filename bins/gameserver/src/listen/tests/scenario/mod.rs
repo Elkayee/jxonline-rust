@@ -1428,4 +1428,5 @@ mod tianren;
 mod tianwang;
 mod tong;
 mod wudang;
+mod challenge_time;
 mod wudu;
