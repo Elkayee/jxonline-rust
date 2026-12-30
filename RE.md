@@ -2077,5 +2077,13 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 | Buff/hồi máu dạng đạn vùng (`SkillStyle == 0`: `15`, `93`, `171`, `173`) | `KSkill::CastMissles` (`0x081039e0`: `SKILL_MF_AtTarget` / `SKILL_MF_Circle`), `KMissle::ProcessCollision` (`0x0808c950`), `KMissle::ProcessDamage` (`0x0808c720`) | `15` (`MisslesForm=3`, đạn `76`, `DmgRange=10` ô) luôn lấy tâm ở người đánh; `93` (đạn `5`, `DmgRange=5` ô), `171` (đạn `19`, `DmgRange=3` ô), `173` (đạn `20`, `DmgRange=3` ô) có `MisslesForm=6` (`SKILL_MF_AtTarget`) nên lấy tâm ở mục tiêu `@<player_id>` (hoặc người đánh nếu không chỉ định) và áp dụng theo hình tròn ô `in_missile_damage_cells` cho đồng minh (`pk::relation == Ally`). |
 | Thuộc tính sát thương vũ khí & băng sát ngoại công | `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`), `KNpcAttribModify::AddColdDamageV` (`0x080ae930`) | `16`/`273` dùng `param3 = 6` (mọi vũ khí & tay không), `124` dùng `param3 = 2` (chỉ bổng), `178` dùng `param3 = 1` (chỉ đao); đổi vũ khí trong lúc đang có buff tự động tính lại qua `recalc_equip_bonuses`. |
 
+---
+
+## Phần 47 - `GetItemStackCount` và lối vào Tây Sơn đảo (`#380`)
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & sửa trong Rust |
+|---|---|---|
+| Đếm số lượng chồng vật phẩm trong `GiveItemUI` | `LuaGetItemStackCount` (`0x08115fd0`) | Đăng ký `("GetItemStackCount", cb_get_item_stack_count)` trong `bins/gameserver/src/lua_vm/api/item.rs` và `mod.rs`: trả số lượng chồng (`>= 1`) theo `uid` trong túi đồ, hoặc `-1` nếu sai số tham số / `uid <= 0` / không tìm thấy (khớp `0x08115fd0` đẩy `-1.0`). Dùng cho `npc_buxingrenshi.lua` kiểm đủ `100` Mật đồ thần bí (`6, 1, 196`) trên nhiều chồng. |
+| Ghi đè cấp quái theo `MapList.ini` (`<id>_NpcAutoLevelFlag/Min/Max`) | `KSubWorld::LoadMap` (`KSubWorld.c:1980-1996`), `KSubWorld::GetNpcRandLevel` (`KSubWorld.c:415-426`), `KRegion::LoadServerNpc` (`KRegion.c:531-540`) | Khi `NpcAutoLevelFlag != 0`, ghi đè cấp mọi quái `kind == 0` vào `[min, max]` (mặc định `(1, 1)` nếu cấu hình sai biên), giữ nguyên NPC đối thoại (`kind != 0`). Cài đặt trong `bins/gameserver/src/world.rs` (`WorldSlot.npc_auto_level`) và `bins/gameserver/src/region.rs` (`load_map`, dùng hash tất định để `late_maps` và boot đầy đủ cho kết quả giống nhau). |
 
 

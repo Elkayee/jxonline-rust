@@ -1424,6 +1424,7 @@ mod shaolin;
 #[cfg(feature = "simbot")]
 mod simbot;
 mod tangmen;
+mod tay_son_dao;
 mod tianren;
 mod tianwang;
 mod tong;
