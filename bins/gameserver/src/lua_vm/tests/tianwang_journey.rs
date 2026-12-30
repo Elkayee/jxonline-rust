@@ -93,6 +93,9 @@ fn relog(w: &mut Walk) {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
         muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -164,7 +167,7 @@ fn tianwang_continuous_journey_579() {
     tier!(10, "active", "0/3");
     w.pv.world = 65;
     w.hunt(TWENEMY01, |w| w.item("91") == 3);
-    tier!(10, "active", "nộp Kê Huyết Thạch");
+    tier!(10, "active", "Kê Huyết Thạch");
     w.pv.world = 60;
     w.talk(TWNPC02, &[]);
     assert_eq!(w.task(3), 20 * 256);
@@ -185,7 +188,7 @@ fn tianwang_continuous_journey_579() {
         w.call(boss, "OnDeath");
     }
     assert_eq!(w.item("92"), 1);
-    tier!(20, "active", "nộp vật phẩm");
+    tier!(20, "active", "Cẩm Kỳ");
     w.pv.world = 59;
     w.talk(TWNPC03, &[]);
     assert_eq!(w.task(3), 30 * 256);

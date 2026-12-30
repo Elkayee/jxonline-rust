@@ -2278,6 +2278,7 @@ fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
             str_stack: Vec::new(),
             rand_seed: 1,
             bench: None,
+            tongs: HashMap::new(),
         };
         unsafe {
             let lib = ctx.lib;
@@ -3922,3 +3923,5 @@ fn swear_brother_real_monk_script_728() {
     let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
     assert_eq!(reloaded.social.brothers, ["B"]);
 }
+
+mod kunlun_journey;
