@@ -63,6 +63,8 @@ mod kiem_cac_map_tests;
 #[cfg(test)]
 mod xishan_liangshui_map_tests;
 #[cfg(test)]
+mod truong_giang_map_tests;
+#[cfg(test)]
 mod tangmen_data_tests;
 #[cfg(test)]
 mod tong_kim_map_tests;
