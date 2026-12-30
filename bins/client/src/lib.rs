@@ -43,6 +43,8 @@ mod quest_ui;
 mod companion_ui;
 mod rank_ui;
 mod rich_text;
+mod shop_ui;
+mod world_map_ui;
 mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
