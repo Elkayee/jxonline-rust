@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod birth;
 pub mod bot_card;
 pub mod client;
+pub mod companion;
 mod da_tau;
 pub mod gear;
 pub mod life;
@@ -69,10 +70,30 @@ impl ServerModule for SimbotModule {
     }
 
     fn commands(&self) -> &'static [&'static str] {
-        &["simbot_stall"]
+        &[
+            "simbot_stall",
+            "simbot_recruit",
+            "simbot_list",
+            "simbot_get",
+            "simbot_toggle",
+            "simbot_delete",
+            "simbot_summon",
+            "simbot_addstat",
+            "simbot_addskill",
+            "simbot_addskill_fill",
+            "simbot_set_level",
+            "simbot_reset_stats",
+            "simbot_reset_skills",
+            "simbot_gear",
+            "simbot_give_equip",
+            "simbot_unequip",
+        ]
     }
 
     fn command(&self, world: &World, call: &crate::module::Call) -> String {
+        if let Some(reply) = companion::handle_command(world, call) {
+            return reply;
+        }
         if call.name == "simbot_stall" {
             let Some(id) = call.args.first().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail simbot_stall <player_id>\n".into();
@@ -172,7 +193,7 @@ pub struct SimbotHost {
     pub spawned_accounts: HashSet<String>,
     pub last_lod: LodCounts,
     life: Life,
-    last_save_tick: u64,
+    pub(crate) last_save_tick: u64,
     /// Bots changed since the last save.
     pub(crate) dirty: bool,
     /// `bots.json` was read (or is absent). Before that nothing may be saved over it.
@@ -395,7 +416,7 @@ impl SimbotHost {
 
         let now_unix = unix_now();
         let is_ready = |b: &&BotProfile| b.quests.wait_until.get(quest::OFFLINE).is_none_or(|t| now_unix >= *t);
-        let desired_keys: HashSet<String> = self
+        let mut desired_keys: HashSet<String> = self
             .snapshot
             .bots
             .iter()
@@ -403,6 +424,11 @@ impl SimbotHost {
             .filter(is_ready)
             .map(|b| format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id))
             .collect();
+        // Player-recruited custom companions stay online regardless of circadian/population cap
+        // so `reconcile_online` never despawns them and drops them from the player's party.
+        for b in self.snapshot.bots.iter().filter(|b| b.archetype == "custom") {
+            desired_keys.insert(format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id));
+        }
 
         let to_remove: Vec<String> = self
             .spawned_accounts
@@ -414,11 +440,9 @@ impl SimbotHost {
             .snapshot
             .bots
             .iter()
-            .take(desired_online)
-            .filter(is_ready)
             .filter(|b| {
                 let k = format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id);
-                !self.spawned_accounts.contains(&k)
+                desired_keys.contains(&k) && !self.spawned_accounts.contains(&k)
             })
             .cloned()
             .collect();
@@ -640,11 +664,21 @@ impl SimbotHost {
             }).collect();
             let teams = accounts.iter().filter_map(|(k, a)| Some((k.clone(), a.role.as_ref()?.team_id))).filter(|t| t.1 != 0).collect();
             let pk_targets = if self.config.pk_ai_enabled { pk_ai::targets(&accounts) } else { HashMap::new() };
-            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground, pk_targets: &pk_targets };
+            let squad_orders = companion::squad_orders_map(&accounts);
+            let party_allies = social::collect_party_allies(&accounts);
+            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground, pk_targets: &pk_targets, squad_orders: &squad_orders, party_allies: &party_allies };
             self.life.start_tick(&scene);
             self.life.quests.start_tick(self.snapshot.bots.iter().filter(|b| b.quests.active.is_some()).count());
             for (rank, bot) in self.snapshot.bots.iter_mut().enumerate() {
-                let tier = classify_lod(bot.world, rank, desired_online, &real_worlds);
+                let tier = if bot.archetype == "custom" {
+                    if real_worlds.contains(&bot.world) {
+                        LodTier::Active
+                    } else {
+                        LodTier::Background
+                    }
+                } else {
+                    classify_lod(bot.world, rank, desired_online, &real_worlds)
+                };
                 counts.record(tier);
                 // A player on the map sees each step. Without one, the bot decides less often.
                 let pace = match tier {
@@ -656,7 +690,12 @@ impl SimbotHost {
                     continue;
                 }
                 let key = account_of(bot);
-                let Some(role) = accounts.get_mut(&key).and_then(|a| a.role.as_mut()).filter(|r| r.is_simbot) else {
+                let Some(role) = accounts
+                    .get_mut(&key)
+                    .and_then(|a| (!a.active_session.is_some()).then_some(a))
+                    .and_then(|a| a.role.as_mut())
+                    .filter(|r| r.is_simbot)
+                else {
                     continue;
                 };
                 let lines = client::read_pending(role, &world.player_tables);
@@ -797,6 +836,7 @@ fn event_of(bot: &BotProfile, tick: u64, event: EventKind, reason: Option<Reason
 /// Commands run without the lock of the host, because a command can need it (near chat, Bot Card).
 pub fn tick(world: &World, now: u64) {
     let start = std::time::Instant::now();
+    companion::sync_custom_companions_to_leader(world);
     let cmds = match lock_host(world).as_mut() {
         Some(host) => host.plan_tick(world, now),
         None => return,
@@ -1947,12 +1987,12 @@ mod tests {
         let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
         {
             let scene = Scene { world: &world, now: 0, cfg: &host.config, bands: &[], teams: &teams,
-                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new() };
+                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
             assert_ne!(life.party(&scene, &mut me), Act::Pass, "follow leader outside 280 px");
         }
         positions.insert("leader".into(), (map, x + 10, y));
         let scene = Scene { world: &world, now: 1, cfg: &host.config, bands: &[], teams: &teams,
-            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new() };
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
         life.start_tick(&scene);
         assert_eq!(life.party(&scene, &mut me), Act::Pass);
         assert_eq!(life.choose_prey(&scene, &me).map(|p| p.id), Some(802));
@@ -1991,7 +2031,7 @@ mod tests {
         let targets = HashMap::from([("simbot:1".into(), "leader".into())]);
         let teams = HashMap::from([("simbot:1".into(), 7)]);
         let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
-            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[], pk_targets: &HashMap::new() };
+            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
         let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
         let act = Life::default().party(&scene, &mut me);
         assert_eq!(act, Act::Cmd(format!("aura {skill}")));
@@ -2000,6 +2040,89 @@ mod tests {
         let reply = crate::listen::commands::command(&format!("aura {skill}"), &mut Some("simbot:1".into()), 0, &world);
         assert!(reply.contains(&format!("ok aura {skill}")), "{reply}");
         assert_eq!(world.accounts.lock().unwrap()["simbot:1"].role.as_ref().unwrap().active_aura.map(|a| a.0), Some(skill));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn emei_heals_with_93_and_kunlun_casts_171_178_buffs() {
+        let (world, dir) = training_world("emei-kunlun-buffs", 1, &[(20, 49, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let guard = crate::module::simbot::lock_host(&world);
+        let host = guard.as_ref().unwrap();
+        let cfg = host.config.clone();
+        let mut bot = host.snapshot.bots[0].clone();
+        bot.archetype = "custom".into();
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+        role.team_id = 7;
+        role.stats.fight_state = 1;
+        role.stats.mana = role.stats.mana_max;
+        role.stats.learn_magic(93, 5);
+        role.stats.learn_magic(171, 5);
+        role.stats.learn_magic(173, 5);
+        let (map, x, y) = (role.world, role.x, role.y);
+        let leaders = HashMap::from([("simbot:1".into(), "leader".into())]);
+        let positions = HashMap::from([("leader".into(), (map, x + 100, y))]);
+        let teams = HashMap::from([("simbot:1".into(), 7)]);
+
+        // 1. Emei 93 heals hurt real player first.
+        let hurt_allies = HashMap::from([(
+            "simbot:1".into(),
+            vec![social::AllySnapshot {
+                player_id: 42,
+                world: map,
+                x: x + 100,
+                y,
+                hp_pct: 50,
+                is_real: true,
+                active_states: vec![],
+            }],
+        )]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &HashMap::new(), npcs: &[], ground: &[],
+            pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &hurt_allies };
+        let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
+        assert_eq!(Life::default().party(&scene, &mut me), Act::Cmd("cast 93 @42".into()));
+
+        // 2. Kunlun casts 171 first when ally is at full HP and missing buffs.
+        let healthy_allies = HashMap::from([(
+            "simbot:1".into(),
+            vec![social::AllySnapshot {
+                player_id: 42,
+                world: map,
+                x: x + 100,
+                y,
+                hp_pct: 100,
+                is_real: true,
+                active_states: vec![],
+            }],
+        )]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &HashMap::new(), npcs: &[], ground: &[],
+            pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &healthy_allies };
+        assert_eq!(Life::default().party(&scene, &mut me), Act::Cmd("cast 171 @42".into()));
+
+        // 3. Once 171 is active on the ally, skips 171 and casts 173.
+        let has_171 = HashMap::from([(
+            "simbot:1".into(),
+            vec![social::AllySnapshot {
+                player_id: 42,
+                world: map,
+                x: x + 100,
+                y,
+                hp_pct: 100,
+                is_real: true,
+                active_states: vec![171],
+            }],
+        )]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &HashMap::new(), npcs: &[], ground: &[],
+            pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &has_171 };
+        assert_eq!(Life::default().party(&scene, &mut me), Act::Cmd("cast 173 @42".into()));
+
+        drop(accounts);
+        drop(guard);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2208,7 +2331,7 @@ mod tests {
         for file in fs::read_dir(folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            if name == "birth.rs" || path.is_dir() {
+            if name == "birth.rs" || name == "companion.rs" || path.is_dir() {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();

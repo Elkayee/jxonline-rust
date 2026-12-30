@@ -3,12 +3,12 @@ use crate::combat::CombatStatus;
 use crate::item::ItemInstance;
 use std::path::Path;
 
-fn tables() -> PlayerTables {
+pub(crate) fn tables() -> PlayerTables {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     PlayerTables::load(&DataRoot::open(path).expect("server data"))
 }
 
-fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
+pub(crate) fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
     let mut stats = CharacterStats::new_wood(tables);
     stats.camp = camp;
     stats.cur_camp = camp;
@@ -40,6 +40,9 @@ fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
         action_ready_frame: 0,
         skill_next_cast_frame: std::collections::HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -801,5 +804,34 @@ fn forbid_enmity_blocks_open_revenge_529() {
     assert_eq!(open_revenge(&mut acc, "a", "b", 0), Err("Khu vực này cấm cừu sát!"));
     acc.get_mut("a").unwrap().role.as_mut().unwrap().stats.forbid_enmity = false;
     assert!(open_revenge(&mut acc, "a", "b", 0).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn revenge_shxt_messages_and_world_change_close_806() {
+    let dir = std::env::temp_dir().join(format!("jx_pk_revenge_806_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = jx_data::DataRoot::open(&dir).expect("temp root");
+    let t = PlayerTables::load(&root);
+    let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0))]);
+
+    open_revenge(&mut acc, "a", "b", 100).unwrap();
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "B cùng với bạn cừu sát!"));
+    assert!(r(&mut acc, "b").pending_msgs.iter().any(|m| m == "A cùng với bạn cừu sát!"));
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "Sau 10 giây bắt đầu tiến hành cừu sát!"));
+
+    tick(&mut acc, 280);
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "Bây giờ bắt đầu tiến hành cừu sát!"));
+    assert!(r(&mut acc, "b").pending_msgs.iter().any(|m| m == "Bây giờ bắt đầu tiến hành cừu sát!"));
+
+    // Switching map (`KPlayerSet::PrepareExchange` `0x080dcb57`) closes revenge for both with SHXT message.
+    r(&mut acc, "a").pending_msgs.clear();
+    r(&mut acc, "b").pending_msgs.clear();
+    r(&mut acc, "b").world = 53;
+    tick(&mut acc, 281);
+    assert!(r(&mut acc, "a").revenge.is_none());
+    assert!(r(&mut acc, "b").revenge.is_none());
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!"));
+    assert!(r(&mut acc, "b").pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!"));
     let _ = std::fs::remove_dir_all(&dir);
 }
