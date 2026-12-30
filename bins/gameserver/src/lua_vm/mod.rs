@@ -568,6 +568,16 @@ pub enum NpcOp {
     SetDeathScript { npc_id: u32, script: String },
     Hide { world_id: i32, name: String, frames: u64 },
     SetParam { npc_id: i32, idx: i32, val: i32 },
+    DropItem {
+        world_id: i32,
+        x: i32,
+        y: i32,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+        series: u8,
+    },
     DropRateItem {
         npc_index: i32,
         count: i32,
@@ -623,6 +633,8 @@ pub struct LuaWorldSnapshot {
     pub map_info_files: HashMap<i32, String>,
     /// `npc_id -> (mps_x, mps_y, world_id)` for `GetNpcPos` (`0x0813ec60`).
     pub npc_positions: HashMap<u32, (i32, i32, i32)>,
+    /// Online player indices grouped by their current map.
+    pub map_players: HashMap<i32, Vec<u32>>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -639,6 +651,7 @@ impl Default for LuaWorldSnapshot {
             glb_values: HashMap::new(),
             map_info_files: HashMap::new(),
             npc_positions: HashMap::new(),
+            map_players: HashMap::new(),
         }
     }
 }
@@ -1046,6 +1059,7 @@ fn register_jx_api(st: &LuaState) {
         ("PutMessage", cb_put_message),
         ("GetPos", cb_get_pos),
         ("GetPlayerCount", cb_get_player_count),
+        ("GetMapPlayerList", cb_get_map_player_list),
         ("GetServerName", cb_get_server_name),
         ("SetDeathScript", cb_set_death_script),
         ("AddNpc", cb_add_npc),
@@ -1084,6 +1098,7 @@ fn register_jx_api(st: &LuaState) {
         ("IncludeForRegionVer", cb_noop_zero),
         ("ST_GetTransLifeCount", cb_noop_zero),
         ("Ladder_NewLadder", cb_noop_zero),
+        ("Ladder_GetLadderInfo", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
         ("BT_LeaveBattle", cb_bt_leave_battle),
@@ -1179,6 +1194,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetNpcParam", cb_get_npc_param),
         ("SetNpcParam", cb_set_npc_param),
         ("NPCINFO_GetSeries", cb_npcinfo_get_series),
+        ("DropItem", cb_drop_item),
         ("ITEM_DropRateItem", cb_item_drop_rate_item),
         ("PushString", cb_push_string),
         ("AppendString", cb_append_string),

@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::chat_ui::ChatState;
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
@@ -50,9 +49,7 @@ pub fn handle_horse_and_potions(
     f: Res<Form>,
     hotkeys: crate::hotkeys::Hotkeys,
     dialog: Res<DialogState>,
-    chat: Res<ChatState>,
-    minimap: Res<crate::minimap::MinimapState>,
-    p0: Res<crate::p0_ui::P0State>,
+    kb_focus: Option<Res<crate::ui_kit::UiKeyboardFocus>>,
     ui_state: Res<InGameUiState>,
     inv: Res<crate::inv_ui::InventoryState>,
     magics: Res<MagicItemCatalog>,
@@ -73,7 +70,7 @@ pub fn handle_horse_and_potions(
     }
     if dialog.dead || stats.hp <= 0 {
         actions.use_potion = None;
-    } else if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !dialog.open {
+    } else if !kb_focus.as_deref().is_some_and(|k| k.is_blocked()) && !dialog.open {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleHorse)
             || std::mem::take(&mut actions.toggle_horse)
         {

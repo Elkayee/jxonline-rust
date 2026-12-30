@@ -28,9 +28,9 @@ pub const PANEL_W: f32 = 272.0;
 pub const PANEL_H: f32 = 292.0;
 const PANEL_H_RECRUIT: f32 = 448.0;
 
-/// Title bar region (left of the close button) is draggable.
+/// Title bar region (left of the `"Đóng"` close button) is draggable.
 pub fn is_bare_at(p: Vec2) -> bool {
-    p.x >= 0.0 && p.x < PANEL_W - 34.0 && p.y >= 0.0 && p.y < 30.0
+    p.x >= 0.0 && p.x < PANEL_W - 58.0 && p.y >= 0.0 && p.y < 32.0
 }
 const COMP_ROWS: usize = 6;
 const MIN_LEVEL: i32 = 1;
@@ -1158,5 +1158,18 @@ mod tests {
         assert_eq!(s.confirm_delete_id, Some(4));
         assert!(s.request_delete(4));
         assert_eq!(s.confirm_delete_id, None);
+    }
+
+    #[test]
+    fn is_bare_at_excludes_close_button_and_body() {
+        assert!(is_bare_at(Vec2::new(40.0, 14.0)));
+        assert!(is_bare_at(Vec2::new(PANEL_W - 60.0, 14.0)));
+        // Close button spans x = 216..260 (PANEL_W - 56..PANEL_W - 12).
+        assert!(!is_bare_at(Vec2::new(PANEL_W - 56.0, 14.0)));
+        assert!(!is_bare_at(Vec2::new(PANEL_W - 34.0, 14.0)));
+        assert!(!is_bare_at(Vec2::new(PANEL_W - 20.0, 14.0)));
+        // Body area below title bar is interactive, not draggable.
+        assert!(!is_bare_at(Vec2::new(60.0, 40.0)));
+        assert!(!is_bare_at(Vec2::new(-1.0, 14.0)));
     }
 }

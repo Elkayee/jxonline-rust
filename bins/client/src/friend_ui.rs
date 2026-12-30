@@ -21,12 +21,13 @@ use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::chat_ui::ChatState;
 use crate::files::{full_frame_image, Files};
 use crate::hud_ui::UiBlocker;
-use crate::ui::{load_spr_crop, load_spr_frame, load_spr_frames};
+use crate::ui::{load_spr_crop, load_spr_frame};
 #[cfg(test)]
 use crate::ui::Ini;
 use crate::ui_kit::{
-    hit_test_opt, wheel_line_delta, ContextMenuItem, ContextMenuSelected, ContextMenuState,
-    ModalPromptResult, ModalPromptState, PromptValue, ScrollListState, TextField, UiKeyboardFocus,
+    centered_scaled_node, hit_test_opt, scaled_node, sync_window_node, wheel_line_delta,
+    ContextMenuItem, ContextMenuSelected, ContextMenuState, ModalPromptResult, ModalPromptState,
+    PromptValue, ScrollListState, SprButtonFrames, TabBarState, TextField, UiKeyboardFocus,
     UiWindow, UiWindowClosed,
 };
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
@@ -34,6 +35,7 @@ use crate::{Form, Net};
 
 pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
 pub const FRIEND_WINDOW_ID: &str = "friend_panel";
+const FRIEND_INVITE_WINDOW_ID: &str = "friend_invite";
 const FRIEND_PROMPT_TAG: &str = "friend_prompt";
 const FRIEND_CTX_TAG: &str = "friend_ctx";
 const MOVE_GROUP_IDS: [&str; 12] = [
@@ -52,26 +54,26 @@ const COLOR_GROUP_OVER: Color = Color::srgb_u8(173, 174, 173);
 const COLOR_UNIT_TEXT: Color = Color::srgb_u8(218, 255, 165);
 const COLOR_UNIT_SEL: Color = Color::srgb_u8(255, 253, 122);
 const COLOR_UNIT_OVER: Color = Color::srgb_u8(0, 255, 0);
-const COLOR_WHISPER_NAME: Color = Color::srgb_u8(125, 255, 216);
 const PANEL_BG: Color = Color::srgba(0.07, 0.07, 0.06, 0.96);
 const BORDER_GOLD: Color = Color::srgba(0.86, 0.70, 0.36, 0.90);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 
-// Exact geometry from `lieu_thien_chu_song_khau.ini` & real `.spr` frame headers:
-// - `hao_huu_qq-thuong_bo_phan.spr`: 124x80 (y=0..24 "LIÊN LẠC", y=27..40 & 46..59 4 unit slots, y=67..77 ScrollUp)
+// Geometry from `lieu_thien_chu_song_khau.ini` & real `.spr` frame headers, cropped cleanly
+// to remove the redundant top/bottom ScrollUp & ScrollDown strips (replaced by right-edge scrollbar & wheel):
+// - `hao_huu_qq-thuong_bo_phan.spr`: 124x80, cropped y=0..63 (y=0..24 "LIÊN LẠC", y=27..59 4 unit slots, y=60..62 bezel)
 // - `hao_huu_qq-trung_bo_phan.spr`: 120x14 (clean interior rows y=1..12 tiled into a seamless 124x140 body)
-// - `hao_huu_qq-ha_bo_phan.spr`: 124x76, cropped from y=13..76 (63px starting on the black bar above ScrollDown:
-//   y=3..13 ScrollDown, y=17..35 Invisible, y=41..59 Find/Close)
+// - `hao_huu_qq-ha_bo_phan.spr`: 124x76, cropped y=26..76 (50px starting on the black top border above Invisible:
+//   y=4..22 Invisible, y=28..46 Find/Close)
 // - `thong_dung_tha_dong_dieu.spr`: 13x27 scrollbar thumb on the right edge of the list (x=108..118).
-const SCALE: f32 = 1.24;
+const SCALE: f32 = 1.60;
 const MAIN_W: f32 = 124.0;
-const TOP_H: f32 = 80.0;
+const TOP_H: f32 = 63.0;
 const MID_ROW_H: f32 = 14.0;
 const VISIBLE_ROWS: usize = 10;
 const MID_H: f32 = MID_ROW_H * VISIBLE_ROWS as f32; // 140 px (10 uniform rows)
-const TAIL_Y: f32 = TOP_H + MID_H; // 220 px
-const TAIL_CROP_Y: u32 = 13;
-const TAIL_CROP_H: f32 = 63.0; // 76 - 13
+const TAIL_Y: f32 = TOP_H + MID_H; // 203 px
+const TAIL_CROP_Y: u32 = 26;
+const TAIL_CROP_H: f32 = 50.0; // 76 - 26
 const LIST_LEFT: f32 = 6.0;
 const LIST_W: f32 = 101.0;
 const SCROLL_LEFT: f32 = 108.0;
@@ -86,8 +88,6 @@ const SPR_TAIL: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-ha_bo_phan.spr";
 const SPR_GROUP: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-to_nut.spr";
 const SPR_FIND: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-tra_trao.spr";
 const SPR_CLOSE: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-quan_be.spr";
-const SPR_SCROLL_UP: &str = r"\Spr\Ui3\hao_huu_qq\qq_chu_gioi_dien_huong_thuong_nut.spr";
-const SPR_SCROLL_DOWN: &str = r"\Spr\Ui3\hao_huu_qq\qq_chu_gioi_dien_huong_ha_nut.spr";
 const SPR_INVISIBLE: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-an_than.spr";
 const SPR_SCROLL_THUMB: &str = r"\Spr\Ui3\hao_huu_qq\thong_dung_tha_dong_dieu.spr";
 
@@ -103,6 +103,15 @@ pub enum FriendUnit {
 
 impl FriendUnit {
     pub const ALL: [Self; 4] = [Self::Friend, Self::Brother, Self::Enemy, Self::Other];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Friend => 0,
+            Self::Brother => 1,
+            Self::Enemy => 2,
+            Self::Other => 3,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -408,10 +417,10 @@ impl FriendState {
         }
     }
 
-    pub fn scroll_by(&mut self, delta: i32) {
-        let total = self.visible_rows().len();
-        self.list.set_total(total);
-        self.list.scroll_by(delta as isize);
+    pub fn unit_tab_bar(&self) -> TabBarState {
+        let mut bar = TabBarState::new(FriendUnit::ALL.len());
+        bar.select(self.active_unit.index());
+        bar
     }
 
     pub fn select_unit(&mut self, unit: FriendUnit) {
@@ -692,13 +701,8 @@ pub(crate) struct FriendListBg(usize);
 pub(crate) enum FriendPanelBtn {
     Find,
     Close,
-    ScrollUp,
-    ScrollDown,
     Invisible,
 }
-
-#[derive(Component)]
-pub(crate) struct FriendBtnFrames(Vec<Handle<Image>>);
 
 #[derive(Component)]
 pub(crate) struct FriendInviteRoot;
@@ -761,7 +765,7 @@ fn build_seamless_mid_image(files: &Files, images: &mut Assets<Image>, h_px: u32
 }
 
 pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
-    let top_img = load_spr_frame(files, images, SPR_TOP, 0).unwrap_or_default();
+    let top_img = load_spr_crop(files, images, SPR_TOP, 0, 0, 0, MAIN_W as u32, TOP_H as u32).unwrap_or_default();
     let mid_img = build_seamless_mid_image(files, images, MID_H as u32);
     let tail_img = load_spr_crop(
         files,
@@ -776,11 +780,9 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
     .unwrap_or_default();
     let group_img = load_spr_frame(files, images, SPR_GROUP, 0).unwrap_or_default();
     let scroll_thumb_img = load_spr_frame(files, images, SPR_SCROLL_THUMB, 0).unwrap_or_default();
-    let find_frames = load_spr_frames(files, images, SPR_FIND);
-    let close_frames = load_spr_frames(files, images, SPR_CLOSE);
-    let up_frames = load_spr_frames(files, images, SPR_SCROLL_UP);
-    let down_frames = load_spr_frames(files, images, SPR_SCROLL_DOWN);
-    let inv_frames = load_spr_frames(files, images, SPR_INVISIBLE);
+    let find_frames = SprButtonFrames::from_spr(files, images, SPR_FIND, 0, 1, 2, None);
+    let close_frames = SprButtonFrames::from_spr(files, images, SPR_CLOSE, 0, 1, 2, None);
+    let inv_frames = SprButtonFrames::from_spr(files, images, SPR_INVISIBLE, 0, 1, 0, None);
 
     let top_px = s(TOP_H);
     let tail_y_px = s(TAIL_Y);
@@ -807,17 +809,10 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             FriendPanelRoot,
         ))
         .with_children(|root| {
-            // Top frame art (`hao_huu_qq-thuong_bo_phan.spr`, 124 x 80: header "LIÊN LẠC" + 4 unit slots + ScrollUp strip).
+            // Top frame art (`hao_huu_qq-thuong_bo_phan.spr` cropped y=0..63: header "LIÊN LẠC" + 4 unit slots + bezel).
             root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    top: Val::Px(0.0),
-                    width: Val::Px(s(MAIN_W)),
-                    height: Val::Px(top_px),
-                    ..default()
-                },
-                ImageNode { image: top_img, ..default() },
+                scaled_node((0.0, 0.0, MAIN_W, TOP_H), SCALE),
+                ImageNode::new(top_img),
             ));
             // Seamless middle list body (`124 x MID_H`, zero horizontal seams, borders flush with Top/Tail).
             root.spawn((
@@ -829,9 +824,9 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     height: Val::Px(mid_h_px),
                     ..default()
                 },
-                ImageNode { image: mid_img, ..default() },
+                ImageNode::new(mid_img),
             ));
-            // Bottom frame art (`hao_huu_qq-ha_bo_phan.spr` cropped from y=13..76: black bar + ScrollDown + Invisible + Find/Close).
+            // Bottom frame art (`hao_huu_qq-ha_bo_phan.spr` cropped y=26..76: top border + Invisible + Find/Close).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -841,31 +836,25 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     height: Val::Px(tail_h_px),
                     ..default()
                 },
-                ImageNode { image: tail_img, ..default() },
+                ImageNode::new(tail_img),
             ));
 
-            // Buttons placed at exact `lieu_thien_chu_song_khau.ini` pixel coordinates inside Top (80px) & Tail (y=13..76).
-            let mut spawn_spr_btn = |btn: FriendPanelBtn, left: f32, top_exact: f32, w: f32, h: f32, frames: Vec<Handle<Image>>| {
-                let first = frames.first().cloned().unwrap_or_default();
-                root.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(s(left)),
-                        top: Val::Px(top_exact),
-                        width: Val::Px(s(w)),
-                        height: Val::Px(s(h)),
-                        ..default()
-                    },
-                    ImageNode { image: first, ..default() },
-                    FriendBtnFrames(frames),
-                    btn,
-                ));
-            };
-            spawn_spr_btn(FriendPanelBtn::ScrollUp, 54.0, s(67.0), 16.0, 10.0, up_frames);
-            spawn_spr_btn(FriendPanelBtn::ScrollDown, 54.0, tail_y_px + s(3.0), 16.0, 10.0, down_frames);
-            spawn_spr_btn(FriendPanelBtn::Invisible, 4.0, tail_y_px + s(17.0), 116.0, 18.0, inv_frames);
-            spawn_spr_btn(FriendPanelBtn::Find, 4.0, tail_y_px + s(41.0), 44.0, 18.0, find_frames);
-            spawn_spr_btn(FriendPanelBtn::Close, 76.0, tail_y_px + s(41.0), 44.0, 18.0, close_frames);
+            // Footer buttons (`Invisible`, `Find`, `Close`) via shared `ui_kit::SprButtonFrames`.
+            for (btn, left, top_off, w, h, frames) in [
+                (FriendPanelBtn::Invisible, 4.0, 4.0, 116.0, 18.0, inv_frames),
+                (FriendPanelBtn::Find, 4.0, 28.0, 44.0, 18.0, find_frames),
+                (FriendPanelBtn::Close, 76.0, 28.0, 44.0, 18.0, close_frames),
+            ] {
+                let node = Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(s(left)),
+                    top: Val::Px(tail_y_px + s(top_off)),
+                    width: Val::Px(s(w)),
+                    height: Val::Px(s(h)),
+                    ..default()
+                };
+                SprButtonFrames::spawn_on(root, node, frames, btn);
+            }
 
             // 10 MemberList / GroupBtn slots (`HAlign=1` centered, no ASCII `-`/`+` prefix).
             for i in 0..VISIBLE_ROWS {
@@ -936,29 +925,19 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                         height: Val::Px(s(SCROLL_THUMB_H)),
                         ..default()
                     },
-                    ImageNode { image: scroll_thumb_img, ..default() },
+                    ImageNode::new(scroll_thumb_img),
                     FriendScrollThumb,
                 ));
             });
 
             // 4 Unit tabs sitting transparently inside the 4 recessed dark slots of `hao_huu_qq-thuong_bo_phan.spr`.
             for unit in FriendUnit::ALL {
-                let (x, y, w, h) = unit.rect();
                 root.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(s(x)),
-                        top: Val::Px(s(y)),
-                        width: Val::Px(s(w)),
-                        height: Val::Px(s(h)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
+                    centered_scaled_node(unit.rect(), SCALE),
                     BackgroundColor(Color::NONE),
                     BitmapText {
                         text: unit.label().into(),
-                        size: UiFont::XS,
+                        size: UiFont::SM,
                         color: COLOR_UNIT_TEXT,
                         border: Color::srgb_u8(23, 68, 0),
                         align: Align::Center,
@@ -990,6 +969,8 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             GlobalZIndex(UiLayer::POPUP),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::FriendPopup, UiLayer::POPUP),
+            UiWindow::new(FRIEND_INVITE_WINDOW_ID, UiSurfaceKind::FriendPopup, UiLayer::POPUP)
+                .closable_by_esc(false),
             FriendInviteRoot,
         ))
         .with_children(|box_| {
@@ -1309,14 +1290,6 @@ pub fn update_friend_ui(
                         kit.ctx_menu.close();
                         audio.play_ui(UiSound::WndOpenClose);
                     }
-                    FriendPanelBtn::ScrollUp => {
-                        state.scroll_by(-1);
-                        audio.play_ui(UiSound::OverOutgameBtn);
-                    }
-                    FriendPanelBtn::ScrollDown => {
-                        state.scroll_by(1);
-                        audio.play_ui(UiSound::OverOutgameBtn);
-                    }
                     FriendPanelBtn::Invisible => {
                         let next = !state.invisible;
                         state.invisible = next;
@@ -1403,6 +1376,7 @@ pub fn update_friend_ui(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_friend_ui(
     f: Res<Form>,
+    mouse: Res<ButtonInput<MouseButton>>,
     pointer: Res<UiPointerState>,
     state: Res<FriendState>,
     mut panel_q: Query<(&mut UiWindow, &mut Node), (With<FriendPanelRoot>, Without<FriendScrollThumb>)>,
@@ -1417,7 +1391,7 @@ pub(crate) fn sync_friend_ui(
     >,
     mut row_txt_q: Query<(&FriendListSlot, &mut BitmapText), Without<FriendUnitTab>>,
     mut btn_q: Query<
-        (&FriendPanelBtn, &FriendBtnFrames, &ComputedNode, &UiGlobalTransform, &mut ImageNode),
+        (&FriendPanelBtn, &SprButtonFrames, &ComputedNode, &UiGlobalTransform, &mut ImageNode),
         Without<FriendListBg>,
     >,
 ) {
@@ -1425,16 +1399,14 @@ pub(crate) fn sync_friend_ui(
     let open = f.in_game && state.open;
 
     for (mut win, mut node) in &mut panel_q {
-        if win.open != open {
-            win.open = open;
-        }
-        node.display = if open { Display::Flex } else { Display::None };
+        sync_window_node(&mut win, &mut node, open);
     }
 
     if open {
         let allow_panel_hover = pointer.allows(UiSurfaceKind::FriendPanel);
+        let active_tab = state.unit_tab_bar().active;
         for (tab, cn, tf, mut txt) in &mut unit_q {
-            let sel = state.active_unit == tab.0;
+            let sel = tab.0.index() == active_tab;
             let hot = allow_panel_hover && hit_test_opt(phys_cursor, cn, tf);
             txt.color = if sel {
                 COLOR_UNIT_SEL
@@ -1450,14 +1422,16 @@ pub(crate) fn sync_friend_ui(
             };
         }
 
+        let pressed = mouse.pressed(MouseButton::Left);
         for (btn, frames, cn, tf, mut img) in &mut btn_q {
             let hot = allow_panel_hover && hit_test_opt(phys_cursor, cn, tf);
-            let frame_idx = match btn {
-                FriendPanelBtn::Invisible => usize::from(state.invisible),
-                _ => if hot && frames.0.len() > 2 { 2 } else { 0 },
-            };
-            if let Some(h) = frames.0.get(frame_idx).or_else(|| frames.0.first()) {
-                img.image = h.clone();
+            match btn {
+                FriendPanelBtn::Invisible => {
+                    frames.apply(&mut img, true, state.invisible, false, false);
+                }
+                _ => {
+                    frames.apply(&mut img, true, false, hot, hot && pressed);
+                }
             }
         }
 
@@ -1513,7 +1487,7 @@ pub(crate) fn sync_friend_ui(
                     ..
                 }) => {
                     txt.text = format!("{name} ({online_count}/{total_count})");
-                    txt.size = UiFont::XS;
+                    txt.size = UiFont::SM;
                     txt.color = if hot { COLOR_GROUP_OVER } else { COLOR_GROUP_TEXT };
                 }
                 Some(ListRow::Member {
@@ -1542,13 +1516,13 @@ pub(crate) fn sync_friend_ui(
 pub(crate) fn sync_friend_overlays(
     f: Res<Form>,
     state: Res<FriendState>,
-    mut invite_root_q: Query<&mut Node, With<FriendInviteRoot>>,
+    mut invite_root_q: Query<(&mut UiWindow, &mut Node), With<FriendInviteRoot>>,
     mut invite_txt_q: Query<&mut BitmapText, With<FriendInviteText>>,
 ) {
     // Incoming Friend Invite Prompt (context menu & text prompt are rendered by `ui_kit`).
     let show_invite = f.in_game && !state.pending_invites.is_empty();
-    for mut node in &mut invite_root_q {
-        node.display = if show_invite { Display::Flex } else { Display::None };
+    for (mut win, mut node) in &mut invite_root_q {
+        sync_window_node(&mut win, &mut node, show_invite);
     }
     if let Some(req) = state.pending_invites.front() {
         for mut txt in &mut invite_txt_q {
@@ -1614,12 +1588,16 @@ mod tests {
         assert!(matches!(&friend_rows[0], ListRow::Group { name, online_count: 1, total_count: 1, .. } if name == DEFAULT_FRIEND_GROUP));
         assert!(matches!(&friend_rows[1], ListRow::Member { name, online: true, .. } if name == "Alice"));
 
-        // Tab 1..3: Brother / Enemy / Other (Blacklist).
+        // Tab 1..3: Brother / Enemy / Other (Blacklist), synced via `ui_kit::TabBarState`.
+        assert_eq!(st.unit_tab_bar().active, 0);
         st.select_unit(FriendUnit::Brother);
+        assert_eq!(st.unit_tab_bar().active, 1);
         assert_eq!(st.visible_rows().len(), 1);
         st.select_unit(FriendUnit::Enemy);
+        assert_eq!(st.unit_tab_bar().active, 2);
         assert_eq!(st.visible_rows().len(), 1);
         st.select_unit(FriendUnit::Other);
+        assert_eq!(st.unit_tab_bar().active, 3);
         assert_eq!(st.visible_rows().len(), 1);
 
         // Group rename / move / delete server events keep state consistent.
@@ -1689,7 +1667,16 @@ mod tests {
         assert_eq!(spr_size(SPR_TOP), (124, 80));
         assert_eq!(spr_size(SPR_TAIL), (124, 76));
         assert_eq!(spr_size(SPR_MID), (120, 14));
+        // Cropped panel dimensions at `SCALE = 1.60` (redundant ScrollUp/ScrollDown strips removed)
+        // fit cleanly below the minimap and above the bottom HUD bar on 720p+ logical canvas.
+        assert_eq!(s(MAIN_W), 198.0);
+        let panel_h_px = s(TAIL_Y) + s(TAIL_CROP_H);
         assert!(PANEL_TOP_BELOW_MINIMAP >= 180.0, "Friend panel must sit cleanly below minimap");
+        assert!(
+            PANEL_TOP_BELOW_MINIMAP + panel_h_px <= 720.0 - crate::ui_manager::BOTTOM_HUD_H,
+            "Friend panel bottom ({}) must stay above bottom HUD bar",
+            PANEL_TOP_BELOW_MINIMAP + panel_h_px
+        );
         for (unit, sec) in [
             (FriendUnit::Friend, "UnitBtnFriend"),
             (FriendUnit::Brother, "UnitBtnBrother"),
@@ -1706,8 +1693,6 @@ mod tests {
             SPR_GROUP,
             SPR_FIND,
             SPR_CLOSE,
-            SPR_SCROLL_UP,
-            SPR_SCROLL_DOWN,
             SPR_INVISIBLE,
             SPR_SCROLL_THUMB,
         ] {

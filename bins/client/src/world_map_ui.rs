@@ -480,6 +480,7 @@ pub fn update_world_map(
     dialog: Res<DialogState>,
     chat: Res<ChatState>,
     minimap: Res<crate::minimap::MinimapState>,
+    kb_focus: Option<Res<crate::ui_kit::UiKeyboardFocus>>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut wm: ResMut<WorldMapState>,
@@ -492,7 +493,12 @@ pub fn update_world_map(
     if let Some((wid, _, _)) = f.spawn {
         wm.current_world = wid;
     }
-    if !chat.typing && !minimap.blocks_keyboard() && !dialog.open && ui_pointer.active_modal.is_none() {
+    if !chat.typing
+        && !minimap.blocks_keyboard()
+        && !kb_focus.as_deref().is_some_and(|k| k.is_blocked())
+        && !dialog.open
+        && ui_pointer.active_modal.is_none()
+    {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleWorldMap) {
             wm.open = !wm.open;
             wm.cave = false;
