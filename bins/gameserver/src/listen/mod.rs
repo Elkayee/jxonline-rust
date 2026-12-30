@@ -52,6 +52,12 @@ pub(crate) enum ActiveDialog {
         script: String,
         ok_cb: String,
     },
+    AskNumber {
+        script: String,
+        callback: String,
+        min: i32,
+        max: i32,
+    },
 }
 
 pub(crate) struct Role {

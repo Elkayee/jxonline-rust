@@ -2104,4 +2104,26 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **`KPlayer::SavePlayerBaseInfo` (`0x080d7b60`) & `KPlayer::Load` (`0x080d8a90`):** lưu `m_bUseReviveIdWhenLogin` vào `TRoleBaseInfo.cUseRevive` (`pRoleBuffer[0x6c]`); khi `cUseRevive != 0` lúc đăng nhập lại, `KPlayer::Load` đưa nhân vật về `m_sLoginRevivalPos` thay vì tọa độ thoát game cũ (`ientergameid/x/y`) và đặt trạng thái phi chiến đấu (`fight_state = 0`).
 - **Rust (`jx-role`, `jx-player`, `gameserver`):** lưu `disabled_use_town_p`, `disabled_use_heart`, `disabled_stall`, `logout_rv` trong `RoleData` (đồng bộ cùng Task `135`); `MapRules::apply` dùng toán tử `|=` để không xóa nhầm cờ đã lưu; cả luồng `Role::from_role_data` lẫn đăng nhập lại vào `Role` cached đều áp dụng `logout_rv` đưa nhân vật về `rev_pos`.
 
+---
+
+## Phần 49 - Tẩy Tủy đảo: tẩy điểm kỹ năng (`RollbackSkill`) và tiềm năng (`DoClearPropCore`) (`#845`)
+
+Đối chiếu trực tiếp binary `re/dump/jx_linux_y`:
+
+- **`LuaRollBackSkills` (`0x0812bff0`) & `KSkillList::ClearSkillLevel` (`0x080fdbc0`):**
+  - `LuaRollBackSkills` lấy `KSkillList` của nhân vật (`Npc[m_nIndex].m_SkillList`, offset `+0x238`), gọi `KSkillList::ClearSkillLevel()`, gửi gói đồng bộ điểm kỹ năng `0x5e` (`15` byte) và trả về tổng số điểm đã hoàn lại.
+  - Bên trong `KSkillList::ClearSkillLevel`, với từng kỹ năng trong danh sách, binary tra bảng ảo `_ZTV6KSkill`:
+    - `vptr[0x9]` (`0x08107eb0`) = **`KSkill::IsExpSkill()`** (cột `IsExpSkill == 1` trong `Skills.txt`, gồm toàn bộ kỹ năng luyện độ thuần thục 9x như `302`, `318`, `319`, `321`, `322`, `323`, `325`, `328`, `330`, `336`, `337`, `339`, `340`, `342`, `353`, `355`, `357`, `359`, `361`, `362`, `365`, `368`, `372`, `374`, `375`, ...).
+    - `vptr[0x14]` (`0x08107ee0`) = **`KSkill::IsWeaponSkill()`** (cột `WeaponSkill == 1` trong `Skills.txt`, gồm `8` kỹ năng đánh vũ khí cơ bản: `1`, `2`, `53`, `229`, `230`, `231`, `232`, `418`).
+  - Chỉ các kỹ năng thỏa đồng thời `IsExpSkill() == 0` **và** `IsWeaponSkill() == 0` mới bị đặt cấp về `0` (qua `IncreaseLevel(nIdx, -level)`) và cộng vào tổng hoàn điểm; kỹ năng 9x (`IsExpSkill`) giữ nguyên cả cấp lẫn độ thuần thục `exp`.
+  - `DoClearSkillCore` trong `lo_nhan_ban_tang.lua` lưu cấp `HaveMagic(210)` (Khinh công) và `HaveMagic(400)` (Kiếp Phú Tế Bần) trước khi gọi `RollbackSkill()`, trừ đúng phần đã học khỏi `rollback_point`, gọi `AddMagicPoint(rollback_point)`, khôi phục `AddMagic(210, i)` / `AddMagic(400, j)`, rồi gọi `Talk(1, "KickOutSelf", ...)`.
+- **`LuaKickOutSelf` (`0x081364c0`):** gọi `KPlayer::KickOut(7)` (`0x080c0580`) để buộc client đăng nhập lại nhằm đồng bộ bảng kỹ năng; trên server Rust, `cb_kick_out_self` đánh dấu `skills_changed = true` và `emit_script_outcome_inner` tắt ngay vòng sáng (`active_aura`) nếu cấp hiệu dụng về `0` (gửi `aura 0\n`), xóa buff/bị động của kỹ năng bị tẩy và gọi `refresh_passives` trước khi gửi `stat_line`.
+- **`LuaGetStrg/Dex/Vit/Eng` (`0x081247f0`, `0x081248a0`, `0x08124730`, `0x08124950`):** tham số `0` trả chỉ số hiện tại (`m_nCur*` gồm cộng trang bị); tham số `1` hoặc `2` trả chỉ số cơ bản (`m_n*`); giá trị khác trả `nil`.
+- **`LuaAddStrg/Dex/Vit/Eng` (`0x0812a490`, `0x0812a510`, `0x0812a410`, `0x0812a590`) -> `KPlayer::AddBaseStrength` (`0x080c3ae0`) & các hàm cùng họ:**
+  - Nếu `delta > m_nAttributePoint` (`+0x25c38`) thì trả về ngay (không cộng dở dang, không tạo điểm thừa).
+  - Nếu `delta < 0` (như `DoClearPropCore` tính `base[series] - Get*(1) + GetByte(Task(88), 1..4)`), giảm chỉ số cơ bản và hoàn chính xác `-actual` về `m_nAttributePoint`, giữ bất biến tổng `str + dex + vit + eng + attr_points`.
+  - Sau khi đổi chỉ số cơ bản, gọi `KPlayer::UpdataCurData(0)` (`0x080c3610` -> `ResetAttribWithoutEnhance` -> `ReCalcState` -> `ReCalcEquip` `0x080c34e0`) và `SetNpcPhysicsDamage` (`0x080c38a0`).
+  - Trong Rust (`jx-player`), `CharacterStats::active_equip_mask()` dùng điểm bất động từ dưới lên kiểm tra đủ `8` điều kiện `KItemList::EnoughAttrib` (`0x080775d0`) nên trang bị không còn đủ `req_str/dex/vit/eng` sau khi tẩy tiềm năng tự mất hiệu lực cho đến khi cộng lại đủ điểm (mà không xóa mất vật phẩm), đồng thời `add_stat` và `adjust_stat_delta` đều gọi `recalc_equip_bonuses(tables)`.
+- **`LuaAskClientForNumber` (`0x08138c50`):** yêu cầu `4` đối số `(szCallback, nMin, nMax, szTitle)`, lưu `ActionScriptID` + tên hàm callback và gửi gói `0xa3` (`sub=2, type=1`). Server Rust hỗ trợ cả cộng trực tiếp bằng F3 (`addstat`) lẫn `ActiveDialog::AskNumber` + lệnh `asknum <val>` kiểm tra biên `[min, max]` trước khi gọi `enter_*_num(n_key)`.
+
 

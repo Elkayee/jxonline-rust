@@ -671,3 +671,477 @@ fn tay_tuy_dao_blocks_portal_heart_stall_and_persists_state_across_relog_844() {
     assert!(!r.stats.logout_rv);
     assert!(r.stats.disabled_use_town_p);
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn tay_tuy_dao_respec_skills_preserves_9x_210_400_clears_aura_and_conserves_points_845() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let (root, start, ..) = crate::open_data(data.to_str().unwrap(), None).expect("data/server");
+    let (slots, tables) = crate::find_maps(&root, Some(&[242]));
+    let maps = crate::load_maps(&root, &slots);
+    let world = build_world(
+        root,
+        &maps,
+        None,
+        start,
+        Modules::of_pack(&[]).unwrap(),
+        tables,
+        None,
+        None,
+    );
+
+    // Tạo nhân vật Thiếu Lâm cấp 90 trên Tẩy Tủy đảo (242) có đủ:
+    // - Đánh thường (1, 53)
+    // - Kỹ năng môn phái thường (14 lv 15, 10 lv 10)
+    // - Bị động (21 Dịch Cân Kinh lv 10) & vòng sáng đang bật (16 La Hán Trận lv 12)
+    // - Kỹ năng 9x luyện độ thuần thục IsExpSkill (318 Đạt Ma Độ Giang lv 16, exp 65432)
+    // - Khinh công (210 lv 1) & Kiếp Phú Tế Bần (400 lv 1)
+    let mut role = Role::from_role_data(
+        &jx_role::starter_role_data("respec_sk", "RespecSkill", 0, 0, 242),
+        &world.player_tables,
+        &world.item_catalog,
+        &world.obstacles,
+        (242, 1615 * 32, 3200 * 32),
+    );
+    role.stats.set_level(90, &world.player_tables);
+    role.stats.camp = 1;
+    role.stats.cur_camp = 1;
+    role.stats.faction = "少林派".into();
+    role.stats.set_disabled_func_bit(crate::player::DISABLED_FUNC_TOWN_P, true);
+    role.stats.tasks.insert(204, 1);
+    role.stats.tasks.insert(205, 1);
+    role.stats.tasks.insert(145, 3);
+    role.stats.learn_magic(14, 15);
+    role.stats.learn_magic(10, 10);
+    role.stats.learn_magic(21, 10); // passive (Dịch Cân Kinh)
+    role.stats.learn_magic(16, 12); // aura (La Hán Trận)
+    role.stats.learn_magic(318, 16); // 9x IsExpSkill
+    if let Some(sk) = role.stats.skills.iter_mut().find(|s| s.id == 318) {
+        sk.exp = 65_432;
+    }
+    role.stats.learn_magic(210, 1);
+    role.stats.learn_magic(400, 1);
+    role.stats.skill_points = 42; // 15 + 10 + 10 + 12 + 42 = 89 = level - 1
+
+    assert!(world.player_tables.skill_def(21).is_some_and(|d| d.is_passive()));
+    assert!(world.player_tables.skill_def(16).is_some_and(|d| d.is_aura));
+    assert!(world.player_tables.skill_def(318).is_some_and(|d| d.is_exp_skill));
+
+    // Bật vòng sáng 16 và nạp bị động 21 trước khi tẩy.
+    role.active_aura = Some((16, 12));
+    role.stats.set_aura_bonus(16, crate::player::AuraStateBonus { melee_ret_pct: 45, ..Default::default() });
+    role.stats.apply_skill_state(16, 12, 1800);
+    role.stats.refresh_passives(&world.player_tables, || world.root.lock().unwrap());
+    assert!(!role.stats.passive_bonuses.is_empty(), "bị động 21 phải có hiệu lực trước tẩy");
+
+    let refundable_total = |s: &crate::player::CharacterStats, tables: &crate::player::PlayerTables| -> i32 {
+        let spent: i32 = s
+            .skills
+            .iter()
+            .filter(|sk| {
+                !crate::player::CharacterStats::is_basic_attack(sk.id)
+                    && !matches!(sk.id, 210 | 400)
+                    && !tables.skill_def(sk.id).is_some_and(|d| d.weapon_skill || d.is_exp_skill)
+            })
+            .map(|sk| sk.level.max(0))
+            .sum();
+        spent + s.skill_points
+    };
+    let expected_total = refundable_total(&role.stats, &world.player_tables);
+    assert_eq!(expected_total, 89);
+
+    world.accounts.lock().unwrap().insert(
+        "respec_sk".into(),
+        Account {
+            password: String::new(),
+            role: Some(role),
+            active_session: Some(1),
+        },
+    );
+
+    // Thực thi DoClearSkillCore qua run_role_script + emit_script_outcome (đường lệnh server thật).
+    let run_clear_skill = |world: &World| -> String {
+        let (outcome, snap) =
+            crate::listen::commands::run_role_script(world, "respec_sk", NPC_THICH_MINH, "DoClearSkillCore")
+                .expect("DoClearSkillCore");
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("respec_sk").unwrap().role.as_mut().unwrap();
+        role.stats = snap.stats;
+        let mut out = String::new();
+        crate::listen::commands::emit_script_outcome(
+            NPC_THICH_MINH.into(),
+            outcome,
+            role,
+            &world.player_tables,
+            &world.root,
+            &world.modules,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        out
+    };
+
+    let out1 = run_clear_skill(&world);
+    assert!(out1.contains("aura 0\n"), "phải tắt vòng sáng 16 ngay khi tẩy kỹ năng: {out1}");
+    assert!(out1.contains("skills_end\n"), "phải đồng bộ lại danh sách kỹ năng");
+
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r = accounts.get("respec_sk").unwrap().role.as_ref().unwrap();
+        assert_eq!(r.active_aura, None);
+        assert!(r.stats.aura_bonuses.is_empty());
+        assert!(r.stats.passive_bonuses.is_empty(), "bị động cũ không được rò rỉ sau tẩy");
+        assert_eq!(r.stats.have_magic(14), 0);
+        assert_eq!(r.stats.have_magic(10), 0);
+        assert_eq!(r.stats.have_magic(21), 0);
+        assert_eq!(r.stats.have_magic(16), 0);
+        // 210, 400 và 9x IsExpSkill (318 + exp) phải giữ nguyên!
+        assert_eq!(r.stats.have_magic(210), 1);
+        assert_eq!(r.stats.have_magic(400), 1);
+        let sk318 = r.stats.skills.iter().find(|s| s.id == 318).expect("318");
+        assert_eq!(sk318.level, 16);
+        assert_eq!(sk318.exp, 65_432);
+        assert_eq!(r.stats.skill_points, expected_total);
+        assert_eq!(refundable_total(&r.stats, &world.player_tables), expected_total);
+    }
+
+    // Lặp tẩy lần 2 liên tiếp: không tăng, không mất điểm, vẫn giữ 210/400/318.
+    let _ = run_clear_skill(&world);
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r = accounts.get("respec_sk").unwrap().role.as_ref().unwrap();
+        assert_eq!(r.stats.skill_points, expected_total);
+        assert_eq!(r.stats.have_magic(210), 1);
+        assert_eq!(r.stats.have_magic(400), 1);
+        assert_eq!(r.stats.have_magic(318), 16);
+    }
+
+    // Cộng lại một phần kỹ năng, lưu JSON -> nạp lại (giả lập thoát game giữa chừng) -> tẩy lại lần 3.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("respec_sk").unwrap().role.as_mut().unwrap();
+        for _ in 0..5 {
+            r.stats.add_skill(14, &world.player_tables).unwrap();
+        }
+        assert_eq!(refundable_total(&r.stats, &world.player_tables), expected_total);
+        let saved = r.to_role_data("respec_sk");
+        let json = serde_json::to_string(&saved).unwrap();
+        let reloaded: jx_role::RoleData = serde_json::from_str(&json).unwrap();
+        let restored = Role::from_role_data(
+            &reloaded,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (242, 1615 * 32, 3200 * 32),
+        );
+        assert_eq!(refundable_total(&restored.stats, &world.player_tables), expected_total);
+        let sk318 = restored.stats.skills.iter().find(|s| s.id == 318).expect("318 after reload");
+        assert_eq!((sk318.level, sk318.exp), (16, 65_432));
+        *r = restored;
+    }
+    let _ = run_clear_skill(&world);
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r = accounts.get("respec_sk").unwrap().role.as_ref().unwrap();
+        assert_eq!(r.stats.skill_points, expected_total);
+        assert_eq!(refundable_total(&r.stats, &world.player_tables), expected_total);
+    }
+
+    // Trường hợp nhân vật CHƯA từng học 210 / 400 (`HaveMagic == -1`): không được cộng thêm điểm ảo.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("respec_sk").unwrap().role.as_mut().unwrap();
+        r.stats.skills.retain(|s| !matches!(s.id, 210 | 400));
+        r.stats.learn_magic(14, 10);
+        r.stats.skill_points = 79;
+        assert_eq!(refundable_total(&r.stats, &world.player_tables), 89);
+    }
+    let _ = run_clear_skill(&world);
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r = accounts.get("respec_sk").unwrap().role.as_ref().unwrap();
+        assert_eq!(r.stats.have_magic(210), -1);
+        assert_eq!(r.stats.have_magic(400), -1);
+        assert_eq!(r.stats.skill_points, 89);
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn tay_tuy_dao_respec_props_all_five_series_task88_gear_reqs_asknum_and_clear_types_845() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let (root, start, ..) = crate::open_data(data.to_str().unwrap(), None).expect("data/server");
+    let (slots, tables) = crate::find_maps(&root, Some(&[242]));
+    let maps = crate::load_maps(&root, &slots);
+    let world = build_world(
+        root,
+        &maps,
+        None,
+        start,
+        Modules::of_pack(&[]).unwrap(),
+        tables,
+        None,
+        None,
+    );
+
+    // 1. Kiểm tra DoClearPropCore cho đủ 5 hệ (0=Kim, 1=Mộc, 2=Thủy, 3=Hỏa, 4=Thổ) + task 88 thưởng điểm.
+    let base_table: [[i32; 4]; 5] = [
+        [35, 25, 25, 15],
+        [20, 35, 20, 25],
+        [25, 25, 25, 25],
+        [30, 20, 30, 20],
+        [20, 15, 25, 40],
+    ];
+    let bonus_bytes: [u8; 4] = [3, 2, 5, 1]; // task 88 bytes 1..4
+    let task88_val = i32::from_le_bytes(bonus_bytes);
+    let total_attr = |s: &crate::player::CharacterStats| s.strength + s.dexterity + s.vitality + s.energy + s.attr_points;
+
+    for series in 0u8..5 {
+        let mut stats = crate::player::CharacterStats::new_for_series(series, 0, &world.player_tables);
+        stats.set_level(80, &world.player_tables);
+        stats.camp = 1;
+        stats.cur_camp = 1;
+        // Giả lập điểm thưởng nhiệm vụ task 88 đã cộng thẳng vào chỉ số gốc nhân vật.
+        stats.strength += i32::from(bonus_bytes[0]);
+        stats.dexterity += i32::from(bonus_bytes[1]);
+        stats.vitality += i32::from(bonus_bytes[2]);
+        stats.energy += i32::from(bonus_bytes[3]);
+        stats.tasks.insert(88, task88_val);
+        // Phân phối một phần tiềm năng tự do.
+        stats.add_stat(crate::player::StatKind::Strength, 100, &world.player_tables).unwrap();
+        stats.add_stat(crate::player::StatKind::Dexterity, 60, &world.player_tables).unwrap();
+        stats.add_stat(crate::player::StatKind::Vitality, 80, &world.player_tables).unwrap();
+        stats.add_stat(crate::player::StatKind::Energy, 40, &world.player_tables).unwrap();
+        let expected_total = total_attr(&stats);
+
+        let mut pv = crate::lua_vm::ScriptPlayerView {
+            name: format!("Series{series}"),
+            team: Default::default(),
+            world: 242,
+            x: 1615 * 32,
+            y: 3200 * 32,
+            stats,
+        };
+        let root_guard = world.root.lock().unwrap();
+        crate::lua_vm::run_script(
+            &root_guard,
+            &world.player_tables,
+            &world.loaded_worlds,
+            NPC_THICH_MINH,
+            "DoClearPropCore",
+            &mut pv,
+        )
+        .unwrap();
+        assert_eq!(pv.stats.strength, base_table[series as usize][0] + i32::from(bonus_bytes[0]), "series={series}");
+        assert_eq!(pv.stats.dexterity, base_table[series as usize][1] + i32::from(bonus_bytes[1]), "series={series}");
+        assert_eq!(pv.stats.vitality, base_table[series as usize][2] + i32::from(bonus_bytes[2]), "series={series}");
+        assert_eq!(pv.stats.energy, base_table[series as usize][3] + i32::from(bonus_bytes[3]), "series={series}");
+        assert_eq!(total_attr(&pv.stats), expected_total, "tổng điểm phải bất biến ở hệ {series}");
+
+        // Lặp tẩy lần 2 liên tiếp: giữ nguyên tuyệt đối.
+        crate::lua_vm::run_script(
+            &root_guard,
+            &world.player_tables,
+            &world.loaded_worlds,
+            NPC_THICH_MINH,
+            "DoClearPropCore",
+            &mut pv,
+        )
+        .unwrap();
+        assert_eq!(total_attr(&pv.stats), expected_total, "lặp tẩy lần 2 hệ {series}");
+    }
+
+    // 2. Kiểm tra chế độ `CSP_TID_ClearType` (`1` chỉ kỹ năng, `2` chỉ tiềm năng, `3` cả hai).
+    for (clear_type, want_skill, want_prop) in [(1, true, false), (2, false, true), (3, true, true)] {
+        let mut pv = crate::lua_vm::ScriptPlayerView {
+            name: "ClearTypeCheck".into(),
+            team: Default::default(),
+            world: 242,
+            x: 1615 * 32,
+            y: 3200 * 32,
+            stats: crate::player::CharacterStats::new_for_series(0, 0, &world.player_tables),
+        };
+        pv.stats.set_level(80, &world.player_tables);
+        pv.stats.camp = 1;
+        pv.stats.cur_camp = 1;
+        pv.stats.set_disabled_func_bit(crate::player::DISABLED_FUNC_TOWN_P, true);
+        pv.stats.tasks.insert(204, 1);
+        pv.stats.tasks.insert(205, 1);
+        pv.stats.tasks.insert(145, clear_type);
+        let root_guard = world.root.lock().unwrap();
+        let out = crate::lua_vm::run_script(
+            &root_guard,
+            &world.player_tables,
+            &world.loaded_worlds,
+            NPC_THICH_MINH,
+            "main",
+            &mut pv,
+        )
+        .unwrap();
+        let crate::lua_vm::LuaDialog::Select { options, .. } = out.dialog.expect("menu Thích Minh") else {
+            panic!("phải mở menu Select cho ClearType={clear_type}");
+        };
+        assert_eq!(options.iter().any(|(_, cb)| cb == "DoClearSkill"), want_skill, "ClearType={clear_type}");
+        assert_eq!(options.iter().any(|(_, cb)| cb == "DoClearProp"), want_prop, "ClearType={clear_type}");
+    }
+
+    // 3. Kiểm tra xuyên suốt trên server: trang bị yêu cầu req_str, F3 `addstat`,
+    //    `AskClientForNumber` -> `asknum` (cả giá trị hợp lệ & ngoài biên), và save/reload giữa chừng.
+    let mut role = Role::from_role_data(
+        &jx_role::starter_role_data("respec_prop", "RespecProp", 0, 0, 242),
+        &world.player_tables,
+        &world.item_catalog,
+        &world.obstacles,
+        (242, 1615 * 32, 3200 * 32),
+    );
+    role.stats.set_level(80, &world.player_tables);
+    role.stats.camp = 1;
+    role.stats.cur_camp = 1;
+    role.stats.tasks.insert(204, 1);
+    role.stats.tasks.insert(205, 1);
+    role.stats.tasks.insert(145, 3);
+    role.stats.add_stat(crate::player::StatKind::Strength, 100, &world.player_tables).unwrap(); // 35 + 100 = 135
+    let expected_total = total_attr(&role.stats);
+
+    let heavy_blade = crate::item::ItemInstance {
+        uid: 8801,
+        name: "Huyền Thiết Đao".into(),
+        genre: crate::item::ITEM_GENRE_EQUIP,
+        count: 1,
+        detail: 0,
+        particular: 1,
+        series: 0,
+        level: 6,
+        req_level: 50,
+        req_sex: None,
+        req_str: 100,
+        req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
+        req_faction: None,
+        quality: 1,
+        min_dmg: 50,
+        max_dmg: 90,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: 100,
+        max_durability: 100,
+        width: 1,
+        height: 3,
+        grid_x: 0,
+        grid_y: 0,
+        grid_tab: 0,
+        gold_id: 0,
+        ma_levels: [0; 6],
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        base_price: 0,
+        price: 0,
+        obj_idx: 0,
+        icon: String::new(),
+        magic: vec![crate::item::MagicLine { attr_id: 85, val: 250, param3: 0 }],
+        magic_times: Vec::new(),
+    };
+    role.stats.equipped[2] = Some(heavy_blade);
+    role.stats.recalc_equip_bonuses(&world.player_tables);
+    assert!(role.stats.is_equip_slot_active(2));
+    let hp_with_weapon = role.stats.life_max;
+
+    world.accounts.lock().unwrap().insert(
+        "respec_prop".into(),
+        Account {
+            password: String::new(),
+            role: Some(role),
+            active_session: Some(1),
+        },
+    );
+
+    // Tẩy tiềm năng -> vũ khí req_str=100 phải tự mất hiệu lực và trừ 250 HP bonus.
+    {
+        let (outcome, snap) =
+            crate::listen::commands::run_role_script(&world, "respec_prop", NPC_THICH_MINH, "DoClearPropCore")
+                .unwrap();
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("respec_prop").unwrap().role.as_mut().unwrap();
+        r.stats = snap.stats;
+        let mut out = String::new();
+        crate::listen::commands::emit_script_outcome(
+            NPC_THICH_MINH.into(),
+            outcome,
+            r,
+            &world.player_tables,
+            &world.root,
+            &world.modules,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        assert_eq!(r.stats.strength, 35);
+        assert_eq!(total_attr(&r.stats), expected_total);
+        assert!(!r.stats.is_equip_slot_active(2));
+        assert_eq!(r.stats.equipped_weapon_code(), -1);
+        assert_eq!(r.stats.life_max, hp_with_weapon - 250);
+    }
+
+    // Cộng 30 điểm qua F3 `addstat str 30` (str = 65, vẫn < 100).
+    let mut acct = Some("respec_prop".to_string());
+    let f3_resp = command("addstat str 30", &mut acct, 1, &world);
+    assert!(f3_resp.contains("ok addstat\n"), "f3_resp={f3_resp}");
+
+    // Mở hộp nhập số `add_prop_str` (`AskClientForNumber("enter_str_num", 0, GetProp(), ...)`) -> gửi ngoài biên bị chặn, gửi 35 thành công!
+    {
+        let (outcome, snap) =
+            crate::listen::commands::run_role_script(&world, "respec_prop", NPC_THICH_MINH, "add_prop_str")
+                .unwrap();
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("respec_prop").unwrap().role.as_mut().unwrap();
+        r.stats = snap.stats;
+        let mut out = String::new();
+        crate::listen::commands::emit_script_outcome(
+            NPC_THICH_MINH.into(),
+            outcome,
+            r,
+            &world.player_tables,
+            &world.root,
+            &world.modules,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        assert!(out.contains("ask_number 0|"), "phải mở ask_number: {out}");
+    }
+    let bad_num = command("asknum 999999", &mut acct, 1, &world);
+    assert!(bad_num.contains("fail out_of_range"), "giá trị vượt GetProp phải bị từ chối: {bad_num}");
+    let ok_num = command("asknum 35", &mut acct, 1, &world);
+    assert!(ok_num.contains("ok asknum\n"), "asknum 35 phải thành công: {ok_num}");
+
+    // Sau 35 + 30 + 35 = 100 Str: vũ khí kích hoạt lại, HP bonus trở về đúng `hp_with_weapon`, tổng điểm bất biến!
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("respec_prop").unwrap().role.as_mut().unwrap();
+        assert_eq!(r.stats.strength, 100);
+        assert_eq!(total_attr(&r.stats), expected_total);
+        assert!(r.stats.is_equip_slot_active(2));
+        assert_eq!(r.stats.equipped_weapon_code(), 1);
+        assert_eq!(r.stats.life_max, hp_with_weapon);
+
+        // Lưu & nạp lại giữa chừng khi đang cộng dở tiềm năng -> bất biến tổng điểm & hiệu lực trang bị.
+        let saved = r.to_role_data("respec_prop");
+        let json = serde_json::to_string(&saved).unwrap();
+        let reloaded: jx_role::RoleData = serde_json::from_str(&json).unwrap();
+        let restored = Role::from_role_data(
+            &reloaded,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (242, 1615 * 32, 3200 * 32),
+        );
+        assert_eq!(restored.stats.strength, 100);
+        assert_eq!(total_attr(&restored.stats), expected_total);
+        assert!(restored.stats.is_equip_slot_active(2));
+        assert_eq!(restored.stats.life_max, hp_with_weapon);
+    }
+}
