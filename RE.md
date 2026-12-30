@@ -768,14 +768,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
-| `KMissle::GetNpcSearcher(nRange)` | `0x0808bb00` | Truyền thẳng `nRange` ô (không chia 2) vào `KRegionSearcher::KRegionSearcher`. | `player.rs` (`cell_range_to_scene_px`) |
-| `KRegionSearcher::GetNextNpcRound()` | `0x0810a4c0` | Kiểm tra hình tròn `dx*dx + dy*dy <= nRange * nRange` (mỗi ô = 32 scene px). | `player.rs` (`aoe_radius`), `listen/combat_tick.rs` (`spawn_skill_missiles`) |
-| `KMissle::CheckCollision()` | `0x0808ca60` | Bỏ qua khi `m_nCurrentMapZ` ngoài `[1, 20]` hoặc `pNpc->m_Height > 20`; `m_nCollideRange < 2` dùng `FindNpc` / `CheckNearestCollision`; khi `m_nDamageRange == 1` đặt tâm nổ tại ô NPC bị chạm. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KRegionSearcher::KRegionSearcher(...)` | `0x08108340` | Khởi tạo bộ quét vùng quanh ô `(nMapX, nMapY)` với bán kính `nRange` ô (không chia 2). | `crates/jx-combat/src/lib.rs` (`SKILL_CELL_SIZE = 32`) |
+| `KMissle::GetNpcSearcher(nRange)` | `0x0808bb00` | Truyền thẳng `nRange` ô (không chia 2) vào `KRegionSearcher::KRegionSearcher`. | `crates/jx-player/src/lib.rs` (`cell_range_to_scene_px`) |
+| `KRegionSearcher::GetNextNpcRound()` | `0x0810a4c0` | Kiểm tra hình tròn `dx*dx + dy*dy <= nRange * nRange` (mỗi ô = 32 scene px). Dùng cho sát thương nổ, bùa vùng, splash PK và vòng sáng (`KNpc::CastAura` `0x0809f4a0` -> `OnStartEvent` -> đạn đứng yên `MISSLE_MMK_Stand` -> `KMissle::ProcessCollision`). | `crates/jx-player/src/lib.rs` (`aoe_cells`), `crates/jx-aura/src/lib.rs` (`resolve_aura_spec`), `bins/gameserver/src/aura.rs`, `bins/gameserver/src/pk.rs` (`splash`), `bins/gameserver/src/listen/combat_tick.rs`, `bins/gameserver/src/listen/commands.rs` |
+| `KMissle::CheckCollision()` | `0x0808ca60` | Bỏ qua khi `m_nCurrentMapZ` ngoài `[1, 20]` hoặc `pNpc->m_Height > 20`; `m_nCollideRange < 2` dùng `FindNpc` / `CheckNearestCollision`; khi `m_nDamageRange == 1` đặt tâm nổ tại ô NPC bị chạm. | `bins/gameserver/src/listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::CheckNearestCollision()` | `0x0808bc00` | Quét bán kính 2 ô, kiểm tra khoảng cách offset trong từng ô (`cellWidth * 1024`). | (ghi nhận đối chiếu) |
-| `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. Phạm vi nhỏ hơn 1 không gây sát thương nổ. Vùng nổ dùng `GetNextNpcRound`. Nếu `DmgRange = 1` và đạn vừa chạm NPC, xét riêng ô của NPC. | `listen/combat_tick.rs` (`tick_missiles`) |
-| `KRegionSearcher::GetNextNpc` | `0x08109fe0` | Vùng vuông theo ô: `abs(dx) < R` và `abs(dy) < R`. Với R từ 2 đến 4, cạnh lần lượt là 3, 5 và 7 ô. | `combat.rs` (`in_skill_cells`) |
-| `KRegionSearcher::GetNextNpcRound` | `0x0810a4c0` | Vùng tròn theo ô: `dx² + dy² <= R²`. Ô đúng trên biên được tính. | `combat.rs` (`in_missile_damage_cells`) |
-| `KMissle::DoCollision()` | `0x0808c670` | Gọi `KSkill::Collidsion` khi `m_byCollideEvent != 0`; nếu `m_byCollideVanish != 0` gọi `DoVanish(1)`, ngược lại về `MS_DoFly`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. Phạm vi nhỏ hơn 1 không gây sát thương nổ. Vùng nổ dùng `GetNextNpcRound`. Nếu `DmgRange = 1` và đạn vừa chạm NPC, xét riêng ô của NPC. | `bins/gameserver/src/listen/combat_tick.rs` (`tick_missiles`) |
+| `KRegionSearcher::GetNextNpc` | `0x08109fe0` | Vùng vuông theo ô: `abs(dx) < R` và `abs(dy) < R`. Với R từ 2 đến 4, cạnh lần lượt là 3, 5 và 7 ô. Chỉ dùng trong `CheckCollision` (`CollidRange >= 2`). | `crates/jx-combat/src/lib.rs` (`in_skill_cells`, `skill_cell_contact`) |
+| `KRegionSearcher::GetNextNpcRound` | `0x0810a4c0` | Vùng tròn theo ô: `dx² + dy² <= R²`. Ô đúng trên biên được tính. | `crates/jx-combat/src/lib.rs` (`in_missile_damage_cells`) |
+| `KMissle::DoCollision()` | `0x0808c670` | Gọi `KSkill::Collidsion` khi `m_byCollideEvent != 0`; nếu `m_byCollideVanish != 0` gọi `DoVanish(1)`, ngược lại về `MS_DoFly`. | `bins/gameserver/src/listen/combat_tick.rs` (`tick_missiles`) |
 
 ---
 
