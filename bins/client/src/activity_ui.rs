@@ -11,8 +11,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bevy::input::keyboard::{Key, KeyboardInput};
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -25,10 +25,17 @@ use crate::hud_ui::{PlayerStats, BG_BTN, BG_BTN_HOVER, BG_PANEL, BORDER_GOLD, TE
 use crate::inv_ui::{accrued_by, activators, series_name, InventoryState, EQUIP_SLOT_LABELS};
 use crate::module::{add_lines, ClientSet, EnterGame, LeaveGame, ModuleLines, ServerLine};
 use crate::ui::{load_spr_frames, Rect4};
+use crate::ui_kit::{
+    hit_test_opt, set_node_visible, sync_window_node, wheel_line_delta, InputOutcome,
+    ItemIconCache, KeyboardFocusOwner, SprButtonFrames, TabBarState, TextField, UiKeyboardFocus,
+    UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind, MINIMAP_TOP};
 use crate::{Form, Net};
 
 pub const ID: &str = "activity-guide";
+pub const ACTIVITY_WINDOW_ID: &str = "activity_panel";
+const SEARCH_FOCUS_OWNER: KeyboardFocusOwner = KeyboardFocusOwner::Custom("activity_search");
 pub const WINDOW_SIZE: Vec2 = Vec2::new(650.0, 450.0);
 
 const PANEL_SPR: &str = r"\Spr\Ui3\vltk_vi\ktc_panel.spr";
@@ -132,7 +139,8 @@ pub fn plugin(app: &mut App) {
                     .before(crate::esc_menu::update_esc_menu),
                 sync_activity_ui
                     .in_set(ClientSet::Draw)
-                    .after(crate::nearby_ui::sync),
+                    .after(crate::nearby_ui::sync)
+                    .before(crate::ui_kit::sync_ui_windows),
             ),
         );
 }
@@ -257,12 +265,23 @@ impl Default for ActivityUiState {
 }
 
 impl ActivityUiState {
+    pub fn tab_bar(&self) -> TabBarState {
+        let mut bar = TabBarState::new(3);
+        bar.select(match self.tab {
+            ActivityTab::Schedule => 0,
+            ActivityTab::Lookup => 1,
+            ActivityTab::Elements => 2,
+        });
+        bar
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.search_focused = false;
         self.dirty = true;
     }
 
+    #[allow(dead_code)]
     pub fn blocks_keyboard(&self) -> bool {
         self.open && (self.search_focused || self.search_consumed_key)
     }
@@ -594,20 +613,12 @@ fn timed_status_label(t: &TimedActivity, now_ms: i64) -> (String, Color) {
     }
 }
 
-fn node_hit(cursor: Option<Vec2>, cn: &ComputedNode, tf: &UiGlobalTransform) -> bool {
-    let Some(pt) = cursor else { return false };
-    cn.size.x > 0.0 && cn.size.y > 0.0 && cn.contains_point(*tf, pt)
-}
-
 // ---------------------------------------------------------------------------
 // Components & Spawning
 // ---------------------------------------------------------------------------
 
 #[derive(Component)]
 struct ActivityHudBtn;
-
-#[derive(Component)]
-struct ActivityBtnFrames(Vec<Handle<Image>>);
 
 #[derive(Component)]
 struct ActivityRedDot;
@@ -625,7 +636,7 @@ struct ActivityClockText;
 struct ActivityTabBtn(ActivityTab, Vec<Handle<Image>>);
 
 #[derive(Component)]
-struct ActivityCloseBtn(Vec<Handle<Image>>);
+struct ActivityCloseBtn;
 
 #[derive(Component)]
 struct ActivityContentRoot;
@@ -849,11 +860,11 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut art: ResMut<ActivityArt>,
 ) {
-    let btn_frames = load_spr_frames(&files, &mut images, BTN_SPR);
+    let btn_frames = SprButtonFrames::from_spr(&files, &mut images, BTN_SPR, 0, 1, 2, None);
     let (frame_img, floral_bg) = compose_huyhuy_art(&files, &mut images);
     art.floral_bg = floral_bg;
     let tab_frames = load_spr_frames(&files, &mut images, TAB_SPR);
-    let close_frames = load_spr_frames(&files, &mut images, CLOSE_SPR);
+    let close_frames = SprButtonFrames::from_spr(&files, &mut images, CLOSE_SPR, 0, 1, 2, None);
 
     // 1. Nút mở ở cạnh trái minimap (không đè minimap & quest tracker).
     let mut btn_entity = commands.spawn((
@@ -873,10 +884,10 @@ fn spawn(
         GlobalZIndex(UiLayer::HUD_MINIMAP),
         UiSurface::new(UiSurfaceKind::ActivityBtn, UiLayer::HUD_MINIMAP),
         ActivityHudBtn,
-        ActivityBtnFrames(btn_frames.clone()),
     ));
-    if let Some(f0) = btn_frames.first().cloned() {
-        btn_entity.insert(ImageNode::new(f0));
+    if let Some(frames) = btn_frames {
+        let up = frames.up.clone();
+        btn_entity.insert((ImageNode::new(up), frames));
     }
     btn_entity.with_children(|b| {
         b.spawn((
@@ -952,6 +963,7 @@ fn spawn(
         }),
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiSurface::new(UiSurfaceKind::ActivityPanel, UiLayer::DOCK_LEFT),
+        UiWindow::new(ACTIVITY_WINDOW_ID, UiSurfaceKind::ActivityPanel, UiLayer::DOCK_LEFT),
         ActivityPanel,
     ));
     if let Some(bg) = frame_img {
@@ -1049,10 +1061,11 @@ fn spawn(
                 ..default()
             },
             BackgroundColor(Color::NONE),
-            ActivityCloseBtn(close_frames.clone()),
+            ActivityCloseBtn,
         ));
-        if let Some(f0) = close_frames.first().cloned() {
-            c_ent.insert(ImageNode::new(f0));
+        if let Some(frames) = close_frames {
+            let up = frames.up.clone();
+            c_ent.insert((ImageNode::new(up), frames));
         } else {
             c_ent.with_children(|c| {
                 c.spawn(BitmapText::label("Đóng", 12.0, HD_CLOCK));
@@ -1079,12 +1092,11 @@ fn update_activity_ui(
     f: Res<Form>,
     net: Res<Net>,
     audio: Res<Audio>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut char_ev: MessageReader<KeyboardInput>,
     mut wheel_ev: MessageReader<MouseWheel>,
-    chat: Res<crate::chat_ui::ChatState>,
-    minimap: Res<crate::minimap::MinimapState>,
-    p0: Res<crate::p0_ui::P0State>,
+    mut win_closed: MessageReader<UiWindowClosed>,
+    mut kb_focus: ResMut<UiKeyboardFocus>,
     mut pointer: ResMut<UiPointerState>,
     mut state: ResMut<ActivityUiState>,
     q: ActivityInputQueries,
@@ -1098,7 +1110,14 @@ fn update_activity_ui(
         action_q,
     } = q;
     state.search_consumed_key = false;
+    for ev in win_closed.read() {
+        if ev.id == ACTIVITY_WINDOW_ID {
+            state.close();
+            kb_focus.release(SEARCH_FOCUS_OWNER);
+        }
+    }
     if !f.in_game {
+        kb_focus.release(SEARCH_FOCUS_OWNER);
         return;
     }
 
@@ -1151,61 +1170,56 @@ fn update_activity_ui(
     let alt_down = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     if alt_down
         && keys.just_pressed(KeyCode::KeyH)
-        && !chat.typing
-        && !minimap.blocks_keyboard()
-        && !p0.blocks_keyboard()
-        && !state.search_focused
+        && !kb_focus.is_blocked()
         && pointer.active_modal.is_none()
     {
         toggle_open(&mut state, &net, &audio);
     }
 
-    // Nhập chữ ô tìm kiếm Tab Tra cứu.
+    // Nhập chữ ô tìm kiếm Tab Tra cứu qua `ui_kit::TextField` + `UiKeyboardFocus`.
     if state.open && state.tab == ActivityTab::Lookup && state.search_focused {
+        kb_focus.claim(SEARCH_FOCUS_OWNER);
+        let mut field = TextField::new()
+            .with_max_chars(40)
+            .with_initial(state.search_query.clone());
         let mut changed = false;
         for ev in char_ev.read() {
-            if !ev.state.is_pressed() {
-                continue;
-            }
-            match &ev.logical_key {
-                Key::Escape => {
+            match field.handle_key(ev) {
+                InputOutcome::Changed => {
+                    state.search_consumed_key = true;
+                    changed = true;
+                }
+                InputOutcome::Submit => {
                     state.search_focused = false;
                     state.search_consumed_key = true;
+                    kb_focus.release(SEARCH_FOCUS_OWNER);
                     changed = true;
                 }
-                Key::Backspace => {
-                    state.search_query.pop();
-                    state.search_consumed_key = true;
-                    changed = true;
-                }
-                Key::Enter => {
+                InputOutcome::Cancel => {
                     state.search_focused = false;
                     state.search_consumed_key = true;
+                    kb_focus.release(SEARCH_FOCUS_OWNER);
+                    keys.clear_just_pressed(KeyCode::Escape);
                     changed = true;
                 }
-                Key::Character(s) => {
-                    if state.search_query.chars().count() < 40 {
-                        state.search_query.push_str(s.as_str());
-                        changed = true;
-                    }
-                    state.search_consumed_key = true;
-                }
-                _ => {}
+                InputOutcome::Unchanged => {}
             }
         }
         if changed {
+            state.search_query = field.value;
             state.lookup_scroll = 0;
             state.content_scroll = 0;
             state.dirty = true;
         }
     } else {
+        kb_focus.release(SEARCH_FOCUS_OWNER);
         char_ev.clear();
     }
 
     // Hover & click nút HUD.
     let btn_hit = btn_q
         .single()
-        .is_ok_and(|(cn, tf)| node_hit(pointer.cursor_phys, cn, tf));
+        .is_ok_and(|(cn, tf)| hit_test_opt(pointer.cursor_phys, cn, tf));
     state.hovered_btn = pointer.allows(UiSurfaceKind::ActivityBtn) && btn_hit;
     state.tooltip_hover = state.hovered_btn;
     if pointer.allows_left(UiSurfaceKind::ActivityBtn)
@@ -1213,6 +1227,9 @@ fn update_activity_ui(
         && btn_hit
     {
         toggle_open(&mut state, &net, &audio);
+        if !state.open {
+            kb_focus.release(SEARCH_FOCUS_OWNER);
+        }
         pointer.consume_left();
     }
 
@@ -1221,15 +1238,9 @@ fn update_activity_ui(
         return;
     }
 
-    // Cuộn chuột trong tab Tra cứu.
+    // Cuộn chuột trong tab Tra cứu qua `ui_kit::wheel_line_delta`.
     if state.tab == ActivityTab::Lookup && pointer.allows(UiSurfaceKind::ActivityPanel) {
-        let mut dy = 0.0f32;
-        for ev in wheel_ev.read() {
-            dy += match ev.unit {
-                MouseScrollUnit::Line => ev.y,
-                MouseScrollUnit::Pixel => ev.y / 20.0,
-            };
-        }
+        let dy = wheel_line_delta(&mut wheel_ev);
         if dy.abs() > 0.1 {
             let step = if dy > 0.0 { -1isize } else { 1isize };
             let local_x = match (pointer.cursor_phys, panel_q.single().ok()) {
@@ -1260,7 +1271,7 @@ fn update_activity_ui(
     let allow_panel = pointer.allows_left(UiSurfaceKind::ActivityPanel);
     let close_hit = close_q
         .single()
-        .is_ok_and(|(cn, tf)| node_hit(pointer.cursor_phys, cn, tf));
+        .is_ok_and(|(cn, tf)| hit_test_opt(pointer.cursor_phys, cn, tf));
     state.hovered_close = allow_panel && close_hit;
     if !allow_panel || !mouse.just_pressed(MouseButton::Left) {
         return;
@@ -1268,16 +1279,18 @@ fn update_activity_ui(
 
     if close_hit {
         state.close();
+        kb_focus.release(SEARCH_FOCUS_OWNER);
         audio.play_ui(UiSound::WndOpenClose);
         pointer.consume_left();
         return;
     }
 
     for (cn, tf, tab_btn) in &tab_q {
-        if node_hit(pointer.cursor_phys, cn, tf) {
+        if hit_test_opt(pointer.cursor_phys, cn, tf) {
             if state.tab != tab_btn.0 {
                 state.tab = tab_btn.0;
                 state.search_focused = false;
+                kb_focus.release(SEARCH_FOCUS_OWNER);
                 state.dirty = true;
                 if state.tab == ActivityTab::Lookup && !state.lookup_requested {
                     let _ = net.tx.send("activity_lookup".into());
@@ -1293,7 +1306,7 @@ fn update_activity_ui(
     // Ưu tiên ClearSearch nếu click vào nút x bên trong ô tìm kiếm.
     let mut picked: Option<UiAction> = None;
     for (cn, tf, act) in &action_q {
-        if node_hit(pointer.cursor_phys, cn, tf) {
+        if hit_test_opt(pointer.cursor_phys, cn, tf) {
             if matches!(act.0, UiAction::ClearSearch) {
                 picked = Some(act.0.clone());
                 break;
@@ -1313,6 +1326,7 @@ fn update_activity_ui(
                 state.selected_lookup = entry_id;
                 state.search_query.clear();
                 state.search_focused = false;
+                kb_focus.release(SEARCH_FOCUS_OWNER);
                 state.content_scroll = 0;
                 state.dirty = true;
                 if !state.lookup_requested {
@@ -1325,11 +1339,13 @@ fn update_activity_ui(
                 state.selected_lookup = entry_id;
                 state.content_scroll = 0;
                 state.search_focused = false;
+                kb_focus.release(SEARCH_FOCUS_OWNER);
                 state.dirty = true;
                 audio.play_ui(UiSound::WndOpenClose);
             }
             UiAction::FocusSearch => {
                 state.search_focused = true;
+                kb_focus.claim(SEARCH_FOCUS_OWNER);
                 state.dirty = true;
             }
             UiAction::ClearSearch => {
@@ -1349,6 +1365,7 @@ fn update_activity_ui(
 
     if state.search_focused {
         state.search_focused = false;
+        kb_focus.release(SEARCH_FOCUS_OWNER);
         state.dirty = true;
     }
 }
@@ -1380,7 +1397,7 @@ struct ActivitySyncQueries<'w, 's> {
     btn_q: Query<
         'w,
         's,
-        (&'static mut Node, &'static ActivityBtnFrames, Option<&'static mut ImageNode>),
+        (&'static mut Node, Option<&'static SprButtonFrames>, Option<&'static mut ImageNode>),
         (
             With<ActivityHudBtn>,
             Without<ActivityPanel>,
@@ -1415,7 +1432,7 @@ struct ActivitySyncQueries<'w, 's> {
     panel_q: Query<
         'w,
         's,
-        &'static mut Node,
+        (&'static mut UiWindow, &'static mut Node),
         (
             With<ActivityPanel>,
             Without<ActivityHudBtn>,
@@ -1434,8 +1451,8 @@ struct ActivitySyncQueries<'w, 's> {
     close_q: Query<
         'w,
         's,
-        (&'static ActivityCloseBtn, Option<&'static mut ImageNode>),
-        (Without<ActivityHudBtn>, Without<ActivityTabBtn>),
+        (Option<&'static SprButtonFrames>, Option<&'static mut ImageNode>),
+        (With<ActivityCloseBtn>, Without<ActivityHudBtn>, Without<ActivityTabBtn>),
     >,
     content_q: Query<'w, 's, Entity, With<ActivityContentRoot>>,
 }
@@ -1446,6 +1463,7 @@ fn sync_activity_ui(
     f: Res<Form>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
+    mut icon_cache: ResMut<ItemIconCache>,
     art: Res<ActivityArt>,
     stats: Res<PlayerStats>,
     inv: Res<InventoryState>,
@@ -1453,46 +1471,20 @@ fn sync_activity_ui(
     mut q: ActivitySyncQueries,
 ) {
     let show_btn = f.in_game;
-    if let Ok((mut node, frames, img_opt)) = q.btn_q.single_mut() {
-        node.display = if show_btn {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        let frame_idx = if state.open {
-            1
-        } else if state.hovered_btn {
-            2
-        } else {
-            0
-        };
-        if let (Some(mut img), Some(h)) = (
-            img_opt,
-            frames.0.get(frame_idx).or_else(|| frames.0.first()),
-        ) {
-            img.image = h.clone();
+    if let Ok((mut node, frames_opt, img_opt)) = q.btn_q.single_mut() {
+        set_node_visible(&mut node, show_btn);
+        if let (Some(frames), Some(mut img)) = (frames_opt, img_opt) {
+            frames.apply(&mut img, true, state.open, state.hovered_btn, false);
         }
     }
     if let Ok(mut dot) = q.dot_q.single_mut() {
-        dot.display = if show_btn && state.has_active_event() {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_node_visible(&mut dot, show_btn && state.has_active_event());
     }
     if let Ok(mut tip) = q.tip_q.single_mut() {
-        tip.display = if show_btn && state.tooltip_hover && !state.open {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_node_visible(&mut tip, show_btn && state.tooltip_hover && !state.open);
     }
-    if let Ok(mut panel) = q.panel_q.single_mut() {
-        panel.display = if f.in_game && state.open {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    if let Ok((mut win, mut panel)) = q.panel_q.single_mut() {
+        sync_window_node(&mut win, &mut panel, f.in_game && state.open);
     }
     if !f.in_game || !state.open {
         return;
@@ -1502,8 +1494,14 @@ fn sync_activity_ui(
         clock.text = format_server_clock(state.server_now_ms(), state.tz_offset_min);
     }
 
+    let active_tab = state.tab_bar().active;
     for (tab_btn, mut bg, img_opt) in &mut q.tab_q {
-        let selected = tab_btn.0 == state.tab;
+        let idx = match tab_btn.0 {
+            ActivityTab::Schedule => 0,
+            ActivityTab::Lookup => 1,
+            ActivityTab::Elements => 2,
+        };
+        let selected = idx == active_tab;
         *bg = BackgroundColor(if selected { BG_BTN_HOVER } else { BG_BTN });
         if let (Some(mut img), Some(h)) = (img_opt, tab_btn.1.get(usize::from(selected))) {
             img.image = h.clone();
@@ -1517,13 +1515,9 @@ fn sync_activity_ui(
         };
     }
 
-    if let Ok((close_btn, img_opt)) = q.close_q.single_mut() {
-        let idx = if state.hovered_close { 2 } else { 0 };
-        if let (Some(mut img), Some(h)) = (
-            img_opt,
-            close_btn.0.get(idx).or_else(|| close_btn.0.first()),
-        ) {
-            img.image = h.clone();
+    if let Ok((frames_opt, img_opt)) = q.close_q.single_mut() {
+        if let (Some(frames), Some(mut img)) = (frames_opt, img_opt) {
+            frames.apply(&mut img, true, false, state.hovered_close, false);
         }
     }
 
@@ -1545,14 +1539,14 @@ fn sync_activity_ui(
             } else {
                 EQUIP_MALE_SPR
             };
-            let frames = load_spr_frames(&files, &mut images, equip_spr);
+            let bg_handle = icon_cache.get_or_load(&files, &mut images, equip_spr);
             build_elements_tab(
                 &mut commands,
                 root_entity,
                 &state,
                 &stats,
                 &inv,
-                frames.first().cloned(),
+                bg_handle,
                 art.floral_bg.clone(),
             );
         }
