@@ -2541,6 +2541,7 @@ pub struct HudInputCtx<'w> {
     options: Option<Res<'w, crate::options::Options>>,
     options_ui: Option<ResMut<'w, crate::options_ui::OptionsUi>>,
     modal_prompt: Option<ResMut<'w, crate::ui_kit::ModalPromptState>>,
+    kb_focus: Option<Res<'w, crate::ui_kit::UiKeyboardFocus>>,
 }
 
 /// Opens the shared `ui_kit::ModalPromptState` numeric dialog to allocate `1..=attr_pts`
@@ -2598,7 +2599,8 @@ pub fn update_ui_input(
         Without<UiBlocker>,
     >,
 ) {
-    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui, mut modal_prompt } = ctx;
+    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui, mut modal_prompt, kb_focus } = ctx;
+    let kit_blocks_keys = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
     let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         ui_state.pointer_over_ui = false;
@@ -2613,7 +2615,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{is_action_pressed, HotkeyAction};
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
             && ui_pointer.active_modal.is_none()
@@ -2809,7 +2811,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {
