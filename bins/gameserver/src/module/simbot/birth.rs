@@ -33,6 +33,9 @@ pub fn build_companion_role(world: &World, profile: &BotProfile, path: &Companio
         id: path.id.clone(),
         faction: path.faction.clone(),
         skill_priority: path.skill_priority(),
+        buff_skills: Vec::new(),
+        aura_skills: Vec::new(),
+        auto: None,
         role: path.role.clone(),
     };
     build_role_with_path(world, profile, Some(&arch), Some(path))
