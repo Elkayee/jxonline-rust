@@ -25,6 +25,7 @@ use crate::jx_features::{ShopCatalog, ShopState};
 use crate::p0_ui::P0State;
 use crate::rich_text::RichLine;
 use crate::skill_tooltip::{SkillLevelCache, SkillTexts, SkillTipSource};
+use crate::ui_kit::hit_test;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
 
@@ -774,7 +775,7 @@ impl HoverSources<'_, '_> {
         if self.pointer.allows(UiSurfaceKind::Chat) && !self.chat.link_popup_open() {
             let cursor = self.pointer.cursor_phys?;
             if let Some((entity, link, _, _)) = self.chat_items.iter().find(|(_, _, node, transform)|
-                node.size.x > 0.0 && node.contains_point(**transform, cursor))
+                hit_test(node, transform, cursor))
             {
                 return Some((HoverTarget::ChatItem(entity), self.describe_chat_link(&link.0)));
             }
