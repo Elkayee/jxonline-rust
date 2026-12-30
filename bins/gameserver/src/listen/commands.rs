@@ -3246,6 +3246,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            last_view_equip_frame: None,
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -8132,6 +8133,79 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.muted_channels |= bit;
             }
             format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
+        }
+        "viewequip" => {
+            const VIEW_EQUIP_COOLDOWN_FRAMES: u64 = 29; // `m_nLoopRate - m_nViewEquipTime > 0x1d`
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(target_id) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+                return "fail viewequip_usage\n".to_string();
+            };
+            let now = world.frames.load(Ordering::Relaxed);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((my_world, my_x, my_y, last_view)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.world, r.x, r.y, r.last_view_equip_frame))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            if last_view.is_some_and(|t| now.saturating_sub(t) <= VIEW_EQUIP_COOLDOWN_FRAMES) {
+                return "msg Bạn xem trang bị quá nhanh, vui lòng chờ giây lát!\nfail viewequip_cooldown\n".to_string();
+            }
+            if target_id == crate::team::fnv1a(&name) {
+                return "fail viewequip_self\n".to_string();
+            }
+            let Some((target_acct, target_role)) = accounts
+                .iter()
+                .find(|(k, a)| {
+                    a.role.as_ref().is_some_and(|r| {
+                        (a.active_session.is_some() || r.is_simbot) && crate::team::fnv1a(k) == target_id
+                    })
+                })
+                .and_then(|(k, a)| a.role.as_ref().map(|r| (k.clone(), r)))
+            else {
+                return "fail target_not_found\n".to_string();
+            };
+            if target_acct == name {
+                return "fail viewequip_self\n".to_string();
+            }
+            if target_role.world != my_world || !in_sync_region(my_x, my_y, target_role.x, target_role.y) {
+                return "msg Đối phương ở quá xa!\nfail out_of_range\n".to_string();
+            }
+            let pk_display = if target_role.stats.pk_value < 5 {
+                0
+            } else {
+                target_role.stats.pk_value.clamp(5, 10)
+            };
+            let mate_wire = if target_role.stats.mate_name.trim().is_empty() {
+                "-".to_string()
+            } else {
+                crate::team::wire_name(&target_role.stats.mate_name)
+            };
+            let mut out = format!(
+                "equip_view_begin {} {} {} {} {} {} {} {}\n",
+                target_id,
+                crate::team::wire_name(&target_role.name),
+                target_role.stats.level,
+                target_role.stats.series,
+                target_role.stats.sex,
+                target_role.stats.world_stat,
+                pk_display,
+                mate_wire,
+            );
+            for (slot, it) in target_role.stats.equipped.iter().enumerate() {
+                if let Some(item) = it {
+                    let active = target_role.stats.equip_active_count(slot);
+                    out.push_str(&format!("equip_view_item {} {}\n", slot, item.protocol_fields(active)));
+                }
+            }
+            out.push_str("equip_view_end\nok viewequip\n");
+            if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                me.last_view_equip_frame = Some(now);
+            }
+            out
         }
         "tong_open" => {
             let Some(name) = account.clone() else {

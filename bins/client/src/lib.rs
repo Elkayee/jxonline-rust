@@ -18,6 +18,7 @@ mod esc_menu;
 mod follow;
 mod team_ui;
 mod tong_ui;
+mod view_equip_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;
@@ -912,6 +913,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(tong_ui::TongState::default())
+        .insert_resource(view_equip_ui::ViewEquipState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
@@ -1000,7 +1002,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui, view_equip_ui::update_view_equip_ui).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         esc_menu::update_esc_menu,
@@ -1052,6 +1054,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             team_ui::sync_team_ui,
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
+            view_equip_ui::sync_view_equip_ui,
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                             nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         )
@@ -1382,6 +1385,7 @@ struct NetExtras<'w> {
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
     tong: ResMut<'w, tong_ui::TongState>,
+    view_equip: ResMut<'w, view_equip_ui::ViewEquipState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
@@ -1413,6 +1417,7 @@ fn network(
         skill_catalog,
         mut team,
         mut tong,
+        mut view_equip,
         mut friend,
         mut sysmsg,
         mut pregame,
@@ -1458,6 +1463,9 @@ fn network(
             return;
         }
         if tong.handle_line(&msg) {
+            continue;
+        }
+        if view_equip.handle_line(&msg) {
             continue;
         }
         if team.handle_line(&msg) {
@@ -2376,6 +2384,7 @@ fn enter_game(
     team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
+    view_equip_ui::spawn_view_equip_ui(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);

@@ -107,6 +107,8 @@ pub enum PeopleItem {
     Stall,
     /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
     Invite,
+    /// View another player's equipped items (`c2sViewEquip`).
+    ViewEquip,
     Follow,
     /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
     Blacklist,
@@ -115,12 +117,13 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
         Self::Stall,
         Self::Invite,
+        Self::ViewEquip,
         Self::Follow,
         Self::Blacklist,
         Self::Revenge,
@@ -133,6 +136,7 @@ impl PeopleItem {
             PeopleItem::Trade => "Giao dịch",
             PeopleItem::Stall => "Xem sạp bot",
             PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::ViewEquip => "Xem trang bị",
             PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
@@ -145,7 +149,7 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::Follow => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::ViewEquip | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
@@ -162,6 +166,7 @@ impl PeopleItem {
             PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
             PeopleItem::Stall => Some(PeopleAction::SendCommand(format!("simbot_stall {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
+            PeopleItem::ViewEquip => Some(PeopleAction::SendCommand(format!("viewequip {target}"))),
             PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
@@ -642,6 +647,7 @@ mod tests {
                 PeopleItem::Trade,
                 PeopleItem::Stall,
                 PeopleItem::Invite,
+                PeopleItem::ViewEquip,
                 PeopleItem::Follow,
                 PeopleItem::Blacklist,
                 PeopleItem::Revenge,
