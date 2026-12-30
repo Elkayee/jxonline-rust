@@ -7,7 +7,7 @@ use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bag_layout::{self, btn_frame, money_text, SCALE};
+use crate::bag_layout::{self, money_text, SCALE};
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
@@ -27,7 +27,7 @@ use crate::store_box_layout::{
 use crate::ui_kit::{
     hit_test_opt, place_grid_item_tile, scaled_node, set_node_visible, shxt_panel_image,
     spawn_item_grid_nodes, sync_grid_item_icon, sync_window_node, InputOutcome, ItemGridSpec,
-    ItemIconCache, KeyboardFocusOwner, UiKeyboardFocus, UiWindow, UiWindowClosed,
+    ItemIconCache, KeyboardFocusOwner, SprButtonFrames, UiKeyboardFocus, UiWindow, UiWindowClosed,
 };
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
@@ -70,22 +70,15 @@ pub enum BoxText {
 pub struct BoxBtnArea(pub BoxBtn);
 
 #[derive(Component)]
-pub struct BoxBtnArt {
-    btn: BoxBtn,
-    frames: Vec<Handle<Image>>,
-}
+pub struct BoxBtnArt(BoxBtn);
 
 fn spawn_button(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets<Image>, btn: BoxBtn) {
     let spec = btn.spec();
-    let frames = crate::ui::load_spr_frames(files, images, spec.path);
+    let frames = SprButtonFrames::from_btn_spec(files, images, &spec);
     let art = files.spr(spec.path).map_or((spec.w, spec.h), |s| (s.width as f32, s.height as f32));
     w.spawn((scaled_node((spec.left, spec.top, spec.w, spec.h), SCALE), BoxBtnArea(btn)))
-        .with_children(|area| {
-            area.spawn((
-                scaled_node((0.0, 0.0, art.0, art.1), SCALE),
-                frames.first().cloned().map(ImageNode::new).unwrap_or_default(),
-                BoxBtnArt { btn, frames },
-            ));
+        .with_children(|a| {
+            SprButtonFrames::spawn_on(a, scaled_node((0.0, 0.0, art.0, art.1), SCALE), frames, BoxBtnArt(btn));
         });
 }
 
@@ -361,7 +354,7 @@ pub fn sync_store_box(
     )>,
     mut cells: Query<(&BoxCell, &mut BackgroundColor), Without<BoxTile>>,
     mut texts: Query<(&BoxText, &mut BitmapText)>,
-    mut btns: Query<(&BoxBtnArt, &mut ImageNode), (Without<BoxIcon>, Without<MoneyBoxRoot>)>,
+    mut btns: Query<(&BoxBtnArt, &SprButtonFrames, &mut ImageNode), (Without<BoxIcon>, Without<MoneyBoxRoot>)>,
 ) {
     for (mut win, mut node) in &mut roots.p0() {
         sync_window_node(&mut win, &mut node, p0.box_open);
@@ -437,11 +430,9 @@ pub fn sync_store_box(
         };
     }
     let pressed = mouse.pressed(MouseButton::Left);
-    for (art, mut img) in &mut btns {
-        let frame = btn_frame(&art.btn.spec(), true, p0.hovered_box_btn == Some(art.btn), pressed);
-        if let Some(h) = art.frames.get(frame).filter(|h| img.image != **h) {
-            img.image = h.clone();
-        }
+    for (btn, frames, mut img) in &mut btns {
+        let hot = p0.hovered_box_btn == Some(btn.0);
+        frames.apply(&mut img, true, false, hot, hot && pressed);
     }
 }
 

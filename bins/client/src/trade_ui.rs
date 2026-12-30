@@ -8,7 +8,7 @@ use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bag_layout::{btn_frame, money_text, tab_colors, BtnSpec, CELL, SCALE, TAB_COUNT, TAB_FONT, TAB_TEXT_RGB};
+use crate::bag_layout::{money_text, tab_colors, BtnSpec, CELL, SCALE, TAB_COUNT, TAB_FONT, TAB_TEXT_RGB};
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
@@ -23,7 +23,7 @@ use crate::p0_ui::{P0State, SplitPrompt};
 use crate::ui_kit::{
     place_grid_item_tile, scaled_node, set_node_visible, shxt_panel_image, spawn_item_grid_nodes,
     sync_grid_item_icon, sync_window_node, InputOutcome, ItemGridSpec, ItemIconCache,
-    KeyboardFocusOwner, NumberField, UiKeyboardFocus, UiWindow, UiWindowClosed,
+    KeyboardFocusOwner, NumberField, SprButtonFrames, UiKeyboardFocus, UiWindow, UiWindowClosed,
 };
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
@@ -427,10 +427,7 @@ pub enum TradeText {
 pub struct TradeTab(u8);
 
 #[derive(Component)]
-pub struct TradeBtnArt {
-    btn: TradeBtn,
-    frames: Vec<Handle<Image>>,
-}
+pub struct TradeBtnArt(TradeBtn);
 
 /// The art has "Chờ xác nhận" painted in the bar of `[InfoText]`. The window writes there itself,
 /// so the bar gets its own colour back.
@@ -496,9 +493,8 @@ fn spawn_trade_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Im
             spawn_ini_text(w, rect, TEXT_FONT, TEXT_RGB, "", tag);
         }
         for btn in TradeBtn::ALL {
-            let frames = crate::ui::load_spr_frames(files, images, btn.spec().path);
-            let art = frames.first().cloned().map(ImageNode::new).unwrap_or_default();
-            w.spawn((scaled_node(btn.rect(), SCALE), art, TradeBtnArt { btn, frames }));
+            let frames = SprButtonFrames::from_btn_spec(files, images, &btn.spec());
+            SprButtonFrames::spawn_on(w, scaled_node(btn.rect(), SCALE), frames, TradeBtnArt(btn));
         }
     });
 }
@@ -691,7 +687,7 @@ pub fn sync_trade(
         Query<(&mut UiWindow, &mut Node), With<TradeRoot>>,
         Query<(&TradeTile, &mut Node, &mut ItemFace)>,
         Query<(&TradeIcon, &mut Node, &mut ImageNode, &mut Visibility)>,
-        Query<(&TradeBtnArt, &mut ImageNode)>,
+        Query<(&TradeBtnArt, &SprButtonFrames, &mut ImageNode)>,
     )>,
     mut cells: Query<(&TradeCell, &mut BackgroundColor), Without<TradeTab>>,
     mut tabs: Query<(&TradeTab, &mut BackgroundColor, &mut BorderColor), Without<TradeCell>>,
@@ -740,19 +736,10 @@ pub fn sync_trade(
         sync_grid_item_icon(it, &files, &mut images, &mut icon_cache, SCALE, &mut node, &mut img, &mut vis);
     }
     let pressed = mouse.pressed(MouseButton::Left);
-    for (art, mut img) in &mut nodes.p3() {
-        let spec = art.btn.spec();
-        let checked = match art.btn {
-            TradeBtn::Lock => state.mine.locked,
-            TradeBtn::Confirm => state.mine.confirmed,
-            _ => false,
-        };
-        let hot = state.hot == Some(Hot::Btn(art.btn));
-        let frame = if checked { spec.down } else { btn_frame(&spec, state.enabled(art.btn), hot, pressed) };
-        // The money buttons have one frame.
-        if let Some(h) = art.frames.get(frame).or(art.frames.first()).filter(|h| img.image != **h) {
-            img.image = h.clone();
-        }
+    for (btn, frames, mut img) in &mut nodes.p3() {
+        let checked = matches!((btn.0, state.mine.locked, state.mine.confirmed), (TradeBtn::Lock, true, _) | (TradeBtn::Confirm, _, true));
+        let hot = state.hot == Some(Hot::Btn(btn.0));
+        frames.apply(&mut img, state.enabled(btn.0), checked, hot, hot && pressed);
     }
 
     let my_cash = state
