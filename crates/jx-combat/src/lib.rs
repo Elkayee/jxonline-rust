@@ -1793,12 +1793,14 @@ pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
 }
 
 /// Element & crit/fatal metadata emitted alongside `hit` packets for floating damage styling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitResult {
     pub dmg: i32,
     pub elem: &'static str,
     pub crit: bool,
     pub fatal: bool,
+    /// Post-mitigation breakdown `[phys, cold, fire, light, poison]`.
+    pub channels: [i32; 5],
 }
 
 impl HitResult {
@@ -1812,8 +1814,79 @@ impl HitResult {
         }
     }
 
+    /// Picks the primary `elem=` label: prefers `eval_elem` when its channel dealt > 0,
+    /// otherwise selects the highest non-zero channel (falling back to `"phys"`).
+    pub fn dominant_elem(eval_elem: Option<jx_player::SkillElement>, channels: [i32; 5]) -> &'static str {
+        if let Some(e) = eval_elem {
+            let idx = match e {
+                jx_player::SkillElement::Cold => 1,
+                jx_player::SkillElement::Fire => 2,
+                jx_player::SkillElement::Light => 3,
+                jx_player::SkillElement::Poison => 4,
+            };
+            if channels[idx] > 0 {
+                return Self::elem_token(Some(e));
+            }
+        }
+        const NAMES: [&str; 5] = ["phys", "cold", "fire", "light", "poison"];
+        let mut best_idx = 0usize;
+        let mut best_val = channels[0];
+        for i in 1..5 {
+            if channels[i] > best_val {
+                best_val = channels[i];
+                best_idx = i;
+            }
+        }
+        NAMES[best_idx]
+    }
+
+    /// Scales raw post-resist channel values `[phys, cold, fire, light, poison]` to match
+    /// an overall scaled `total` (e.g. after PK `rate` and mana shield), preserving non-zero
+    /// channels cleanly and assigning any integer rounding remainder to the largest active channel.
+    pub fn scale_channels_for_display(raw: [i32; 5], total: i32) -> [i32; 5] {
+        let sum: i64 = raw.iter().map(|&v| i64::from(v.max(0))).sum();
+        if sum <= 0 || total <= 0 {
+            return [0; 5];
+        }
+        if sum == i64::from(total) {
+            return raw.map(|v| v.max(0));
+        }
+        let mut out = [0i32; 5];
+        let mut best_idx = 0usize;
+        let mut best_raw = 0i32;
+        let mut assigned = 0i32;
+        for i in 0..5 {
+            let v = raw[i].max(0);
+            if v > 0 {
+                if v > best_raw {
+                    best_raw = v;
+                    best_idx = i;
+                }
+                let scaled = ((i64::from(v) * i64::from(total)) / sum) as i32;
+                out[i] = scaled;
+                assigned += scaled;
+            }
+        }
+        let rem = total - assigned;
+        if rem != 0 && best_raw > 0 {
+            out[best_idx] = (out[best_idx] + rem).max(0);
+        }
+        out
+    }
+
     pub fn tokens(&self) -> String {
         let mut out = format!("elem={}", self.elem);
+        if self.channels.iter().filter(|&&v| v > 0).count() >= 2 {
+            const NAMES: [&str; 5] = ["phys", "cold", "fire", "light", "poison"];
+            for (&val, name) in self.channels.iter().zip(NAMES) {
+                if val > 0 {
+                    out.push(' ');
+                    out.push_str(name);
+                    out.push('=');
+                    out.push_str(&val.to_string());
+                }
+            }
+        }
         if self.crit {
             out.push_str(" crit");
         }

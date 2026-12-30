@@ -511,61 +511,6 @@ pub(super) fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDea
     save_account_snapshot(world, &ev.acct);
 }
 
-/// Applies the skill's own element effect, then the equipment elemental channels
-/// (`KNpcAttribModify::AddFire/Cold/Lighting/PoisonDamageV`) snapshotted at cast time.
-pub(super) fn apply_skill_element_effect(
-    target: &mut crate::combat::NpcInstance,
-    now: u64,
-    caster_acct: &str,
-    skill_lv: i32,
-    eval_dmg: &crate::player::EvaluatedSkillDamage,
-    elem: Option<crate::player::SkillElement>,
-    base: i32,
-) -> i32 {
-    let skill_dmg = apply_skill_element_effect_inner(target, now, caster_acct, skill_lv, eval_dmg, elem, base);
-    skill_dmg + apply_equip_elem_effect(target, now, caster_acct, eval_dmg)
-}
-
-/// Each equipment channel is resisted separately (`KNpc::CalcDamage` per `DAMAGE_TYPE`).
-/// Cold slows for `defNORMAL_COLD_TIME` (60) frames; poison deals per-tick damage for
-/// `defPOISON_DAMAGE_TIME` (60) frames every `defPOISON_DAMAGE_INTERVAL` (10) frames and is mixed
-/// with any existing poison (`KNpcAttribModify::MixPoisonDamage`).
-pub(super) fn apply_equip_elem_effect(
-    target: &mut crate::combat::NpcInstance,
-    now: u64,
-    caster_acct: &str,
-    eval_dmg: &crate::player::EvaluatedSkillDamage,
-) -> i32 {
-    use crate::player::SkillElement;
-    const POISON_TIME: u64 = 60;
-    const POISON_INTERVAL: u64 = 10;
-    let mut extra = 0;
-    if eval_dmg.eq_fire > 0 {
-        extra += target.apply_resist(eval_dmg.eq_fire, Some(SkillElement::Fire));
-    }
-    if eval_dmg.eq_light > 0 {
-        extra += target.apply_resist(eval_dmg.eq_light, Some(SkillElement::Light));
-    }
-    if eval_dmg.eq_cold > 0 {
-        extra += target.apply_resist(eval_dmg.eq_cold, Some(SkillElement::Cold));
-    }
-    if eval_dmg.slow_frames > 0 && now >= target.status.slow_until {
-        let cold_dur = target.scale_freeze_time(eval_dmg.slow_frames, now);
-        if cold_dur > 0 {
-            target.status.slow_until = now + cold_dur;
-        }
-    }
-    if eval_dmg.eq_poison > 0 {
-        let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison));
-        let c2 = (POISON_INTERVAL * (100 - eval_dmg.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
-        let ticks = POISON_TIME.div_ceil(c2).clamp(1, 2000) as u16;
-        target
-            .status
-            .apply_poison_mix(now, caster_acct, d2, ticks, c2, 0);
-    }
-    extra
-}
-
 #[inline]
 pub(crate) fn apply_curse_phys_dmg(phys: i32, status: &crate::combat::CombatStatus, now: u64) -> i32 {
     let p = status.curse_phys_dmg_p(now);
@@ -593,8 +538,9 @@ pub(crate) fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::Evalu
     eval.deadly_pct + stats.compute_equip_bonuses().deadly_strike
 }
 
-/// Applies per-channel resistance + `seriesdamage_p` counter reduction, rolls deadly strike
-/// ONLY on the physical channel (`jx_linux_y::KNpc::ReceiveDamage`), and applies element effects.
+/// Applies 5-channel resistance + `seriesdamage_p` counter reduction (`KNpc::ReceiveDamage` `0x080a1dd0`),
+/// rolls deadly strike ONLY on the physical channel, applies element status effects (cold slow,
+/// skill & equipment poison DoT, stun), and returns per-channel post-mitigation breakdown.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_npc_hit_damage_split(
     npc: &mut crate::combat::NpcInstance,
@@ -608,24 +554,38 @@ pub(super) fn compute_npc_hit_damage_split(
     elem: Option<crate::player::SkillElement>,
     seed: u64,
 ) -> (crate::combat::HitResult, i32) {
-    let channels = if eval_dmg.elem_dmg > 0 && elem_base != eval_dmg.elem_dmg {
-        eval_dmg
-            .elem_channels
-            .map(|c| (c as i64 * elem_base as i64 / eval_dmg.elem_dmg as i64) as i32)
+    let series_delta = if eval_dmg.series_damage_p > 0
+        && crate::player::series_counters(eval_dmg.series, npc.series as i32)
+    {
+        -eval_dmg.series_damage_p
     } else {
-        eval_dmg.elem_channels
+        0
     };
-    let (m_phys, m_elem) = npc.apply_split_resist_eval(
-        phys_base,
-        elem_base,
-        elem,
-        channels,
-        eval_dmg.series,
-        eval_dmg.series_damage_p,
-    );
+    let mut scaled = eval_dmg.clone();
+    scaled.phys_dmg = phys_base.max(0);
+    scaled.elem_dmg = elem_base.max(0);
+    scaled.elem = elem;
+    if eval_dmg.elem_dmg > 0 && elem_base != eval_dmg.elem_dmg {
+        scaled.elem_channels = eval_dmg
+            .elem_channels
+            .map(|c| (c as i64 * elem_base as i64 / eval_dmg.elem_dmg as i64) as i32);
+    }
+    let ch = crate::combat::damage_channels(&scaled);
+    let mitigate = |amount: i32, ch_elem: Option<crate::player::SkillElement>| -> i32 {
+        if amount > 0 {
+            npc.apply_resist_with_delta(amount, ch_elem, series_delta)
+        } else {
+            0
+        }
+    };
+    let m_phys = mitigate(ch[0], None);
     let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
     let crit = crit_phys > m_phys;
     let phys_hp_lost = crit_phys.clamp(0, npc.hp.max(0));
+    let m_cold = mitigate(ch[1], Some(crate::player::SkillElement::Cold));
+    let m_fire = mitigate(ch[2], Some(crate::player::SkillElement::Fire));
+    let m_light = mitigate(ch[3], Some(crate::player::SkillElement::Light));
+    let m_poison = mitigate(ch[4], Some(crate::player::SkillElement::Poison));
     let fatal_extra = crate::combat::apply_fatally_strike(
         npc.hp,
         eval_dmg.fatally_strike_pct,
@@ -633,17 +593,15 @@ pub(super) fn compute_npc_hit_damage_split(
         seed ^ 0xFA7A,
     );
     let fatal = fatal_extra > 0;
-    let total = (crit_phys + m_elem + fatal_extra).max(1);
-    let dmg = apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1);
+    let channels = [crit_phys, m_cold, m_fire, m_light, m_poison];
+    let total = (crit_phys + m_cold + m_fire + m_light + m_poison + fatal_extra).max(1);
+    let dmg = apply_skill_element_effect_inner(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1);
     let hit = crate::combat::HitResult {
         dmg,
-        elem: if m_elem > 0 {
-            crate::combat::HitResult::elem_token(elem)
-        } else {
-            "phys"
-        },
+        elem: crate::combat::HitResult::dominant_elem(elem, channels),
         crit,
         fatal,
+        channels,
     };
     (hit, phys_hp_lost)
 }
@@ -687,7 +645,7 @@ pub(super) fn apply_skill_element_effect_inner(
         0,
         0,
         0,
-        0,
+        eval_dmg.eq_poison,
         4,
         18,
         22,

@@ -400,3 +400,165 @@ fn scenario_tianren_curse_391_drains_npc_and_player_655() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_five_channel_outer_fire_cold_spear_and_eq_poison_965() {
+    use jx_item::MagicLine;
+
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("5 kênh sát thương PvE (Vật lý + Băng + Hỏa + Độc) (#965)");
+
+    sc.spawn_player(PlayerCfg {
+        level: 60,
+        series: 3, // Hỏa (Thiên Nhẫn)
+        faction: "天忍教",
+        camp: 2,
+        fight_state: 1,
+        skills: vec![(135, 10)], // Tàn Dương Như Huyết (ngoại công hỏa, thương)
+        x: 1000,
+        y: 1000,
+        ..PlayerCfg::new("tr965", "ThienNhan965")
+    });
+    // Trang bị thương có băng sát ngoại công (+30 ở dòng hiện 0) và độc sát ngoại công (+40 ở dòng hiện 2).
+    let tables = sc.world.player_tables.clone();
+    sc.with_role_mut("tr965", |r| {
+        let mut spear = ItemInstance {
+            uid: 965_001,
+            detail: 0,
+            particular: 3, // Thương (EqtLimit = 3)
+            quality: 2,
+            min_dmg: 60,
+            max_dmg: 60,
+            durability: 80,
+            max_durability: 80,
+            ..Default::default()
+        };
+        spear.magic = vec![
+            MagicLine { attr_id: 123, val: 30, param3: 0 }, // hiện 1: addcolddamage_v
+            MagicLine { attr_id: 0, val: 0, param3: 0 },    // ẩn 1 (placeholder)
+            MagicLine { attr_id: 125, val: 40, param3: 0 }, // hiện 2: addpoisondamage_v
+        ];
+        r.stats.strength = 100;
+        r.stats.dexterity = 200;
+        r.stats.mana = 5_000;
+        r.stats.equipped[2] = Some(spear);
+        r.stats.recalc_equip_bonuses(&tables);
+    });
+
+    let (push_tx, push_rx) = std::sync::mpsc::channel::<String>();
+    {
+        let sid = sc
+            .world
+            .accounts
+            .lock()
+            .unwrap()
+            .get("tr965")
+            .and_then(|a| a.active_session)
+            .unwrap();
+        sc.world.push_txs.lock().unwrap().insert(sid, push_tx);
+    }
+
+    let mob = sc.spawn_dummy(DummyCfg {
+        def: 0,
+        ..DummyCfg::new(9650, 1080, 1000, 10_000)
+    });
+    {
+        let mut npcs = sc.world.npcs.lock().unwrap();
+        let n = npcs.iter_mut().find(|n| n.id == mob).unwrap();
+        n.series = 0; // Kim (bị Hỏa khắc)
+        n.phys_res = 0;
+        n.cold_res = 0;
+        n.fire_res = 0;
+        n.light_res = 0;
+        n.poison_res = 50;
+    }
+
+    let drain_hits = |sc: &ScenarioWorld| -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(msg) = push_rx.try_recv() {
+            for l in msg.lines() {
+                if l.starts_with(&format!("hit {mob} ")) {
+                    out.push(l.to_string());
+                }
+            }
+        }
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let evs = std::mem::take(
+            &mut accounts.get_mut("tr965").unwrap().role.as_mut().unwrap().pending_events,
+        );
+        for l in evs {
+            if l.starts_with(&format!("hit {mob} ")) {
+                out.push(l);
+            }
+        }
+        out
+    };
+
+    let mut fx = crate::listen::NpcFx::default();
+    let mut hit_lines: Vec<String> = Vec::new();
+    let cast_out = sc.exec("tr965", &format!("attack {mob} 135"));
+    for l in cast_out.lines().filter(|l| l.starts_with(&format!("hit {mob} "))) {
+        hit_lines.push(l.to_string());
+    }
+    for _ in 0..35 {
+        crate::listen::game_tick(&sc.world, &mut fx);
+        hit_lines.extend(drain_hits(&sc));
+        if !hit_lines.is_empty() {
+            break;
+        }
+    }
+    let first_hit = hit_lines.first().cloned().unwrap_or_default();
+    let has_all_channels = first_hit.contains("elem=fire")
+        && first_hit.contains("phys=")
+        && first_hit.contains("cold=")
+        && first_hit.contains("fire=")
+        && first_hit.contains("poison=");
+    report.record(
+        "Tàn Dương Như Huyết (135) + thương băng/độc phát đủ 4 kênh phys/cold/fire/poison",
+        "hit chứa elem=fire phys= cold= fire= poison=",
+        first_hit.clone(),
+        has_all_channels,
+        cast_out,
+    );
+
+    let (slow_until, stored_poison_dmg) = {
+        let npcs = sc.world.npcs.lock().unwrap();
+        let n = npcs.iter().find(|n| n.id == mob).unwrap();
+        (n.status.slow_until, n.status.poison_dmg)
+    };
+    report.record(
+        "Thương băng làm chậm quái và độc trang bị lưu giá trị gốc 40 (không trừ kháng 2 lần)",
+        "slow_until > 0, stored_poison_dmg == 40",
+        format!("slow_until={slow_until}, stored_poison_dmg={stored_poison_dmg}"),
+        slow_until > 0 && stored_poison_dmg == 40,
+        String::new(),
+    );
+
+    // Chạy thêm 12 frame để nhận 1 nhịp DoT độc (kháng độc 50% -> 40 * 50% = 20, không phải 10).
+    let mut dot_hit = String::new();
+    for _ in 0..12 {
+        crate::listen::game_tick(&sc.world, &mut fx);
+        if let Some(l) = drain_hits(&sc).into_iter().next() {
+            dot_hit = l;
+            break;
+        }
+    }
+    let dot_dmg: i32 = dot_hit
+        .split_whitespace()
+        .nth(2)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    report.record(
+        "Nhịp nhảy độc DoT từ vũ khí chỉ trừ kháng độc 1 lần (40 * 50% = 20)",
+        "dot_dmg == 20",
+        format!("dot_dmg={dot_dmg} ({dot_hit})"),
+        dot_dmg == 20,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
