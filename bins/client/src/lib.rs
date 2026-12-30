@@ -5,6 +5,7 @@
 //! JX_PHASE=start|server|login|select (screen to photograph).
 
 mod audio;
+mod auto_ui;
 mod bag_layout;
 mod bitmap_font;
 mod cave_map;
@@ -13,6 +14,7 @@ mod chat_emotes;
 mod chat_ui;
 mod nearby_ui;
 mod cursor;
+mod datau_ui;
 mod dialog_ui;
 mod esc_menu;
 mod follow;
