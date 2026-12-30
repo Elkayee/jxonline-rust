@@ -845,21 +845,82 @@ lua_cb!(cb_add_eng, |ctx, lib, l| {
     0
 });
 
+// `DisabledUseTownP(flag)` (`0x08145b90`): bit `0x0010_0000` in Task 135 (`SetDisabledFuncFlag`).
 lua_cb!(cb_disabled_use_town_p, |ctx, lib, l| {
-    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(slot) = ctx.cur_slot_mut(l) {
-        slot.view.stats.disabled_use_town_p = flag != 0;
+    if (lib.gettop)(l) <= 0 {
+        (lib.pushinteger)(l, 0);
+        return 1;
     }
-    0
+    let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.view
+        .stats
+        .set_disabled_func_bit(crate::player::DISABLED_FUNC_TOWN_P, flag != 0);
+    (lib.pushinteger)(l, 1);
+    1
 });
 
+// `IsDisabledUseTownP()` (`0x08132990`): returns 1 if bit `0x0010_0000` is set, else 0.
 lua_cb!(cb_is_disabled_use_town_p, |ctx, lib, l| {
     let disabled = ctx.cur_player(l).is_some_and(|p| p.stats.disabled_use_town_p);
     (lib.pushinteger)(l, i64::from(disabled));
     1
 });
 
-// `DisabledTeam(flag)` (`0x08132aa0`): bit `0x0400` in `KPlayer::m_dwDisabledFuncFlag`.
+// `DisabledUseHeart(flag)` (`0x08145ab0`): bit `0x0020_0000` in Task 135 (`SetDisabledFuncFlag`).
+lua_cb!(cb_disabled_use_heart, |ctx, lib, l| {
+    if (lib.gettop)(l) <= 0 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.view
+        .stats
+        .set_disabled_func_bit(crate::player::DISABLED_FUNC_HEART, flag != 0);
+    (lib.pushinteger)(l, 1);
+    1
+});
+
+// `IsDisabledUseHeart()` (`0x08145860`): returns 1 if bit `0x0020_0000` is set, else 0.
+lua_cb!(cb_is_disabled_use_heart, |ctx, lib, l| {
+    let disabled = ctx.cur_player(l).is_some_and(|p| p.stats.disabled_use_heart);
+    (lib.pushinteger)(l, i64::from(disabled));
+    1
+});
+
+// `DisabledStall(flag)` (`0x08145d50`): bit `0x0000_0800` in Task 135 (`SetDisabledFuncFlag`).
+lua_cb!(cb_disabled_stall, |ctx, lib, l| {
+    if (lib.gettop)(l) <= 0 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.view
+        .stats
+        .set_disabled_func_bit(crate::player::DISABLED_FUNC_STALL, flag != 0);
+    (lib.pushinteger)(l, 1);
+    1
+});
+
+// `IsDisabledStall()` (`0x081456b0`): returns 1 if bit `0x0000_0800` is set, else 0.
+lua_cb!(cb_is_disabled_stall, |ctx, lib, l| {
+    let disabled = ctx.cur_player(l).is_some_and(|p| p.stats.disabled_stall);
+    (lib.pushinteger)(l, i64::from(disabled));
+    1
+});
+
+// `DisabledTeam(flag)` (`0x08132aa0`): bit `0x0000_0400` in Task 135 (`SetDisabledFuncFlag`).
 lua_cb!(cb_disabled_team, |ctx, lib, l| {
     if (lib.gettop)(l) <= 0 {
         (lib.pushinteger)(l, 0);
@@ -870,7 +931,9 @@ lua_cb!(cb_disabled_team, |ctx, lib, l| {
         (lib.pushinteger)(l, 0);
         return 1;
     };
-    slot.view.stats.disabled_team = flag != 0;
+    slot.view
+        .stats
+        .set_disabled_func_bit(crate::player::DISABLED_FUNC_TEAM, flag != 0);
     (lib.pushinteger)(l, 1);
     1
 });

@@ -455,14 +455,16 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `AddDex` | `LuaAddPlayerDexterity` | `0x812a510` | ✅ Có | `cb_add_dex` |
 | `AddVit` | `LuaAddPlayerVitality` | `0x812a410` | ✅ Có | `cb_add_vit` |
 | `AddEng` | `LuaAddPlayerEngergy` | `0x812a590` | ✅ Có | `cb_add_eng` |
-| `DisabledUseTownP` | `LuaDisabledUseTownP` | `0x8145b90` | ✅ Có | `cb_disabled_use_town_p` |
+| `DisabledUseTownP` | `LuaDisabledUseTownP` | `0x8145b90` | ✅ Có | `cb_disabled_use_town_p` (Task 135 bit `0x100000`, lưu `RoleData`) |
 | `IsDisabledUseTownP` | `LuaIsDisabledUseTownP` | `0x8132990` | ✅ Có | `cb_is_disabled_use_town_p` |
-| `DisabledUseHeart` | `LuaDisabledUseHeart` | `0x8145ab0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `DisabledStall` | `LuaDisabledStall` | `0x8145d50` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `SetPunish` | `LuaSetDeathPunish` | `0x81228f0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `SetLogoutRV` | `LuaSetPlayerRevivalOptionWhenLogout` | `0x8123a50` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `SetPKFlag` | `LuaSetPKFlag` | `0x8122aa0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `ForbidChangePK` | `LuaForbidChangePKFlag` | `0x8122a20` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `DisabledUseHeart` | `LuaDisabledUseHeart` | `0x8145ab0` | ✅ Có | `cb_disabled_use_heart` (Task 135 bit `0x200000`, lưu `RoleData`) |
+| `IsDisabledUseHeart` | `LuaIsDisabledUseHeart` | `0x8145860` | ✅ Có | `cb_is_disabled_use_heart` |
+| `DisabledStall` | `LuaDisabledStall` | `0x8145d50` | ✅ Có | `cb_disabled_stall` (Task 135 bit `0x0800`, lưu `RoleData`) |
+| `IsDisabledStall` | `LuaIsDisabledStall` | `0x81456b0` | ✅ Có | `cb_is_disabled_stall` |
+| `SetPunish` | `LuaSetDeathPunish` | `0x81228f0` | ✅ Có | `cb_set_punish` |
+| `SetLogoutRV` | `LuaSetPlayerRevivalOptionWhenLogout` | `0x8123a50` | ✅ Có | `cb_set_logout_rv` (lưu `RoleData.logout_rv`, đưa về `rev_pos` khi đăng nhập lại) |
+| `SetPKFlag` | `LuaSetPKFlag` | `0x8122aa0` | ✅ Có | `cb_set_pk_flag` |
+| `ForbidChangePK` | `LuaForbidChangePKFlag` | `0x8122a20` | ✅ Có | `cb_forbid_change_pk` |
 | `AskClientForNumber` | `LuaAskClientForNumber` | `0x8138c50` | ✅ Có | `cb_ask_client_for_number` |
 | `GetPlayerRev` | `LuaGetPlayerRevival` | `0x81394b0` | ✅ Có | `cb_get_player_rev` |
 | `GetItemCountEx` | `LuaGetTaskItemCountEx` | `0x812cd80` | ✅ Có | `cb_get_item_count_ex` |
@@ -2085,5 +2087,21 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 |---|---|---|
 | Đếm số lượng chồng vật phẩm trong `GiveItemUI` | `LuaGetItemStackCount` (`0x08115fd0`) | Đăng ký `("GetItemStackCount", cb_get_item_stack_count)` trong `bins/gameserver/src/lua_vm/api/item.rs` và `mod.rs`: trả số lượng chồng (`>= 1`) theo `uid` trong túi đồ, hoặc `-1` nếu sai số tham số / `uid <= 0` / không tìm thấy (khớp `0x08115fd0` đẩy `-1.0`). Dùng cho `npc_buxingrenshi.lua` kiểm đủ `100` Mật đồ thần bí (`6, 1, 196`) trên nhiều chồng. |
 | Ghi đè cấp quái theo `MapList.ini` (`<id>_NpcAutoLevelFlag/Min/Max`) | `KSubWorld::LoadMap` (`KSubWorld.c:1980-1996`), `KSubWorld::GetNpcRandLevel` (`KSubWorld.c:415-426`), `KRegion::LoadServerNpc` (`KRegion.c:531-540`) | Khi `NpcAutoLevelFlag != 0`, ghi đè cấp mọi quái `kind == 0` vào `[min, max]` (mặc định `(1, 1)` nếu cấu hình sai biên), giữ nguyên NPC đối thoại (`kind != 0`). Cài đặt trong `bins/gameserver/src/world.rs` (`WorldSlot.npc_auto_level`) và `bins/gameserver/src/region.rs` (`load_map`, dùng hash tất định để `late_maps` và boot đầy đủ cho kết quả giống nhau). |
+
+---
+
+## Phần 48 - Tẩy Tủy đảo: cờ cấm chức năng (`Task 135`) và `SetLogoutRV` (`#844`)
+
+Đối chiếu trực tiếp binary `re/dump/jx_linux_y`:
+
+- **`KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) & `KPlayer::SetDisabledFuncFlag` (`0x080c0720`):** đọc/ghi `KPlayerTask` **Task `135` (`0x87`)** (`KPlayerTask::GetSaveVal` `0x080e3a80`, `KPlayer::SetTaskValue` `0x080c0680`) và gửi gói đồng bộ `0xa4`. Nhờ lưu vào Task `135`, toàn bộ cờ cấm bền qua thoát/đăng nhập lại:
+  - `0x0000_0400` (`1 << 10`): `DisabledTeam` (`0x08132aa0`) / `IsDisabledTeam` (`0x08145740`)
+  - `0x0000_0800` (`1 << 11`): `DisabledStall` (`0x08145d50`) / `IsDisabledStall` (`0x081456b0`)
+  - `0x0010_0000` (`1 << 20`): `DisabledUseTownP` (`0x08145b90`) / `IsDisabledUseTownP` (`0x08132990`)
+  - `0x0020_0000` (`1 << 21`): `DisabledUseHeart` (`0x08145ab0`) / `IsDisabledUseHeart` (`0x08145860`)
+  - Các hàm `Disabled*` trả `1` khi có đủ tham số và player hợp lệ (`0` khi thiếu tham số).
+- **`LuaSetPlayerRevivalOptionWhenLogout` (`0x08123a50`, Lua `SetLogoutRV`):** ghi `KPlayer::m_bUseReviveIdWhenLogin` (offset `+0x40`).
+- **`KPlayer::SavePlayerBaseInfo` (`0x080d7b60`) & `KPlayer::Load` (`0x080d8a90`):** lưu `m_bUseReviveIdWhenLogin` vào `TRoleBaseInfo.cUseRevive` (`pRoleBuffer[0x6c]`); khi `cUseRevive != 0` lúc đăng nhập lại, `KPlayer::Load` đưa nhân vật về `m_sLoginRevivalPos` thay vì tọa độ thoát game cũ (`ientergameid/x/y`) và đặt trạng thái phi chiến đấu (`fight_state = 0`).
+- **Rust (`jx-role`, `jx-player`, `gameserver`):** lưu `disabled_use_town_p`, `disabled_use_heart`, `disabled_stall`, `logout_rv` trong `RoleData` (đồng bộ cùng Task `135`); `MapRules::apply` dùng toán tử `|=` để không xóa nhầm cờ đã lưu; cả luồng `Role::from_role_data` lẫn đăng nhập lại vào `Role` cached đều áp dụng `logout_rv` đưa nhân vật về `rev_pos`.
 
 
