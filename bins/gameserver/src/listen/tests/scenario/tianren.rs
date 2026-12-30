@@ -425,10 +425,17 @@ fn scenario_five_channel_outer_fire_cold_spear_and_eq_poison_965() {
     // Trang bị thương có băng sát ngoại công (+30 ở dòng hiện 0) và độc sát ngoại công (+40 ở dòng hiện 2).
     let tables = sc.world.player_tables.clone();
     sc.with_role_mut("tr965", |r| {
-        let mut spear = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 965_001).remove(0);
-        spear.particular = 3; // Thương (EqtLimit = 3)
-        spear.min_dmg = 60;
-        spear.max_dmg = 60;
+        let mut spear = ItemInstance {
+            uid: 965_001,
+            detail: 0,
+            particular: 3, // Thương (EqtLimit = 3)
+            quality: 2,
+            min_dmg: 60,
+            max_dmg: 60,
+            durability: 80,
+            max_durability: 80,
+            ..Default::default()
+        };
         spear.magic = vec![
             MagicLine { attr_id: 123, val: 30, param3: 0 }, // hiện 1: addcolddamage_v
             MagicLine { attr_id: 0, val: 0, param3: 0 },    // ẩn 1 (placeholder)

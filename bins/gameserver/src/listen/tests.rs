@@ -8191,10 +8191,10 @@ fn test_tool_grants_and_uses_than_hanh_phu() {
 
 #[test]
 fn pve_five_channel_damage_matches_receive_damage_and_avoids_double_poison_resist_965() {
-    use crate::player::{CharacterStats, EvaluatedSkillDamage, PlayerTables, SkillElement};
+    use crate::player::{CharacterStats, EvaluatedSkillDamage, SkillElement};
 
     let root = DataRoot::open(std::env::temp_dir()).expect("open temp DataRoot");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let stats = CharacterStats::new_wood(&tables);
     let mut npc = crate::aura::tests::make_test_npc(77, 53, 1000, 1000, 10_000);
     // Fire (3) counters Metal (0): `series_damage_p = 10` reduces every channel's resist by 10.
