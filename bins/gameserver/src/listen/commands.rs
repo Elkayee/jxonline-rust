@@ -8373,6 +8373,50 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             out
         }
+        "tong_invite_bot" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_target = parts.collect::<Vec<_>>().join(" ");
+            let target_name = crate::tong::decode_wire_name(&raw_target);
+            if target_name.is_empty() {
+                return "msg Cú pháp: tong_invite_bot <tên bot>\nfail tong_invite_bot_usage\n".to_string();
+            }
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let Some(bot_acct) = crate::tong::find_online_acct_by_name(&accounts, &target_name) else {
+                return "msg Không tìm thấy bot này đang trực tuyến!\nfail target_offline\n".to_string();
+            };
+            let Some(bot_role) = accounts.get_mut(&bot_acct).and_then(|a| a.role.as_mut()) else {
+                return "fail target_offline\n".to_string();
+            };
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.invite_bot_to_tong(goddess.as_deref(), &actor_name, &actor_tong, bot_role) {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if ma != name {
+                                if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                    mr.pending_events.push(snap.clone());
+                                }
+                            }
+                        }
+                    }
+                    format!("{snap}\nmsg Đã mời bot [{target_name}] vào bang hội.\nok tong_invite_bot\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_invite_bot {}\n", err.code),
+            }
+        }
         "tong_apply" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();

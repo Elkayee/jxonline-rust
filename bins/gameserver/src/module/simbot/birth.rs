@@ -102,6 +102,10 @@ fn build_role_with_path(
     }
     let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, &mut role);
     role.is_simbot = true;
+    {
+        let tongs = world.tongs.lock().expect("tongs");
+        crate::tong::sync_role_with_manager(&tongs, &mut role);
+    }
     role
 }
 
