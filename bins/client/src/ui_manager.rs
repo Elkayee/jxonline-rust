@@ -98,6 +98,7 @@ pub enum UiSurfaceKind {
     TradeBannerPrompt,
     KitWindow,
     ModalPrompt,
+    ContextMenu,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -647,6 +648,7 @@ pub struct EscapeParams<'w, 's> {
     menu_states: Option<ResMut<'w, crate::menu_state_ui::MenuStates>>,
     modal_prompt: Option<ResMut<'w, crate::ui_kit::ModalPromptState>>,
     modal_prompt_results: Option<ResMut<'w, Messages<crate::ui_kit::ModalPromptResult>>>,
+    context_menu: Option<ResMut<'w, crate::ui_kit::ContextMenuState>>,
     kb_focus: Option<ResMut<'w, crate::ui_kit::UiKeyboardFocus>>,
     kit_windows: Query<'w, 's, (Entity, &'static mut crate::ui_kit::UiWindow)>,
     kit_closed: Option<ResMut<'w, Messages<crate::ui_kit::UiWindowClosed>>>,
@@ -765,6 +767,13 @@ pub fn handle_escape_key(
             if let Some(msgs) = &mut p.modal_prompt_results {
                 msgs.write(res);
             }
+            p.audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+    }
+    if let Some(cm) = &mut p.context_menu {
+        if cm.is_open() {
+            cm.close();
             p.audio.play_ui(UiSound::WndOpenClose);
             return;
         }
@@ -1082,6 +1091,7 @@ mod tests {
         world.init_resource::<crate::view_equip_ui::ViewEquipState>();
         world.init_resource::<crate::menu_state_ui::MenuStates>();
         world.init_resource::<crate::ui_kit::ModalPromptState>();
+        world.init_resource::<crate::ui_kit::ContextMenuState>();
         world.init_resource::<crate::ui_kit::UiKeyboardFocus>();
         world.init_resource::<Messages<crate::ui_kit::ModalPromptResult>>();
         world.init_resource::<Messages<crate::ui_kit::UiWindowClosed>>();
@@ -1305,6 +1315,21 @@ mod tests {
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<P0State>().auto.settings_open);
         assert!(!world.resource::<P0State>().datau.open);
+    }
+
+    #[test]
+    fn esc_closes_context_menu_without_closing_windows_or_opening_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+        world.resource_mut::<crate::ui_kit::ContextMenuState>().open(
+            "friend",
+            Vec2::new(50.0, 50.0),
+            vec![crate::ui_kit::ContextMenuItem::new("whisper", "Mật ngữ")],
+        );
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<crate::ui_kit::ContextMenuState>().is_open());
+        assert!(world.resource::<InGameUiState>().inventory_open);
+        assert!(!menu_open(&world));
     }
 
     #[test]
