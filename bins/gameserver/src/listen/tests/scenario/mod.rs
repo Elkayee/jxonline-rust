@@ -179,6 +179,7 @@ impl ScenarioWorld {
             frames: AtomicU64::new(100),
             next_session: Default::default(),
             push_txs: Mutex::new(HashMap::new()),
+            swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
@@ -221,6 +222,7 @@ impl ScenarioWorld {
             laid_traps: Default::default(),
             pending_dismiss_mates: Default::default(),
             social: Default::default(),
+            tongs: Default::default(),
             traps: Default::default(),
             trap_scripts: Default::default(),
             map_rules: crate::map_rules::MapRules::of_jx(),
@@ -1403,13 +1405,24 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
     report.assert_all_passed();
 }
 
+mod ally_buffs;
 mod auto;
+mod buffs;
 mod cuiyan;
 mod emei;
+mod fengling;
+mod five_sects;
+mod kunlun_curses;
+mod kunlun_zones;
 mod late_maps;
 mod pack_scripts;
 mod pvp;
+mod shaolin;
 #[cfg(feature = "simbot")]
 mod simbot;
+mod tangmen;
 mod tianren;
+mod tianwang;
+mod tong;
 mod wudang;
+mod wudu;

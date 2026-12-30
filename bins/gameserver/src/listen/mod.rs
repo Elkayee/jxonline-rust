@@ -128,13 +128,26 @@ impl Role {
         Ok(())
     }
 
+    /// Effective action cycle in 18 FPS frames, including active `castspeed_v` curses
+    /// (`KNpcAttribModify::CastSpeedV` `0x080ae680` / `KNpc::DoMagic` `0x08096e80`).
+    pub fn action_frames(&self, tables: &PlayerTables, skill_id: u16, now: u64) -> i32 {
+        self.stats
+            .action_frames_with_curse(tables, skill_id, self.status.curse_cast_speed_v(now))
+    }
+
+    /// Effective action cycle in milliseconds, including active `castspeed_v` curses.
+    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16, now: u64) -> u128 {
+        self.stats
+            .attack_interval_ms_with_curse(tables, skill_id, self.status.curse_cast_speed_v(now))
+    }
+
     /// Commits action cadence (`nTotalFrame`) and per-skill cooldown (`TimePerCast` /
     /// `TimePerCastOnHorse`) on the 18 FPS simulation clock (`KNpc::DoOrdinSkill` `0x0809c160`,
     /// `KNpc::SetNextSkillCastTime` `0x0809b720`, `KSkillList::SetNextCastTime` `0x080fc780`).
     ///
     /// Must only be called AFTER all zone/target/weapon/horse/range/cost checks succeed.
     pub fn commit_skill_timers(&mut self, tables: &PlayerTables, skill_id: u16, now: u64) {
-        let action_frames = self.stats.action_frames(tables, skill_id).max(0) as u64;
+        let action_frames = self.action_frames(tables, skill_id, now).max(0) as u64;
         self.action_ready_frame = now.saturating_add(action_frames);
         let delay = self.stats.skill_delay_frames(tables, skill_id);
         if delay > 0 {
@@ -405,8 +418,9 @@ pub(crate) fn clear_role_effects_on_death(role: &mut Role) {
     role.status.clear();
     role.stats.clear_potion_states();
     role.stats.life_replenish.clear();
-    if !role.stats.skill_states.is_empty() {
-        role.stats.skill_states.clear();
+    let before = role.stats.skill_states.len();
+    role.stats.skill_states.retain(|s| s.keep_on_death);
+    if role.stats.skill_states.len() != before {
         role.stat_dirty = true;
     }
     role.active_aura = None;
@@ -639,15 +653,17 @@ impl Role {
                     skill_id: s.skill_id,
                     level: s.level,
                     remaining_frames: s.remaining_frames,
+                    state_type: s.state_type,
+                    keep_on_death: s.keep_on_death,
                 })
                 .collect(),
             stations: self.stats.stations.clone(),
             waypoints: self.stats.waypoints.clone(),
             timer_task_id: self.stats.timer_task_id,
             timer_rest_frames: self.stats.timer_rest_frames,
-            tong_name: String::new(),
-            tong_figure: None,
-            tong_joined_at_unix: 0,
+            tong_name: self.stats.tong_name.clone(),
+            tong_figure: self.stats.tong_figure,
+            tong_joined_at_unix: self.stats.tong_joined_at_unix,
             saved_at_unix: 0,
         }
     }
@@ -793,6 +809,9 @@ impl Role {
         stats.set_mate_name(&data.mate_name);
         stats.chat_forbidden = data.chat_forbidden;
         stats.social = data.social.clone();
+        stats.tong_name = data.tong_name.clone();
+        stats.tong_figure = data.tong_figure;
+        stats.tong_joined_at_unix = data.tong_joined_at_unix;
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
@@ -828,6 +847,8 @@ impl Role {
                 skill_id: s.skill_id,
                 level: s.level,
                 remaining_frames: s.remaining_frames,
+                state_type: s.state_type,
+                keep_on_death: s.keep_on_death,
             })
             .collect();
         stats.timer_task_id = data.timer_task_id;
@@ -1040,6 +1061,9 @@ pub(crate) struct World {
     pub(crate) frames: AtomicU64,
     next_session: AtomicU64,
     pub(crate) push_txs: Mutex<HashMap<u64, mpsc::Sender<String>>>,
+    /// When a session temporarily controls a recruited companion (`simbot_swap`),
+    /// maps `session_id -> original home account` so disconnect saves the real character.
+    pub(crate) swapped_home: Mutex<HashMap<u64, String>>,
     /// Last frame (18 FPS) each account/bot sent a world-channel message (`SendMsgInterval=60000`).
     /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
     pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
@@ -1107,6 +1131,8 @@ pub(crate) struct World {
     pub(crate) pending_dismiss_mates: Mutex<HashMap<String, String>>,
     /// Runtime social state (10-slot pending friend invite rings & offline friend-delete queue).
     pub(crate) social: Mutex<crate::social::SocialRuntime>,
+    /// Guild state (`KPlayerTong`) synchronized with `goddess`.
+    pub(crate) tongs: Mutex<crate::tong::TongManager>,
     /// (world, cell gx, cell gy) -> trap script ID
     pub(crate) traps: ByMap<CellKey, u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -1259,6 +1285,14 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                     let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
                     if next != role.stats.life {
                         role.stats.life = next;
+                        role.stat_dirty = true;
+                    }
+                }
+                let curse_mp = role.status.curse_mana_replenish_v(now);
+                if curse_mp != 0 && !role.stats.is_dead() {
+                    let next = (role.stats.mana + curse_mp).clamp(0, role.stats.mana_max);
+                    if next != role.stats.mana {
+                        role.stats.mana = next;
                         role.stat_dirty = true;
                     }
                 }
@@ -1559,6 +1593,13 @@ fn build_world(
     let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
     let map_info_files = crate::battle::load_map_info_files(&root);
+    let mut tong_mgr = crate::tong::TongManager::with_config(crate::tong::TongConfig::load(&root));
+    if let Some(g) = goddess.as_deref() {
+        match tong_mgr.load_from_goddess(g) {
+            Ok(n) => println!("tong: loaded {n} guilds from goddess"),
+            Err(err) => eprintln!("tong: failed to load guilds from goddess ({err})"),
+        }
+    }
     Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
@@ -1567,6 +1608,7 @@ fn build_world(
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess,
@@ -1623,6 +1665,7 @@ fn build_world(
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
+        tongs: Mutex::new(tong_mgr),
     })
 }
 
@@ -1846,7 +1889,28 @@ pub(crate) fn escrowed_data(world: &World, acct: &str) -> Vec<ItemData> {
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     world.push_txs.lock().expect("push_txs").remove(&session_id);
-    let Some(acct_name) = account else { return };
+    // If this session was swapped into a companion, detach the bot safely and
+    // run normal disconnect/save against the player's home account instead.
+    let swapped_home = world.swapped_home.lock().expect("swapped_home").remove(&session_id);
+    let acct_name_owned: String;
+    let acct_name: &str = if let Some(home) = swapped_home {
+        if let Some(bot_acct) = account {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(bot) = accounts.get_mut(bot_acct) {
+                if bot.active_session == Some(session_id) {
+                    bot.active_session = None;
+                }
+            }
+            if let Some(h) = accounts.get_mut(&home) {
+                h.active_session = Some(session_id);
+            }
+        }
+        acct_name_owned = home;
+        &acct_name_owned
+    } else {
+        let Some(a) = account else { return };
+        a
+    };
     {
         let accounts = world.accounts.lock().expect("accounts");
         let active = accounts

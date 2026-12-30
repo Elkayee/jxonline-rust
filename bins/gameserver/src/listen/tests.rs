@@ -25,6 +25,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -67,6 +68,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -285,6 +287,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -332,6 +335,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
     };
     crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1189,8 +1193,10 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -1324,10 +1330,7 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["tong"] {
-        assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
-        assert!(readers().is_empty(), "{closed}");
-    }
+    assert!(say("say tong bí mật").ends_with("fail no_tong\n"));
     assert!(say("say team a").ends_with("fail no_team\n"));
     assert!(say("say faction a").ends_with("fail no_faction\n"));
     assert!(readers().is_empty());
@@ -1339,6 +1342,14 @@ fn only_the_people_of_a_channel_read_it() {
     world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say team a").ends_with("ok say\n"));
     assert_eq!(readers(), ["mate"]);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("me").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+        accounts.get_mut("other").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+    }
+    world.frames.fetch_add(20, Ordering::Relaxed);
+    assert!(say("say tong bí mật").ends_with("ok say\n"));
+    assert_eq!(readers(), ["other"]);
 }
 
 #[test]
@@ -2450,7 +2461,7 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let expected = crate::player::sect_skill_list("tianren");
     let mut table = String::from("SkillId\tMaxLevel\n");
-    for id in expected.iter().copied().chain([715, 365, 368, 716]) {
+    for id in expected.iter().copied().chain([715, 336, 337, 713, 365, 368, 716]) {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
@@ -2494,19 +2505,18 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
         drop(accounts);
         assert_eq!(run("addskill 715"), "fail not_learned\n");
     }
-    // Keep another school's menu and grants intact; then replay its 120 dialog after
-    // switching to Tian Ren to exercise the server guard as well as the hidden options.
+    // All 10 sects now stop at SHXT 90 (including cuiyan); replay a pre-faction 120 dialog
+    // after switching to Tian Ren to exercise the server guard as well as the hidden options.
     {
         let mut accounts = world.accounts.lock().unwrap();
-        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "cuiyan".into();
     }
-    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
-    assert!(run("choose 0").contains("Kỹ năng 120"));
-    assert!(run("choose 2").contains("skill 716 1"));
+    assert!(!run(&use_card).contains("120"));
+    assert!(!run("choose 0").contains("120"));
     for max_choice in [2, 3] {
         {
             let mut accounts = world.accounts.lock().unwrap();
-            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "".into();
         }
         run(&use_card);
         run("choose 0");
@@ -4698,6 +4708,7 @@ fn social_friends_groups_blacklist_enemy_presence_relog_727() {
     // 4) PK death (`settle_death`) automatically records killer in victim's enemy list; `enemy_delete` removes.
     {
         let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
         crate::pk::settle_death(&world, &mut accounts, "acct_b", "acct_c", 500);
         let enemies = &accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies;
         assert_eq!(enemies, &vec!["Charlie".to_string()]);
@@ -5038,6 +5049,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -5080,6 +5092,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -5178,6 +5191,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -5220,6 +5234,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -5768,6 +5783,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -5810,6 +5826,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6036,6 +6053,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6078,6 +6096,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6451,6 +6470,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6493,6 +6513,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6700,6 +6721,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6754,6 +6776,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6880,6 +6903,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6933,6 +6957,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -7648,12 +7673,30 @@ fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
         bob.stats.level = 75;
         bob.stats.pk_value = 4; // Must clamp to 0
         bob.stats.mate_name = "Linh".into();
+        let mut weapon = world
+            .item_catalog
+            .make_lua_item(0, 0, 0, 5, 0, 501)
+            .expect("melee weapon");
+        weapon.name = "EQUIPPED_BLADE".into();
+        bob.stats.equipped[2] = Some(weapon);
+        let mut armor = world
+            .item_catalog
+            .make_lua_item(0, 2, 0, 5, 0, 502)
+            .expect("armor");
+        armor.name = "EQUIPPED_ARMOR".into();
+        bob.stats.equipped[3] = Some(armor);
         let mut bag_item = world
             .item_catalog
             .make_lua_item(4, 86, 0, 1, 0, 999)
             .expect("quest item 86");
         bag_item.name = "SECRET_BAG_ITEM".into();
         bob.stats.bag.push(bag_item);
+        let mut box_item = world
+            .item_catalog
+            .make_lua_item(4, 86, 0, 1, 0, 1000)
+            .expect("storebox item 86");
+        box_item.name = "SECRET_STOREBOX_ITEM".into();
+        bob.stats.store_box.push(box_item);
     }
     let alice_id = crate::team::fnv1a("alice");
     let bob_id = crate::team::fnv1a("bob");
@@ -7668,18 +7711,29 @@ fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
     let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
     assert!(out.contains("fail out_of_range"), "out={out}");
 
-    // In range succeeds, pk_value 4 -> 0, no bag leak
+    // Offline real player rejected
     {
         let mut accounts = world.accounts.lock().unwrap();
         let ax = accounts.get("alice").unwrap().role.as_ref().unwrap().x;
-        accounts.get_mut("bob").unwrap().role.as_mut().unwrap().x = ax + 32;
+        let bob_acct = accounts.get_mut("bob").unwrap();
+        bob_acct.role.as_mut().unwrap().x = ax + 32;
+        bob_acct.active_session = None;
     }
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail target_not_found"), "offline player must be rejected: {out}");
+
+    // In range online player succeeds, emits equipped items only, pk_value 4 -> 0, no bag/storebox leak
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().active_session = Some(9);
     world.frames.store(100, Ordering::Relaxed);
     let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
     assert!(out.contains("equip_view_begin"), "out={out}");
     assert!(out.contains(&format!("{bob_id} Bob 75")), "out={out}");
     assert!(out.contains(" 0 Linh\n"), "pk < 5 must report 0, out={out}");
+    assert!(out.contains("equip_view_item 2 501 "), "must emit equipped weapon at slot 2, out={out}");
+    assert!(out.contains("equip_view_item 3 502 "), "must emit equipped armor at slot 3, out={out}");
+    assert!(out.contains("EQUIPPED_BLADE") && out.contains("EQUIPPED_ARMOR"), "out={out}");
     assert!(!out.contains("SECRET_BAG_ITEM"), "must not leak bag items, out={out}");
+    assert!(!out.contains("SECRET_STOREBOX_ITEM"), "must not leak storebox items, out={out}");
     assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
 
     // Cooldown <= 29 frames rejected
@@ -7692,4 +7746,29 @@ fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
     world.frames.store(130, Ordering::Relaxed);
     let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
     assert!(out.contains(" 7 Linh\n"), "pk 7 must report 7, out={out}");
+
+    // Frame 161 allowed, pk_value 15 clamps to 10; simbot (active_session = None, is_simbot = true) is viewable
+    add_role(&world, "simbot:1", "武当派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bot_acct = accounts.get_mut("simbot:1").unwrap();
+        bot_acct.active_session = None;
+        let bot = bot_acct.role.as_mut().unwrap();
+        bot.is_simbot = true;
+        bot.name = "Bot_WD".into();
+        bot.world = 53;
+        bot.x = ax + 32;
+        bot.y = ay;
+        bot.stats.pk_value = 15;
+    }
+    let bot_id = crate::team::fnv1a("simbot:1");
+    world.frames.store(161, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bot_id}"), &mut acct, 1, &world);
+    assert!(out.contains(&format!("equip_view_begin {bot_id} Bot_WD ")), "simbot must be viewable: {out}");
+    assert!(out.contains(" 10 -\n"), "pk > 10 must clamp to 10, out={out}");
+    assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
 }

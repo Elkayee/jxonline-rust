@@ -7,22 +7,29 @@
 //!
 //! Snapshots are committed atomically on `equip_view_end`.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
-use crate::inv_ui::ClientItem;
+use crate::hud_ui::load_icon;
+use crate::inv_ui::{format_magic_line_with_param3, ClientItem, EQUIP_SLOT_COUNT, EQUIP_SLOT_LABELS};
+use crate::item_hover::CELL_MOUSE_OVER;
 use crate::ui::{load_spr_frames, parse_ini, Rect4};
-use crate::ui_manager::UiLayer;
+use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 
-/// Original SHXT 2006 slot section names in `khan_doi_phuong_ngoan_gia_trang_bi.ini`.
-pub const SLOT_SECTIONS: [&str; 11] = [
+/// SHXT 2006 INI section names ordered strictly by server/client equipment slot index (`0..11`).
+///
+/// Must match `jx_item::EQUIP_SLOT_NAMES` and `inv_ui::EQUIP_SLOT_LABELS`:
+/// `0=Mũ, 1=Dây chuyền, 2=Vũ khí, 3=Áo, 4=Đai lưng, 5=Bao tay, 6=Nhẫn 1, 7=Nhẫn 2, 8=Ngọc bội, 9=Giày, 10=Ngựa`.
+pub const SLOT_SECTIONS: [&str; EQUIP_SLOT_COUNT] = [
     "Cap",
-    "Weapon",
     "Necklace",
-    "Bangle",
+    "Weapon",
     "Cloth",
     "Sash",
+    "Bangle",
     "Ring1",
     "Ring2",
     "Pendant",
@@ -41,7 +48,7 @@ const SCALE: f32 = 1.0;
 pub struct ViewEquipLayout {
     pub male_window: Rect4,
     pub female_window: Rect4,
-    pub slots: [Rect4; 11],
+    pub slots: [Rect4; EQUIP_SLOT_COUNT],
     pub name_rect: Rect4,
     pub pk_rect: Rect4,
     pub world_rank_rect: Rect4,
@@ -94,18 +101,20 @@ pub struct ViewedEquipItem {
 }
 
 impl ViewedEquipItem {
-    /// Build a tooltip string for hovering this equipped item.
+    /// Build a plain-text Vietnamese summary for this equipped item (in-game hover uses `item_hover`).
     pub fn tooltip_text(&self) -> String {
         if let Some(it) = &self.parsed {
             let mut lines = vec![format!("{} (Cấp {})", it.name, it.level)];
-            for &(attr_id, val) in &it.magic {
+            for (i, &(attr_id, val)) in it.magic.iter().enumerate() {
                 if attr_id != 0 {
-                    lines.push(format!("Thuộc tính #{attr_id}: {val}"));
+                    let param3 = it.magic_times.get(i).copied().unwrap_or(0);
+                    lines.push(format_magic_line_with_param3(attr_id, val, param3));
                 }
             }
             lines.join("\n")
         } else {
-            format!("{}: {}", SLOT_SECTIONS.get(self.slot).copied().unwrap_or("Ô"), self.raw_fields)
+            let label = EQUIP_SLOT_LABELS.get(self.slot).copied().unwrap_or("Ô");
+            format!("{label}: {}", self.raw_fields)
         }
     }
 }
@@ -128,6 +137,8 @@ pub struct ViewEquipState {
     pub open: bool,
     pub current: Option<ViewedPlayerEquip>,
     pub hovered_slot: Option<usize>,
+    close_hovered: bool,
+    close_pressed: bool,
     building: Option<ViewedPlayerEquip>,
 }
 
@@ -148,7 +159,11 @@ pub struct ViewEquipBg;
 pub struct ViewEquipSlot(pub usize);
 
 #[derive(Component, Clone, Copy)]
-pub struct ViewEquipSlotIcon(pub usize);
+pub struct ViewEquipSlotIcon {
+    pub slot: usize,
+    pub max_w: f32,
+    pub max_h: f32,
+}
 
 #[derive(Component)]
 pub struct ViewEquipCloseBtn;
@@ -160,12 +175,6 @@ pub enum ViewEquipLabel {
     WorldRank,
     Mate,
 }
-
-#[derive(Component)]
-pub struct ViewEquipTooltip;
-
-#[derive(Component)]
-pub struct ViewEquipTooltipText;
 
 fn decode_wire(s: &str) -> String {
     if s == "-" {
@@ -179,6 +188,8 @@ impl ViewEquipState {
     pub fn close(&mut self) {
         self.open = false;
         self.hovered_slot = None;
+        self.close_hovered = false;
+        self.close_pressed = false;
         self.building = None;
     }
 
@@ -235,7 +246,7 @@ impl ViewEquipState {
                     self.building = None;
                     return true;
                 };
-                if slot >= 11 {
+                if slot >= EQUIP_SLOT_COUNT {
                     self.building = None;
                     return true;
                 }
@@ -308,7 +319,8 @@ pub fn spawn_view_equip_ui(commands: &mut Commands, files: &Files, images: &mut 
                 height: px(win.h),
                 ..default()
             },
-            ZIndex(UiLayer::POPUP),
+            GlobalZIndex(UiLayer::POPUP),
+            UiSurface::new(UiSurfaceKind::ViewEquipPanel, UiLayer::POPUP),
             BackgroundColor(Color::srgba(0.10, 0.08, 0.06, 0.94)),
             ViewEquipRoot,
         ))
@@ -333,8 +345,9 @@ pub fn spawn_view_equip_ui(commands: &mut Commands, files: &Files, images: &mut 
             label(root, layout.mate_rect, ViewEquipLabel::Mate);
 
             for (slot, r) in layout.slots.iter().enumerate() {
+                let max_w = (r.w - 2.0).max(16.0);
+                let max_h = (r.h - 2.0).max(16.0);
                 root.spawn((
-                    Interaction::None,
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(r.x),
@@ -345,25 +358,24 @@ pub fn spawn_view_equip_ui(commands: &mut Commands, files: &Files, images: &mut 
                         align_items: AlignItems::Center,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+                    BackgroundColor(Color::NONE),
                     ViewEquipSlot(slot),
                 ))
                 .with_children(|cell| {
                     cell.spawn((
                         Node {
-                            width: px(r.w.min(48.0)),
-                            height: px(r.h.min(48.0)),
+                            width: px(max_w),
+                            height: px(max_h),
                             display: Display::None,
                             ..default()
                         },
                         ImageNode::default(),
-                        ViewEquipSlotIcon(slot),
+                        ViewEquipSlotIcon { slot, max_w, max_h },
                     ));
                 });
             }
 
             let mut close_cmd = root.spawn((
-                Interaction::None,
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(layout.close_rect.x),
@@ -377,65 +389,63 @@ pub fn spawn_view_equip_ui(commands: &mut Commands, files: &Files, images: &mut 
             if let Some(img) = close_img {
                 close_cmd.insert(ImageNode::new(img));
             }
-
-            root.spawn((
-                Node {
-                    display: Display::None,
-                    position_type: PositionType::Absolute,
-                    left: px(win.w + 6.0),
-                    top: px(120.0),
-                    max_width: px(220.0),
-                    padding: UiRect::all(px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.08, 0.07, 0.05, 0.96)),
-                ViewEquipTooltip,
-            ))
-            .with_children(|tip| {
-                tip.spawn((
-                    BitmapText::label("", 12.0, Color::srgb_u8(255, 250, 200)),
-                    ViewEquipTooltipText,
-                ));
-            });
         });
 }
 
-/// Handle `Esc`, close button click, and slot hover for tooltips.
+/// Handle close button clicks and slot hover (Esc is handled centrally by `ui_manager::handle_escape_key`).
 pub fn update_view_equip_ui(
-    keys: Res<ButtonInput<KeyCode>>,
+    pointer: Res<UiPointerState>,
+    mouse: Res<ButtonInput<MouseButton>>,
     mut state: ResMut<ViewEquipState>,
-    close_q: Query<&Interaction, (With<ViewEquipCloseBtn>, Changed<Interaction>)>,
-    slot_q: Query<(&ViewEquipSlot, &Interaction)>,
+    close_q: Query<(&ComputedNode, &UiGlobalTransform), With<ViewEquipCloseBtn>>,
+    slot_q: Query<(&ViewEquipSlot, &ComputedNode, &UiGlobalTransform)>,
 ) {
     if !state.open {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
-        state.close();
+    if !pointer.allows(UiSurfaceKind::ViewEquipPanel) {
+        state.hovered_slot = None;
+        state.close_hovered = false;
+        state.close_pressed = false;
         return;
     }
-    if close_q.iter().any(|i| *i == Interaction::Pressed) {
+    let Some(cursor) = pointer.cursor_phys else {
+        state.hovered_slot = None;
+        state.close_hovered = false;
+        state.close_pressed = false;
+        return;
+    };
+    let hit = |n: &ComputedNode, tf: &UiGlobalTransform| n.size.x > 0.0 && n.contains_point(*tf, cursor);
+    let over_close = close_q.iter().any(|(n, tf)| hit(n, tf));
+    state.close_hovered = over_close;
+    state.close_pressed = over_close && mouse.pressed(MouseButton::Left);
+    if over_close && mouse.just_released(MouseButton::Left) {
         state.close();
         return;
     }
     state.hovered_slot = slot_q
         .iter()
-        .find(|(_, i)| matches!(**i, Interaction::Hovered | Interaction::Pressed))
-        .map(|(s, _)| s.0);
+        .find(|(_, n, tf)| hit(n, tf))
+        .map(|(s, _, _)| s.0);
 }
 
 /// Synchronize ECS widgets with `ViewEquipState`.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_view_equip_ui(
     state: Res<ViewEquipState>,
     assets: Option<Res<ViewEquipAssets>>,
     files: Option<Res<Files>>,
     mut images: ResMut<Assets<Image>>,
+    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut root_q: Query<&mut Node, With<ViewEquipRoot>>,
-    mut bg_q: Query<&mut ImageNode, (With<ViewEquipBg>, Without<ViewEquipSlotIcon>)>,
-    mut label_q: Query<(&ViewEquipLabel, &mut BitmapText), Without<ViewEquipTooltipText>>,
-    mut icon_q: Query<(&ViewEquipSlotIcon, &mut Node, &mut ImageNode), (Without<ViewEquipRoot>, Without<ViewEquipBg>, Without<ViewEquipTooltip>)>,
-    mut tip_q: Query<&mut Node, (With<ViewEquipTooltip>, Without<ViewEquipRoot>, Without<ViewEquipSlotIcon>)>,
-    mut tip_text_q: Query<&mut BitmapText, (With<ViewEquipTooltipText>, Without<ViewEquipLabel>)>,
+    mut bg_q: Query<&mut ImageNode, (With<ViewEquipBg>, Without<ViewEquipSlotIcon>, Without<ViewEquipCloseBtn>)>,
+    mut close_q: Query<&mut ImageNode, (With<ViewEquipCloseBtn>, Without<ViewEquipBg>, Without<ViewEquipSlotIcon>)>,
+    mut slot_bg_q: Query<(&ViewEquipSlot, &mut BackgroundColor)>,
+    mut label_q: Query<(&ViewEquipLabel, &mut BitmapText)>,
+    mut icon_q: Query<
+        (&ViewEquipSlotIcon, &mut Node, &mut ImageNode),
+        (Without<ViewEquipRoot>, Without<ViewEquipBg>, Without<ViewEquipCloseBtn>),
+    >,
 ) {
     let display = if state.open { Display::Flex } else { Display::None };
     for mut node in &mut root_q {
@@ -449,7 +459,7 @@ pub fn sync_view_equip_ui(
     let Some(cur) = state.current.as_ref() else {
         return;
     };
-    if let Some(assets) = assets {
+    if let Some(assets) = assets.as_deref() {
         let want = if cur.sex == 1 {
             assets.female_bg.clone().or_else(|| assets.male_bg.clone())
         } else {
@@ -458,6 +468,21 @@ pub fn sync_view_equip_ui(
         if let Some(handle) = want {
             for mut img in &mut bg_q {
                 if img.image != handle {
+                    img.image = handle.clone();
+                }
+            }
+        }
+        // `Close`: Up=0, Down=1, Over=2
+        let frame_idx = if state.close_pressed {
+            1
+        } else if state.close_hovered {
+            2
+        } else {
+            0
+        };
+        if let Some(handle) = assets.close_frames.get(frame_idx).or_else(|| assets.close_frames.first()) {
+            for mut img in &mut close_q {
+                if img.image != *handle {
                     img.image = handle.clone();
                 }
             }
@@ -474,34 +499,42 @@ pub fn sync_view_equip_ui(
             text.text = want;
         }
     }
+    for (slot_tag, mut bg) in &mut slot_bg_q {
+        let hovered_occupied = state.hovered_slot == Some(slot_tag.0) && state.item_in_slot(slot_tag.0).is_some();
+        let want = if hovered_occupied { CELL_MOUSE_OVER } else { Color::NONE };
+        if bg.0 != want {
+            bg.0 = want;
+        }
+    }
     for (slot_tag, mut node, mut img) in &mut icon_q {
-        if let Some(item) = state.item_in_slot(slot_tag.0) {
+        if let Some(item) = state.item_in_slot(slot_tag.slot) {
             if let (Some(parsed), Some(files)) = (item.parsed.as_ref(), files.as_deref()) {
+                let (dw, dh) = parsed.dims();
+                let target_w = ((dw as f32) * 26.0).min(slot_tag.max_w);
+                let target_h = ((dh as f32) * 26.0).min(slot_tag.max_h);
+                if node.width != px(target_w) {
+                    node.width = px(target_w);
+                }
+                if node.height != px(target_h) {
+                    node.height = px(target_h);
+                }
                 if !parsed.icon.is_empty() {
-                    if let Some(handle) = load_spr_frames(files, &mut images, &parsed.icon).into_iter().next() {
-                        img.image = handle;
-                        node.display = Display::Flex;
+                    if let Some(handle) = load_icon(files, &mut images, &mut icon_cache, &parsed.icon) {
+                        if img.image != handle {
+                            img.image = handle;
+                        }
+                        if node.display != Display::Flex {
+                            node.display = Display::Flex;
+                        }
                         continue;
                     }
                 }
             }
-            node.display = Display::Flex;
-        } else {
-            node.display = Display::None;
-        }
-    }
-    let tip_text = state
-        .hovered_slot
-        .and_then(|s| state.item_in_slot(s))
-        .map(ViewedEquipItem::tooltip_text);
-    for mut node in &mut tip_q {
-        node.display = if tip_text.is_some() { Display::Flex } else { Display::None };
-    }
-    if let Some(want) = tip_text {
-        for mut txt in &mut tip_text_q {
-            if txt.text != want {
-                txt.text = want.clone();
+            if node.display != Display::None {
+                node.display = Display::None;
             }
+        } else if node.display != Display::None {
+            node.display = Display::None;
         }
     }
 }
@@ -511,11 +544,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_atomic_equip_view_snapshot() {
+    fn slot_sections_match_server_and_client_equip_slot_order() {
+        assert_eq!(SLOT_SECTIONS.len(), EQUIP_SLOT_COUNT);
+        let expected = [
+            (0, "Cap", "Mũ"),
+            (1, "Necklace", "Dây chuyền"),
+            (2, "Weapon", "Vũ khí"),
+            (3, "Cloth", "Áo"),
+            (4, "Sash", "Đai lưng"),
+            (5, "Bangle", "Bao tay"),
+            (6, "Ring1", "Nhẫn 1"),
+            (7, "Ring2", "Nhẫn 2"),
+            (8, "Pendant", "Ngọc bội"),
+            (9, "Shoes", "Giày"),
+            (10, "Horse", "Ngựa"),
+        ];
+        for (idx, section, label) in expected {
+            assert_eq!(SLOT_SECTIONS[idx], section, "slot {idx} section mismatch");
+            assert_eq!(EQUIP_SLOT_LABELS[idx], label, "slot {idx} label mismatch");
+        }
+    }
+
+    #[test]
+    fn parses_atomic_equip_view_snapshot_with_real_protocol_fields() {
         let mut st = ViewEquipState::default();
         assert!(st.handle_line("equip_view_begin 42 Tieu_Phong 80 0 0 3 7 A_Chau"));
         assert!(!st.open);
-        assert!(st.handle_line("equip_view_item 2 0 1 0 100 0 0"));
+        // Real `ItemInstance::protocol_fields` wire format for a Level 80 Weapon (slot 2):
+        // uid detail particular series level req_level req_sex quality active min_dmg max_dmg defense price magic icon g... name
+        let weapon_line = "equip_view_item 2 101 0 1 0 80 80 -1 2 2 45 95 0 50000 85:180:0,104:20:0 \\spr\\item\\equip\\closeweapon\\obj-weapon-blade01.spr g0:1:50:50:2:3:255:255:0:120:60:-1:10:0:0:0:50000:0:0 Huyen_Thiet_Dao";
+        assert!(st.handle_line(weapon_line));
         assert!(st.handle_line("equip_view_end"));
         assert!(st.open);
         let cur = st.current.as_ref().unwrap();
@@ -526,18 +584,30 @@ mod tests {
         assert_eq!(cur.mate_name, "A Chau");
         assert_eq!(cur.items.len(), 1);
         assert_eq!(cur.items[0].slot, 2);
-        assert!(cur.items[0].tooltip_text().contains("Necklace"));
+        let parsed = cur.items[0].parsed.as_ref().expect("real protocol_fields must parse");
+        assert_eq!(parsed.uid, 101);
+        assert_eq!(parsed.level, 80);
+        assert_eq!(parsed.min_dmg, 45);
+        assert_eq!(parsed.max_dmg, 95);
+        assert_eq!(parsed.active_count, 2);
+        let tip = cur.items[0].tooltip_text();
+        assert!(tip.contains("Sinh lực tối đa +180"), "tip={tip}");
+        assert!(tip.contains("Phòng thủ vật lý +20%"), "tip={tip}");
 
         // Malformed begin must not overwrite previous complete snapshot.
         assert!(st.handle_line("equip_view_begin broken"));
         assert!(st.handle_line("equip_view_end"));
         assert_eq!(st.current.as_ref().unwrap().player_id, 42);
 
-        // PK < 5 clamps to 0.
+        // PK < 5 clamps to 0, PK > 10 clamps to 10.
         assert!(st.handle_line("equip_view_begin 99 Doan_Du 50 2 0 0 4 -"));
         assert!(st.handle_line("equip_view_end"));
         assert_eq!(st.current.as_ref().unwrap().pk_display, 0);
         assert_eq!(st.current.as_ref().unwrap().mate_name, "");
+
+        assert!(st.handle_line("equip_view_begin 100 Mo_Dung 90 1 0 1 15 -"));
+        assert!(st.handle_line("equip_view_end"));
+        assert_eq!(st.current.as_ref().unwrap().pk_display, 10);
     }
 
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
@@ -552,6 +622,12 @@ mod tests {
         assert_eq!(layout.male_window.w, 205.0);
         assert_eq!(layout.male_window.h, 448.0);
         assert_eq!(layout.female_window.w, 205.0);
+        // Verify exact INI geometry of swapped slots so Weapon(2) is 50x102 and Necklace(1) is 50x24.
+        assert_eq!((layout.slots[1].w, layout.slots[1].h), (50.0, 24.0), "slot 1 must be Necklace");
+        assert_eq!((layout.slots[2].w, layout.slots[2].h), (50.0, 102.0), "slot 2 must be Weapon");
+        assert_eq!((layout.slots[3].w, layout.slots[3].h), (50.0, 76.0), "slot 3 must be Cloth");
+        assert_eq!((layout.slots[4].w, layout.slots[4].h), (50.0, 24.0), "slot 4 must be Sash");
+        assert_eq!((layout.slots[5].w, layout.slots[5].h), (24.0, 50.0), "slot 5 must be Bangle");
         for r in layout.slots {
             assert!(r.w > 0.0 && r.h > 0.0);
         }

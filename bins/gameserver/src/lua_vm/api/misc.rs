@@ -649,18 +649,41 @@ lua_cb!(cb_add_skill_state, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     let skill_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let level = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-    let frames = if top >= 4 {
-        (lib.tointegerx)(l, 4, ptr::null_mut()) as i32
+    let (state_type, frames, keep_on_death) = if top >= 4 {
+        let st = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+        let fr = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+        let keep = top >= 5 && (lib.tointegerx)(l, 5, ptr::null_mut()) != 0;
+        (st, fr, keep)
     } else {
-        (lib.tointegerx)(l, 3, ptr::null_mut()) as i32
+        (0, (lib.tointegerx)(l, 3, ptr::null_mut()) as i32, false)
     };
     let Some(slot) = ctx.cur_slot_mut(l) else {
         (lib.pushnumber)(l, 0.0);
         return 1;
     };
-    slot.outcome.skill_states.push((skill_id, level, frames));
+    slot.outcome
+        .skill_states
+        .push((skill_id, level, frames, state_type, keep_on_death));
     slot.outcome.skills_changed = true;
     (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_cast_skill, |ctx, lib, l| {
+    // `CastSkill(nSkillID, nLevel)` (`0x081207d0`): spawns visual/event skills such as
+    // Pháo Hoa (251), Hoa hồng (284-290), and vòng tròn hoa hồng (688-698).
+    let skill_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let level = (lib.tointegerx)(l, 2, ptr::null_mut()).max(1) as i32;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    if skill_id > 0 && skill_id <= u16::MAX as i32 {
+        slot.outcome.cast_skills.push((skill_id as u16, level));
+        (lib.pushnumber)(l, 1.0);
+    } else {
+        (lib.pushnumber)(l, 0.0);
+    }
     1
 });
 
