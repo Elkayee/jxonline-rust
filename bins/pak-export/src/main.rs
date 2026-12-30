@@ -568,6 +568,11 @@ fn static_files() -> Vec<(&'static str, u8)> {
         (r"\Ui\ChatPics.ini", CLIENT),
         (r"\Ui\船鳍配置.lua", CLIENT),
         (r"\Ui\Default\小地图颜色.ini", CLIENT),
+        (r"\spr\ui3\npc\series0.spr", CLIENT),
+        (r"\spr\ui3\npc\series1.spr", CLIENT),
+        (r"\spr\ui3\npc\series2.spr", CLIENT),
+        (r"\spr\ui3\npc\series3.spr", CLIENT),
+        (r"\spr\ui3\npc\series4.spr", CLIENT),
     ];
     for name in [
         "minebase.txt",
