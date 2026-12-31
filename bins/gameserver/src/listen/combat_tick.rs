@@ -1305,10 +1305,12 @@ fn spawn_skill_missiles_inner(
                 (px, py, base_angle, px, py, r)
             }
             // 0: SKILL_MF_Wall — perpendicular wall across aim direction
+            // Mirrors `KSkill::CastWall` (`0x08106850`): starts at `(-step * count) / 2`, stepping `+step`.
             0 => {
                 let perp = base_angle + std::f64::consts::FRAC_PI_2;
                 let step = (sdef.param1.abs().max(24)) as f64;
-                let offset = (i as f64 - (count as f64 - 1.0) * 0.5) * step;
+                let start = (-(step as i32) * (count as i32) / 2) as f64;
+                let offset = start + i as f64 * step;
                 let (anchor_x, anchor_y) = if stationary_area_cells.is_some() {
                     (aim_x, aim_y)
                 } else {
