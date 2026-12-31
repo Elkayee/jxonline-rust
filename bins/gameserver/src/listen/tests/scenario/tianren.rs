@@ -563,3 +563,81 @@ fn scenario_five_channel_outer_fire_cold_spear_and_eq_poison_965() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_zero_dmgrange_visual_missile_192_deals_no_damage() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Đạn hiệu ứng DmgRange=0 (192/M82) không gây sát thương ma (0x0808c950)");
+
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3, // Hỏa
+        camp: 2,
+        fight_state: 1,
+        level: 80,
+        x: 1000,
+        y: 1000,
+        life: 10_000,
+        mana: 10_000,
+        weapon_particular: Some(3),
+        skills: vec![(148, 20), (192, 1)],
+        ..PlayerCfg::new("tr192", "MaNhan192")
+    });
+    // Đặt quái ngay sát đường bay của đạn vòng 192 (M82, DmgRange=0, CollidRange=0).
+    let ring_dummy = sc.spawn_dummy(DummyCfg {
+        def: 0,
+        ..DummyCfg::new(9192, 1020, 1000, 50_000)
+    });
+
+    // Cast trực tiếp 192 (M82, DmgRange=0, CollidRange=0) vào dummy đứng ngay tại (1020, 1000).
+    let s192 = {
+        let root = sc.world.root.lock().unwrap();
+        sc.world
+            .player_tables
+            .skill_def(192)
+            .expect("skill 192")
+            .resolved_at_level(&root, 1)
+    };
+    let dmg_cells_192 = s192.missle_dmg_range;
+    let out_192 = sc.exec("tr192", "cast 192 1020 1000");
+    let spawned_192 = sc.world.missiles.lock().unwrap().len();
+    sc.tick(35);
+    let hp_after_192 = sc.dummy_hp(ring_dummy);
+    report.record(
+        "Đạn 192 (M82, DmgRange=0) bay qua quái trong PvE",
+        "spawned=8, dmg_cells=0, HP giữ nguyên 50000",
+        format!("spawned={spawned_192}, dmg_cells={dmg_cells_192}, hp=50000->{hp_after_192}"),
+        !out_192.contains("fail ") && spawned_192 == 8 && dmg_cells_192 == 0 && hp_after_192 == 50_000,
+        out_192,
+    );
+
+    // Cast 148 (Ma Diệm Thất Sát) vẫn phải gây sát thương từ M58 (DmgRange=4) và kích hoạt vòng 192.
+    sc.clear_combat_queues();
+    sc.with_role_mut("tr192", |r| {
+        r.stats.mana = 10_000;
+        r.reset_action_timers();
+    });
+    let out_148 = sc.exec("tr192", "cast 148 1020 1000");
+    let (m58_count, m192_count) = {
+        let ms = sc.world.missiles.lock().unwrap();
+        (
+            ms.iter().filter(|m| m.skill_id == 148).count(),
+            ms.iter().filter(|m| m.skill_id == 192).count(),
+        )
+    };
+    sc.tick(35);
+    let hp_after_148 = sc.dummy_hp(ring_dummy);
+    report.record(
+        "Cast 148 Ma Diệm Thất Sát kích hoạt vòng 192 và gây dmg từ M58",
+        "m148=1, m192=8, HP < 50000",
+        format!("m148={m58_count}, m192={m192_count}, hp=50000->{hp_after_148}"),
+        !out_148.contains("fail ") && m58_count == 1 && m192_count == 8 && hp_after_148 < 50_000,
+        out_148,
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
