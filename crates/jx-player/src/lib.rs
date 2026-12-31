@@ -2988,6 +2988,44 @@ impl CharacterStats {
         scaling_stat / 5 + eq
     }
 
+    /// Mirrors `KPlayer::GetEngergyDamage` (`0x080bf2a0`): returns `m_nCurEngergy`
+    /// (base energy plus equipment `+Nội công` / `eng_b`).
+    pub fn eval_energy(&self) -> i32 {
+        let eb = self.compute_equip_bonuses();
+        (self.energy + eb.eng_b).max(0)
+    }
+
+    /// Single entry point for evaluating a player's skill hit damage before resistance mitigation:
+    /// combines `eval_energy()` (base + `eb.eng_b`), `equipped_weapon_code()`,
+    /// `skills_with_equip_bonus()`, passive/synergy aggregation, and `snapshot_equip_elem_damage()`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_skill_hit<S: ScriptSource + ?Sized>(
+        &self,
+        root: &S,
+        tables: &PlayerTables,
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
+        let boosted = self.skills_with_equip_bonus(tables);
+        let mut ev = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            root,
+            Some(tables),
+            &boosted,
+            sdef,
+            skill_id,
+            base_dmg,
+            skill_lv,
+            self.eval_energy(),
+            Some(self.equipped_weapon_code()),
+            seed,
+        );
+        self.snapshot_equip_elem_damage(&mut ev);
+        ev
+    }
+
     /// Mirrors `KNpc::AppendSkillEffect(bIsPhysical, ..)`: equipment elemental damage (attrs 122..125)
     /// is snapshotted into the missile at cast time, and only for physical (outer) skills.
     pub fn snapshot_equip_elem_damage(&self, eval: &mut EvaluatedSkillDamage) {
@@ -5169,6 +5207,26 @@ end
         s.lvl_settings = vec![("firedamage_v".into(), "1".into())];
         let attrs = eval_skill_script_attribs(&scripts, &s.lvl_set_script, &s.lvl_settings, 5);
         assert_eq!(attrs.get("firedamage_v"), Some(&(50, 0, 75)));
+    }
+
+    #[test]
+    fn eval_energy_includes_equipment_bonus_eng_b() {
+        let tables = PlayerTables::default();
+        let mut stats = CharacterStats::new_for_series(3, 0, &tables);
+        stats.energy = 40;
+        let mut ring = ItemInstance::default();
+        ring.uid = 1;
+        ring.genre = 0;
+        ring.detail = 3; // ring
+        ring.durability = 100;
+        ring.max_durability = 100;
+        ring.magic = vec![jx_item::MagicLine {
+            attr_id: 100, // energy_v -> eb.eng_b
+            val: 25,
+            param3: 0,
+        }];
+        stats.equipped[6] = Some(ring);
+        assert_eq!(stats.eval_energy(), 65);
     }
 
 }
