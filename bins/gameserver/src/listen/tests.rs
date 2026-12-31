@@ -1134,7 +1134,12 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
                 assert_eq!(missile.stationary_area_cells, Some(cells));
                 assert_eq!(missile.life_left, life);
                 assert!((missile.x - 321.0).abs() < 0.001);
-                let offset = (index as f64 - (count - 1) as f64 / 2.0) * 32.0;
+                // `KSkill::CastWall` (`0x08106850`): starts at `(-step * count) / 2`, stepping `+step`.
+                let offset = if count > 1 {
+                    (-(32 * count as i32) / 2) as f64 + index as f64 * 32.0
+                } else {
+                    0.0
+                };
                 assert!((missile.y - (1.0 + offset)).abs() < 0.001);
             }
         }
