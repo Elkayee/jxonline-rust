@@ -300,7 +300,8 @@ fn scenario_pve_tianren_238_full() {
             format!("Cấp 1/10/20 + thuộc tính phụ skill {sid}"),
             "t1<=t10<=t20 (>0)",
             format!(
-                "dmg {t1}/{t10}/{t20}, deadly={}%, steal_hp={}%/{}%, steal_mp={}%/{}%",
+                "dmg {t1}/{t10}/{t20}, deadly={}%, fatal={}%, steal_hp={}%/{}%, steal_mp={}%/{}%",
+                d20.deadly_pct,
                 d20.fatally_strike_pct,
                 d1.steal_life,
                 d20.steal_life,
