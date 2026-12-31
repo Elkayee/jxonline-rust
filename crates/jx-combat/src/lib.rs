@@ -457,8 +457,9 @@ impl CombatStatus {
         ids
     }
 
-    /// Unified `KNpc::ReceiveDamage` poison mixing (`KNpc.cpp:2413-2435`).
+    /// Unified `KNpc::ReceiveDamage` (`0x080a1ff3..0x080a2010`) + `KNpc::AddPoisonState` (`0x08091c10`).
     /// `extra_reduce_pct` is the player's equipment `poison_reduce` (0 for NPCs).
+    /// Applies poison time reduce ONLY to `t2` of the incoming hit before mixing into `(d1, t1, c1)`.
     pub fn apply_poison_mix(
         &mut self,
         now: u64,
@@ -472,8 +473,12 @@ impl CombatStatus {
             return;
         }
         let iv = interval.max(1);
-        let t2 = (ticks as u64).saturating_mul(iv).max(iv);
-        let (final_d, raw_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
+        let raw_t2 = (ticks as u64).saturating_mul(iv).max(iv);
+        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat,
+        // applied ONLY to the incoming hit's `t2` before `AddPoisonState` mixes it.
+        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
+        let t2 = apply_poison_or_stun_time_reduce(raw_t2, total_reduce).max(1);
+        let (final_d, final_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
             let d1 = self.poison_dmg as u64;
             let c1 = (if self.poison_interval > 0 { self.poison_interval } else { iv }).clamp(1, 120);
             let t1 = (self.poison_ticks as u64).saturating_mul(c1).max(c1);
@@ -487,9 +492,6 @@ impl CombatStatus {
         } else {
             (dmg as u64, t2, iv)
         };
-        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat.
-        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
-        let final_t = apply_poison_or_stun_time_reduce(raw_t, total_reduce).max(1);
         self.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
         self.poison_ticks = final_t.div_ceil(final_c).clamp(1, 2000) as u16;
         self.poison_interval = final_c;
@@ -654,6 +656,47 @@ pub fn apply_hit_element_effects(
     default_light_stun_frames: u64,
     seed: u64,
 ) {
+    apply_hit_element_effects_with_series_delta(
+        status,
+        now,
+        caster_acct,
+        eval,
+        elem,
+        skill_lv,
+        freeze_reduce_pct,
+        stun_reduce_pct,
+        poison_reduce_pct,
+        poison_dmg_reduce,
+        eq_poison_dmg,
+        0,
+        default_poison_ticks,
+        default_poison_interval,
+        default_light_stun_frames,
+        seed,
+    );
+}
+
+/// Same as `apply_hit_element_effects`, plus `series_delta` (`-seriesdamage_p` when countering)
+/// scaled onto poison DoT before `AddPoisonState` (`KNpc::ReceiveDamage`, `0x080a2018`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_hit_element_effects_with_series_delta(
+    status: &mut CombatStatus,
+    now: u64,
+    caster_acct: &str,
+    eval: &jx_player::EvaluatedSkillDamage,
+    elem: Option<jx_player::SkillElement>,
+    skill_lv: i32,
+    freeze_reduce_pct: i32,
+    stun_reduce_pct: i32,
+    poison_reduce_pct: i32,
+    poison_dmg_reduce: i32,
+    eq_poison_dmg: i32,
+    series_delta: i32,
+    default_poison_ticks: u16,
+    default_poison_interval: u64,
+    default_light_stun_frames: u64,
+    seed: u64,
+) {
     // Cold slow: do not refresh while already slowed (`7hc7`, `0x08092810` / `0x080ae930`).
     if eval.slow_frames > 0 && now >= status.slow_until {
         let total_freeze_reduce = status.freeze_time_reduce_p(now) + freeze_reduce_pct;
@@ -666,6 +709,13 @@ pub fn apply_hit_element_effects(
     // Skill poison: only apply when the skill/hit actually carries `eval.poison_dmg > 0`.
     // Do not synthesize fallback poison damage from `skill_lv` when effect attributes are missing.
     let _ = (elem, skill_lv);
+    let scale_series = |d: i32| -> i32 {
+        if series_delta != 0 {
+            ((d as i64) * (100 - series_delta as i64) / 100).max(1) as i32
+        } else {
+            d
+        }
+    };
     if eval.poison_dmg > 0 {
         let ticks = if eval.poison_ticks > 0 {
             eval.poison_ticks as u16
@@ -677,12 +727,26 @@ pub fn apply_hit_element_effects(
         } else {
             default_poison_interval.max(1)
         };
-        status.apply_poison_mix(now, caster_acct, eval.poison_dmg, ticks, interval, poison_reduce_pct);
+        status.apply_poison_mix(
+            now,
+            caster_acct,
+            scale_series(eval.poison_dmg),
+            ticks,
+            interval,
+            poison_reduce_pct,
+        );
     }
     if eq_poison_dmg > 0 {
         let c2 = (10u64 * (100 - eval.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
         let ticks = 60u64.div_ceil(c2).clamp(1, 2000) as u16;
-        status.apply_poison_mix(now, caster_acct, eq_poison_dmg, ticks, c2, poison_reduce_pct);
+        status.apply_poison_mix(
+            now,
+            caster_acct,
+            scale_series(eq_poison_dmg),
+            ticks,
+            c2,
+            poison_reduce_pct,
+        );
     }
     if poison_dmg_reduce > 0 {
         status.apply_poison_damage_reduce(poison_dmg_reduce);

@@ -595,7 +595,17 @@ pub(super) fn compute_npc_hit_damage_split(
     let fatal = fatal_extra > 0;
     let channels = [crit_phys, m_cold, m_fire, m_light, m_poison];
     let total = (crit_phys + m_cold + m_fire + m_light + m_poison + fatal_extra).max(1);
-    let dmg = apply_skill_element_effect_inner(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1);
+    let dmg = apply_skill_element_effect_inner(
+        npc,
+        now,
+        caster_acct,
+        skill_lv,
+        eval_dmg,
+        elem,
+        series_delta,
+        total,
+    )
+    .max(1);
     let hit = crate::combat::HitResult {
         dmg,
         elem: crate::combat::HitResult::dominant_elem(elem, channels),
@@ -632,9 +642,10 @@ pub(super) fn apply_skill_element_effect_inner(
     skill_lv: i32,
     eval_dmg: &crate::player::EvaluatedSkillDamage,
     elem: Option<crate::player::SkillElement>,
+    series_delta: i32,
     base: i32,
 ) -> i32 {
-    crate::combat::apply_hit_element_effects(
+    crate::combat::apply_hit_element_effects_with_series_delta(
         &mut target.status,
         now,
         caster_acct,
@@ -646,6 +657,7 @@ pub(super) fn apply_skill_element_effect_inner(
         0,
         0,
         eval_dmg.eq_poison,
+        series_delta,
         4,
         18,
         22,

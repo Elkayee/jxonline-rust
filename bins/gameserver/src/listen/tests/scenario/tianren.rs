@@ -530,14 +530,14 @@ fn scenario_five_channel_outer_fire_cold_spear_and_eq_poison_965() {
         (n.status.slow_until, n.status.poison_dmg)
     };
     report.record(
-        "Thương băng làm chậm quái và độc trang bị lưu giá trị gốc 40 (không trừ kháng 2 lần)",
-        "slow_until > 0, stored_poison_dmg == 40",
+        "Thương băng làm chậm quái và độc trang bị lưu giá trị gốc nhân tương khắc (40 * 105% = 42, không trừ kháng 2 lần)",
+        "slow_until > 0, stored_poison_dmg == 42",
         format!("slow_until={slow_until}, stored_poison_dmg={stored_poison_dmg}"),
-        slow_until > 0 && stored_poison_dmg == 40,
+        slow_until > 0 && stored_poison_dmg == 42,
         String::new(),
     );
 
-    // Chạy thêm 12 frame để nhận 1 nhịp DoT độc (kháng độc 50% -> 40 * 50% = 20, không phải 10).
+    // Chạy thêm 12 frame để nhận 1 nhịp DoT độc (kháng độc 50% -> 42 * 50% = 21, không phải 10).
     let mut dot_hit = String::new();
     for _ in 0..12 {
         crate::listen::game_tick(&sc.world, &mut fx);
@@ -552,10 +552,10 @@ fn scenario_five_channel_outer_fire_cold_spear_and_eq_poison_965() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     report.record(
-        "Nhịp nhảy độc DoT từ vũ khí chỉ trừ kháng độc 1 lần (40 * 50% = 20)",
-        "dot_dmg == 20",
+        "Nhịp nhảy độc DoT từ vũ khí chỉ trừ kháng độc 1 lần (42 * 50% = 21) và kèm elem=poison",
+        "dot_dmg == 21, elem=poison",
         format!("dot_dmg={dot_dmg} ({dot_hit})"),
-        dot_dmg == 20,
+        dot_dmg == 21 && dot_hit.contains("elem=poison"),
         String::new(),
     );
 

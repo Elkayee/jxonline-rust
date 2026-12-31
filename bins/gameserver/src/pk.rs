@@ -318,7 +318,7 @@ pub fn strike_detailed(
     let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 
-    crate::combat::apply_hit_element_effects(
+    crate::combat::apply_hit_element_effects_with_series_delta(
         &mut target.status,
         now,
         a_acct,
@@ -330,6 +330,7 @@ pub fn strike_detailed(
         tb.poison_reduce,
         tb.poison_dmg_reduce,
         eval.eq_poison,
+        series_delta,
         1,
         1,
         0,

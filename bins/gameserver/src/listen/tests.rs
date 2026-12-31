@@ -2324,7 +2324,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             has_skill_cold: true,
             ..Default::default()
         };
-        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, 0, "0 slow_frames must not slow monster");
 
         let eval_17 = crate::player::EvaluatedSkillDamage {
@@ -2333,16 +2333,16 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             has_skill_cold: true,
             ..Default::default()
         };
-        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         let first_until = target.status.slow_until;
         assert_eq!(first_until, 117);
 
         // Next hit while already slowed must NOT extend slow_until.
-        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, first_until, "monster slow must not refresh while active");
 
         // After slow expires, next hit applies slow again.
-        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, 134);
     }
 
@@ -8246,6 +8246,7 @@ fn pve_five_channel_damage_matches_receive_damage_and_avoids_double_poison_resis
     assert_eq!(hit.elem, "fire");
     assert_eq!(hit.tokens(), "elem=fire phys=90 cold=20 fire=60 light=14 poison=20");
     assert_eq!(npc.status.slow_until, 120, "cold spear must slow NPC");
-    // Stored DoT poison_dmg must be RAW 40 (NOT pre-resisted 20) so `tick_npcs` applies poison_res ONCE.
-    assert_eq!(npc.status.poison_dmg, 40, "eq_poison must not be pre-resisted before DoT");
+    // Stored DoT poison_dmg is RAW 40 scaled by `seriesdamage_p` counter (Hỏa khắc Kim, -10% -> 40 * 110 / 100 = 44)
+    // and NOT pre-resisted by poison_res (50%), per `KNpc::ReceiveDamage` (`0x080a2018`).
+    assert_eq!(npc.status.poison_dmg, 44, "eq_poison must scale by series_delta without pre-resisting");
 }
