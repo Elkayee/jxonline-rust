@@ -2341,20 +2341,24 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                                 steps.push((cell, contact, npc.id));
                             }
                         }
-                        let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
-                        let line = apply_missile_npc_hit(
-                            world,
-                            &m,
-                            npc,
-                            role,
-                            &team_leaders,
-                            srv,
-                            now,
-                            tseed,
-                            &mut hit_fx,
-                            &mut deaths,
-                        );
-                        caster_pushes.push((m.acct.clone(), format!("{line}\n")));
+                        // Mirrors `KMissle::ProcessCollision` (`0x0808c950`): `nRange < 1` deals no damage
+                        // (e.g. visual-only child missiles like `192`/`M82`, `251`/`M108`, `290`/`M124`).
+                        if m.dmg_cells >= 1 {
+                            let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
+                            let line = apply_missile_npc_hit(
+                                world,
+                                &m,
+                                npc,
+                                role,
+                                &team_leaders,
+                                srv,
+                                now,
+                                tseed,
+                                &mut hit_fx,
+                                &mut deaths,
+                            );
+                            caster_pushes.push((m.acct.clone(), format!("{line}\n")));
+                        }
                         if m.col_vanish {
                             vanished = true;
                             break;
@@ -2401,41 +2405,45 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         if collided_pos.is_none() {
                             collided_pos = Some((*tx, *ty));
                         }
-                        let tseed = m.seed ^ 0xC817 ^ (crate::team::fnv1a(t_acct) as u64);
-                        if let Some(ref own) = m.npc_owner {
-                            let is_melee = m.move_kind == 0
-                                && world
-                                    .player_tables
-                                    .skill_def(m.skill_id)
-                                    .map(|d| d.is_melee)
-                                    .unwrap_or(false);
-                            npc_player_strikes.push(NpcMissileStrike {
-                                own: own.clone(),
-                                target_acct: t_acct.clone(),
-                                world_id: m.world_id,
-                                skill_id: m.skill_id,
-                                eval_dmg: m.eval_dmg.clone(),
-                                is_melee,
-                                uses_ar: m.uses_ar,
-                                col_vanish: m.col_vanish,
-                                mid: m.mid,
-                                seed: tseed,
-                            });
-                        } else {
-                            pvp_strikes.push((
-                                m.acct.clone(),
-                                t_acct.clone(),
-                                m.world_id,
-                                m.skill_id,
-                                m.skill_lv,
-                                m.eval_dmg.clone(),
-                                m.player_ar,
-                                m.uses_ar,
-                                m.col_vanish,
-                                m.mid,
-                                m.move_kind == 0,
-                                tseed,
-                            ));
+                        // Mirrors `KMissle::ProcessCollision` (`0x0808c950`): `nRange < 1` deals no damage
+                        // (e.g. visual-only child missiles like `192`/`M82`, `251`/`M108`, `290`/`M124`).
+                        if m.dmg_cells >= 1 {
+                            let tseed = m.seed ^ 0xC817 ^ (crate::team::fnv1a(t_acct) as u64);
+                            if let Some(ref own) = m.npc_owner {
+                                let is_melee = m.move_kind == 0
+                                    && world
+                                        .player_tables
+                                        .skill_def(m.skill_id)
+                                        .map(|d| d.is_melee)
+                                        .unwrap_or(false);
+                                npc_player_strikes.push(NpcMissileStrike {
+                                    own: own.clone(),
+                                    target_acct: t_acct.clone(),
+                                    world_id: m.world_id,
+                                    skill_id: m.skill_id,
+                                    eval_dmg: m.eval_dmg.clone(),
+                                    is_melee,
+                                    uses_ar: m.uses_ar,
+                                    col_vanish: m.col_vanish,
+                                    mid: m.mid,
+                                    seed: tseed,
+                                });
+                            } else {
+                                pvp_strikes.push((
+                                    m.acct.clone(),
+                                    t_acct.clone(),
+                                    m.world_id,
+                                    m.skill_id,
+                                    m.skill_lv,
+                                    m.eval_dmg.clone(),
+                                    m.player_ar,
+                                    m.uses_ar,
+                                    m.col_vanish,
+                                    m.mid,
+                                    m.move_kind == 0,
+                                    tseed,
+                                ));
+                            }
                         }
                         queue_event(
                             &mut events,
