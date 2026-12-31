@@ -840,7 +840,7 @@ enum CombatEvent {
     Hit { id: u32, dmg: i32, style: HitStyle, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
-    PlayerHit { npc_id: u32, dmg: i32 },
+    PlayerHit { npc_id: u32, dmg: i32, poison_dot: bool },
     PlayerMiss { npc_id: u32 },
 }
 
@@ -2190,6 +2190,7 @@ fn network(
             sync.combat_events.push(CombatEvent::PlayerHit {
                 npc_id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                poison_dot: parts[3..].contains(&"elem=poison"),
             });
             continue;
         }
@@ -5646,8 +5647,11 @@ fn show_npcs(
         match ev {
             CombatEvent::Hit { id, dmg, style, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Hurt);
+                    let is_poison_dot = style.elem == DmgElem::Poison && !srv;
+                    if !is_poison_dot {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Hurt);
+                        }
                     }
                     if !srv {
                         actions
@@ -5700,18 +5704,22 @@ fn show_npcs(
                     spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 16);
                 }
             }
-            CombatEvent::PlayerHit { npc_id, dmg } => {
-                if let Ok(mut p) = player_q.single_mut() {
-                    p.hurt_flash_t = 0.22;
-                    p.sitting = false;
+            CombatEvent::PlayerHit { npc_id, dmg, poison_dot } => {
+                if !poison_dot {
+                    if let Ok(mut p) = player_q.single_mut() {
+                        p.hurt_flash_t = 0.22;
+                        p.sitting = false;
+                    }
+                    audio.play_player_oneshot(PlayerAction::Hurt);
                 }
-                audio.play_player_oneshot(PlayerAction::Hurt);
-                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Attack);
+                if !poison_dot {
+                    if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Attack);
+                        }
                     }
                 }
-                if dmg > 0 && state_by_id.contains_key(&npc_id) {
+                if dmg > 0 && (poison_dot || state_by_id.contains_key(&npc_id)) {
                     spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 14);
                 }
             }
