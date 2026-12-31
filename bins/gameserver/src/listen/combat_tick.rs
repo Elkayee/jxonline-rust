@@ -554,13 +554,6 @@ pub(super) fn compute_npc_hit_damage_split(
     elem: Option<crate::player::SkillElement>,
     seed: u64,
 ) -> (crate::combat::HitResult, i32) {
-    let series_delta = if eval_dmg.series_damage_p > 0
-        && crate::player::series_counters(eval_dmg.series, npc.series as i32)
-    {
-        -eval_dmg.series_damage_p
-    } else {
-        0
-    };
     let mut scaled = eval_dmg.clone();
     scaled.phys_dmg = phys_base.max(0);
     scaled.elem_dmg = elem_base.max(0);
@@ -570,31 +563,40 @@ pub(super) fn compute_npc_hit_damage_split(
             .elem_channels
             .map(|c| (c as i64 * elem_base as i64 / eval_dmg.elem_dmg as i64) as i32);
     }
-    let ch = crate::combat::damage_channels(&scaled);
-    let mitigate = |amount: i32, ch_elem: Option<crate::player::SkillElement>| -> i32 {
-        if amount > 0 {
-            npc.apply_resist_with_delta(amount, ch_elem, series_delta)
-        } else {
-            0
-        }
-    };
-    let m_phys = mitigate(ch[0], None);
-    let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
-    let crit = crit_phys > m_phys;
-    let phys_hp_lost = crit_phys.clamp(0, npc.hp.max(0));
-    let m_cold = mitigate(ch[1], Some(crate::player::SkillElement::Cold));
-    let m_fire = mitigate(ch[2], Some(crate::player::SkillElement::Fire));
-    let m_light = mitigate(ch[3], Some(crate::player::SkillElement::Light));
-    let m_poison = mitigate(ch[4], Some(crate::player::SkillElement::Poison));
-    let fatal_extra = crate::combat::apply_fatally_strike(
-        npc.hp,
-        eval_dmg.fatally_strike_pct,
-        npc.fatally_strike_res,
-        seed ^ 0xFA7A,
-    );
-    let fatal = fatal_extra > 0;
-    let channels = [crit_phys, m_cold, m_fire, m_light, m_poison];
-    let total = (crit_phys + m_cold + m_fire + m_light + m_poison + fatal_extra).max(1);
+    let cap = |m: i32| if m > 0 { m.min(crate::combat::MAX_RESIST_CAP) } else { crate::combat::MAX_RESIST_CAP };
+    let res_pairs = [
+        (npc.phys_res, cap(npc.phys_res_max)),
+        (npc.cold_res, cap(npc.cold_res_max)),
+        (npc.light_res, cap(npc.light_res_max)),
+        (npc.fire_res, cap(npc.fire_res_max)),
+        (npc.poison_res, cap(npc.poison_res_max)),
+    ];
+    let res_deltas = [
+        npc.status.curse_res_delta(now, None),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Cold)),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Fire)),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Light)),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Poison)),
+    ];
+    let resolved = crate::combat::resolve_five_channel_hit(crate::combat::FiveChannelHitInput {
+        eval: &scaled,
+        attacker_phys_dmg_p: 0,
+        attacker_series: eval_dmg.series,
+        defender_series: npc.series as i32,
+        defender_hp: npc.hp,
+        res_pairs,
+        res_deltas,
+        armors: [0; 5],
+        min_res_floor: crate::combat::MIN_RESIST_FLOOR,
+        dynamic_magic_shield: 0,
+        deadly_pct: hit_deadly_pct(stats, eval_dmg),
+        fatally_strike_pct: eval_dmg.fatally_strike_pct,
+        fatally_strike_res: npc.fatally_strike_res,
+        crit_seed: seed,
+        fatal_seed: seed ^ 0xFA7A,
+    });
+    let phys_hp_lost = resolved.channels[0].clamp(0, npc.hp.max(0));
+    let total = resolved.total.max(1);
     let dmg = apply_skill_element_effect_inner(
         npc,
         now,
@@ -602,16 +604,16 @@ pub(super) fn compute_npc_hit_damage_split(
         skill_lv,
         eval_dmg,
         elem,
-        series_delta,
+        resolved.series_delta,
         total,
     )
     .max(1);
     let hit = crate::combat::HitResult {
         dmg,
-        elem: crate::combat::HitResult::dominant_elem(elem, channels),
-        crit,
-        fatal,
-        channels,
+        elem: crate::combat::HitResult::dominant_elem(elem, resolved.channels),
+        crit: resolved.crit,
+        fatal: resolved.fatal,
+        channels: resolved.channels,
     };
     (hit, phys_hp_lost)
 }
@@ -1548,20 +1550,15 @@ fn spawn_skill_missiles_inner(
                             eseed ^ 0xA55A,
                         );
                         let root = world.root.lock().expect("root");
-                        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                        let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                        let dmg = role.stats.eval_skill_hit(
                             &root,
-                            Some(&world.player_tables),
-                            &boosted,
+                            &world.player_tables,
                             Some(&resolved),
                             esid,
                             base_dmg,
                             elv,
-                            role.stats.energy,
-                            Some(role.stats.equipped_weapon_code()),
                             eseed ^ 0x5A5A,
                         );
-                        role.stats.snapshot_equip_elem_damage(&mut dmg);
                         let ar = apply_curse_ar_snapshot(role.stats.attack_rating_snapshot(), &role.status, now);
                         Some((dmg, ar))
                     })
@@ -1765,20 +1762,15 @@ pub(super) fn tick_pending_melee(world: &World, now: u64) {
                 s.seed ^ 0xA55A,
             );
             let root = world.root.lock().expect("root");
-            let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            let ev = role.stats.eval_skill_hit(
                 &root,
-                Some(&world.player_tables),
-                &boosted,
+                &world.player_tables,
                 Some(&resolved),
                 s.child_skill_id,
                 base_dmg,
                 s.skill_lv,
-                role.stats.energy,
-                Some(role.stats.equipped_weapon_code()),
                 s.seed ^ 0x5A5A,
             );
-            role.stats.snapshot_equip_elem_damage(&mut ev);
             (
                 role.x,
                 role.y,
@@ -2857,21 +2849,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ev.seed ^ 0xA55A,
             );
             let root = world.root.lock().expect("root");
-            let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            role.stats.eval_skill_hit(
                 &root,
-                Some(&world.player_tables),
-                &boosted,
+                &world.player_tables,
                 Some(esdef),
                 ev.event_skill_id,
                 base_dmg,
                 ev.event_skill_lv,
-                role.stats.energy,
-                Some(role.stats.equipped_weapon_code()),
                 ev.seed ^ 0x5A5A,
-            );
-            role.stats.snapshot_equip_elem_damage(&mut dmg);
-            dmg
+            )
         };
         spawn_skill_missiles_inner(
             world,

@@ -104,7 +104,7 @@ pub fn resolve_aura_spec<S: ScriptSource + ?Sized>(
             def.child_skill_id.max(0) as u16,
             10,
             level,
-            stats.energy,
+            stats.eval_energy(),
             (aura_id as u64) ^ ((level as u64) << 16),
         );
         stats.snapshot_equip_elem_damage(&mut eval);
